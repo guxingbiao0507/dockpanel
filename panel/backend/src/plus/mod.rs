@@ -5,6 +5,7 @@
 //! is under `/api/plus/` and, since these features hand out raw nginx
 //! configuration and root shell tasks, every route is administrator-only.
 
+mod btimport;
 mod edge;
 pub mod notify;
 mod presets;
@@ -414,6 +415,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/plus/pages/{id}/deploy", post(pages_deploy).layer(axum::extract::DefaultBodyLimit::max(140 * 1024 * 1024)))
         .route("/api/plus/pages/{id}/rollback/{n}", post(pages_rollback))
         .merge(edge::router())
+        .merge(btimport::router())
 }
 
 /// Tables the fork owns. Created here, idempotently, so that upstream's

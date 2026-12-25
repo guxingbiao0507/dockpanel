@@ -40,6 +40,7 @@ const PLUGINS: Plugin[] = [
   { bt: "消息通道（钉钉 / 飞书 / 企业微信）", what: "告警推送", kind: "plus", to: "/notifications", note: "把群机器人地址填到通知的 Webhook URL 一栏即可" },
   { bt: "FTP 服务（Pure-FTPd）", what: "FTP 账号", kind: "builtin", to: "/sites", note: "以 SFTP 账号代替（更安全）；不提供明文 FTP" },
   { bt: "防篡改 / 防入侵", what: "文件防改、入侵检测", kind: "app", to: "/apps", note: "安装 CrowdSec / Wazuh 模板" },
+  { bt: "一键迁移", what: "把站点、数据库搬到新机器", kind: "plus", to: "/plus/bt-import", note: "从宝塔导入：读取导出的迁移包，一键重建" },
   { bt: "Uptime 监控", what: "网站可用性探测", kind: "app", to: "/apps", note: "安装 Uptime Kuma 模板" },
 ];
 

@@ -13,6 +13,7 @@ export const plusNavGroup: NavGroup = {
     { to: "/plus/workers", label: "Workers 脚本", iconName: "terminal", adminOnly: true },
     { to: "/plus/pages", label: "Pages 静态发布", iconName: "gitDeploys", adminOnly: true },
     { to: "/plus/edge", label: "负载均衡与 CDN", iconName: "servers", adminOnly: true },
+    { to: "/plus/bt-import", label: "从宝塔导入", iconName: "migration", adminOnly: true },
     { to: "/plus/plugins", label: "插件对照", iconName: "extensions", adminOnly: true },
   ],
 };

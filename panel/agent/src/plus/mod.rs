@@ -5,6 +5,7 @@
 //! `docs/plus/UPSTREAM-SYNC.md`). Routes live under `/plus/...` and state under
 //! [`ETC`] and [`VAR`], both inside paths the agent's sandbox already allows.
 
+pub mod btimport;
 pub mod cron;
 pub mod edge;
 pub mod guard;
@@ -126,7 +127,7 @@ async fn info() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "plus": VERSION,
         "agent": env!("CARGO_PKG_VERSION"),
-        "features": ["vhost", "php-legacy", "cron", "edge", "pages", "guard", "workers"],
+        "features": ["vhost", "php-legacy", "cron", "edge", "pages", "guard", "workers", "bt-import"],
     }))
 }
 
@@ -140,6 +141,7 @@ pub fn router() -> Router<AppState> {
         .merge(pages::router())
         .merge(guard::router())
         .merge(workers::router())
+        .merge(btimport::router())
 }
 
 /// Background work started with the daemon.
@@ -148,6 +150,11 @@ pub async fn startup() {
         if let Err(e) = std::fs::create_dir_all(d) {
             tracing::warn!("plus: cannot create {d}: {e}");
         }
+    }
+    // Where BaoTa bundles are dropped: private, and outside every web root.
+    if std::fs::create_dir_all(btimport::INBOX).is_ok() {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(btimport::INBOX, std::fs::Permissions::from_mode(0o700));
     }
     tokio::spawn(edge::health_loop());
     tokio::spawn(guard::log_trim_loop());
