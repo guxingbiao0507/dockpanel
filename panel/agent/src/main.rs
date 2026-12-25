@@ -1,6 +1,7 @@
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+mod plus;
 mod routes;
 pub mod safe_cmd;
 mod services;
@@ -63,6 +64,10 @@ async fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().is_some_and(|a| a == services::env_exec::FLAG) {
         std::process::exit(services::env_exec::run(&argv[1..]));
+    }
+    // DockPanel Plus one-shot modes (`--plus-*`), e.g. a scheduled task's run.
+    if let Some(code) = plus::oneshot(&argv) {
+        std::process::exit(code);
     }
     // An unrecognised option must be an ERROR, not a daemon. Every version
     // before this one ignored its arguments entirely and went straight to
@@ -256,6 +261,7 @@ async fn main() {
         .merge(routes::service_installer::router())
         .merge(routes::server_utils::router())
         .merge(routes::telemetry::router())
+        .merge(plus::router())
         .route("/auth/rotate-token", axum::routing::post(routes::rotate_token))
         .layer(middleware::from_fn_with_state(state.clone(), routes::auth_middleware))
         .layer(middleware::from_fn(routes::audit_middleware))
@@ -309,6 +315,7 @@ async fn main() {
     // s262's header fix reached no box at all until s270. No-op when webmail
     // was never installed.
     tokio::spawn(routes::mail::heal_webmail_nginx());
+    tokio::spawn(plus::startup());
 
     // Bring pre-existing DockPanel mail servers up to date with an active
     // SMTPS (port 465) service in Postfix master.cf. No-op when Postfix is

@@ -273,6 +273,7 @@ pub fn domain_leftovers(domain: &str) -> [String; 4] {
 
 /// Remove [`domain_leftovers`]. The caller has validated `domain`.
 pub fn remove_domain_leftovers(domain: &str) -> Result<(), String> {
+    crate::plus::vhost::on_site_removed(domain);
     remove_present(&domain_leftovers(domain))
 }
 
@@ -1295,7 +1296,7 @@ pub fn render_site_config_with(
         );
     }
 
-    match config.runtime.as_str() {
+    let rendered = match config.runtime.as_str() {
         "proxy" | "node" | "python" => {
             ctx.insert("proxy_port", &config.proxy_port.unwrap_or(3000));
             // Node/Python use same proxy template as "proxy" runtime
@@ -1329,7 +1330,9 @@ pub fn render_site_config_with(
                 templates.render("http.conf", &ctx)
             }
         }
-    }
+    };
+    // DockPanel Plus: put this site's rewrite/proxy/PHP additions back in.
+    rendered.map(|text| crate::plus::vhost::decorate(domain, text))
 }
 
 /// Write a per-site PHP-FPM pool config with resource limits, and answer with

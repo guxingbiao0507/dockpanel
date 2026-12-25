@@ -1379,6 +1379,7 @@ async fn rename_site(
                 })));
             }
             tracing::info!("Domain renamed: {old_domain} → {new_domain}");
+            crate::plus::vhost::on_site_renamed(&old_domain, new_domain);
             // Past the last point that can roll the rename back, so a failure
             // here is reported rather than returned as one.
             let mut message = format!("Domain renamed from {old_domain} to {new_domain}");
