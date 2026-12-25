@@ -1,0 +1,53 @@
+# Plus 的本地环境：一个节点容器（面板装在里面）和两个只负责编译的容器。用 dev.sh / dev.ps1 操作，不需要直接用这个文件。
+# 面板只绑定本机回环地址，不对局域网开放。
+name: dpplus-dev
+services:
+  node:
+    build:
+      context: .
+      dockerfile: Dockerfile.node
+      args:
+        DPPLUS_MIRROR: ${DPPLUS_MIRROR:-}
+    image: dpplus-dev-node:24.04
+    container_name: dpplus-dev-node
+    hostname: dpplus-dev
+    privileged: true            # 里面要跑 systemd、自己的 Docker 和防火墙
+    cgroup: private
+    restart: "no"
+    mem_limit: ${DPPLUS_NODE_MEM:-4g}
+    pids_limit: 4096
+    tmpfs: [/run, /run/lock]
+    ports:
+      - "127.0.0.1:${DPPLUS_HTTPS_PORT:-18443}:8443"
+      - "127.0.0.1:${DPPLUS_HTTP_PORT:-18480}:80"
+    volumes:
+      - ../../..:/src:ro
+      - inner-docker:/var/lib/docker
+      - work:/dpplus-work:ro
+      - web:/dpplus-web:ro
+  builder:                      # 编译代理程序和面板后端；你的电脑上不需要装 Rust
+    image: ${DPPLUS_RUST_IMAGE:-rust:1-bookworm}
+    container_name: dpplus-dev-builder
+    command: sleep infinity
+    restart: "no"
+    environment:
+      DPPLUS_MIRROR: ${DPPLUS_MIRROR:-}
+    volumes:
+      - ../../..:/src:ro
+      - cargo:/usr/local/cargo/registry
+      - work:/work
+  web:                          # 编译前端；你的电脑上不需要装 Node
+    image: ${DPPLUS_NODE_IMAGE:-node:22-bookworm-slim}
+    container_name: dpplus-dev-web
+    command: sleep infinity
+    restart: "no"
+    environment:
+      DPPLUS_MIRROR: ${DPPLUS_MIRROR:-}
+    volumes:
+      - ../../..:/src:ro
+      - web:/work
+volumes:
+  inner-docker:
+  work:
+  web:
+  cargo:

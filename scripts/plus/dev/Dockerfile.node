@@ -1,0 +1,23 @@
+# Plus 本地环境的“节点”：一台带 systemd 的 Ubuntu 24.04，面板装在它里面。
+# 它有自己的 Docker、nginx 和防火墙，和你的电脑隔离；删掉容器和卷就什么都不留。
+FROM ubuntu:24.04
+ARG DPPLUS_MIRROR=
+ENV DEBIAN_FRONTEND=noninteractive container=docker
+# DPPLUS_MIRROR=cn 时改用国内的 apt 源（包仍由 Ubuntu 官方签名校验）
+RUN if [ "$DPPLUS_MIRROR" = cn ]; then sed -i -E 's#http://(archive|security|ports).ubuntu.com/(ubuntu|ubuntu-ports)#http://mirrors.tuna.tsinghua.edu.cn/\2#g' /etc/apt/sources.list.d/ubuntu.sources; fi \
+ && apt-get update && apt-get install -y --no-install-recommends \
+      systemd systemd-sysv dbus iproute2 iptables kmod procps git curl ca-certificates lsb-release rsync python3 \
+ && rm -rf /var/lib/apt/lists/* \
+ # 特权容器里这些单元会改到宿主内核的全局状态，一律屏蔽
+ && systemctl mask systemd-binfmt.service proc-sys-fs-binfmt_misc.automount proc-sys-fs-binfmt_misc.mount \
+      systemd-udevd.service systemd-udev-trigger.service systemd-udevd-kernel.socket systemd-udevd-control.socket \
+      systemd-sysctl.service systemd-modules-load.service systemd-timesyncd.service systemd-oomd.service \
+      systemd-networkd.service systemd-resolved.service systemd-logind.service getty.target console-getty.service \
+      sys-kernel-debug.mount sys-kernel-tracing.mount sys-kernel-config.mount dev-hugepages.mount
+# 节点自己的 Docker 把镜像层放在 /var/lib/containerd；overlay 不能叠在 overlay 上，所以挪进数据卷
+RUN mkdir -p /var/lib/docker/containerd-store /etc/docker && ln -s /var/lib/docker/containerd-store /var/lib/containerd \
+ && if [ "$DPPLUS_MIRROR" = cn ]; then echo '{ "registry-mirrors": ["https://docker.m.daocloud.io"], "log-driver": "json-file", "log-opts": { "max-size": "10m", "max-file": "3" } }' > /etc/docker/daemon.json; \
+    else echo '{ "log-driver": "json-file", "log-opts": { "max-size": "10m", "max-file": "3" } }' > /etc/docker/daemon.json; fi \
+ && echo "DPPLUS_MIRROR=$DPPLUS_MIRROR" > /etc/dpplus-dev.env
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

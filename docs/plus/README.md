@@ -48,6 +48,18 @@
 限制：单文件脚本，暂不支持 npm 依赖；没有按 Worker 的 CPU / 内存限额；`request.cf` 里没有地理信息。运行时的完整约定见
 `panel/agent/src/plus/assets/workers-runtime/README.md`。
 
+## 界面
+
+默认是 [宝塔风格界面](bt-ui.md)（深色侧栏、中文菜单、绿色主色），顶栏的「原版界面」可以一键切回原版。
+
+## 在自己的电脑上跑起来
+
+macOS、Windows、Linux 上只要有 Docker，一条命令就能起一套带 Plus 的面板，改代码、跑测试都在里面，见 [本地环境](dev-environment.md)：
+
+```bash
+bash scripts/plus/dev/dev.sh up          # Windows PowerShell 用 scripts\plus\dev\dev.ps1 up
+```
+
 ## 测试与 CI
 
 节点测试在 `scripts/plus/tests/`（说明见其中的 README）：对着一台真实节点测站点增强、旧版 PHP、计划任务、负载均衡与 CDN、Pages、进程守护、Workers、异地备份。它们会改动节点，只在标记为测试节点的机器上运行。
