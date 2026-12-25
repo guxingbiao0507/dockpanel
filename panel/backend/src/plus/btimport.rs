@@ -475,7 +475,7 @@ async fn import_site(
     for n in p["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str()) {
         steps.0.push(json!({ "step": "提示", "ok": true, "note": true, "detail": n }));
     }
-    audit(&state, &claims, "plus.bt.import_site", "site", &domain).await;
+    audit(&state, &claims, Some(server_id), "plus.bt.import_site", "site", &domain).await;
     let ok = steps.0.iter().all(|s| s["ok"] == true);
     Ok(Json(json!({ "ok": ok, "site_id": site_id, "import_id": import_id, "domain": domain, "steps": steps.0 })))
 }
@@ -508,7 +508,7 @@ pub fn cron_job(c: &Value) -> Result<Value, String> {
 }
 
 /// POST /api/plus/bt/import-cron — recreate one shell or URL task.
-async fn import_cron(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Json(body): Json<Value>) -> R {
+async fn import_cron(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Json(body): Json<Value>) -> R {
     let info = agent_inspect(&agent, &dir_of(&body)?).await?;
     let id = body["id"].to_string();
     let c = info["manifest"]["crons"].as_array().and_then(|a| a.iter().find(|c| c["id"].to_string() == id)).cloned().ok_or_else(|| crate::error::err(StatusCode::NOT_FOUND, "迁移包里没有这个计划任务"))?;
@@ -520,7 +520,7 @@ async fn import_cron(State(state): State<AppState>, AdminUser(claims): AdminUser
     let touches_bt = job["script"].as_str().is_some_and(|s| s.contains("/www/"));
     match agent.put(&format!("/plus/cron/{new_id}"), job.clone()).await {
         Ok(_) => {
-            audit(&state, &claims, "plus.bt.import_cron", "cron", job["name"].as_str().unwrap_or("")).await;
+            audit(&state, &claims, Some(server_id), "plus.bt.import_cron", "cron", job["name"].as_str().unwrap_or("")).await;
             let detail = if touches_bt { "已创建。脚本里引用了 /www/ 下的宝塔路径，请改成新的站点路径（/var/www/域名/public）" } else { "已创建" };
             Ok(Json(json!({ "ok": true, "detail": detail })))
         }
@@ -542,14 +542,14 @@ async fn api_test(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope, J
 }
 
 /// POST /api/plus/bt/api/pull — start pulling a bundle from a BaoTa panel.
-async fn api_pull(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Json(body): Json<Value>) -> R {
+async fn api_pull(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Json(body): Json<Value>) -> R {
     let mut req = conn(&body)?;
     for flag in ["with_files", "with_db", "make_backups"] {
         req[flag] = json!(body[flag] == true);
     }
     req["sites"] = json!(body["sites"].as_array().cloned().unwrap_or_default());
     let out = agent.post("/plus/bt/api/pull", Some(req.clone())).await.map_err(|e| pass("宝塔 API", e))?;
-    audit(&state, &claims, "plus.bt.api_pull", "bt", req["url"].as_str().unwrap_or("")).await;
+    audit(&state, &claims, Some(server_id), "plus.bt.api_pull", "bt", req["url"].as_str().unwrap_or("")).await;
     Ok(Json(out))
 }
 
@@ -590,10 +590,10 @@ async fn undo(State(state): State<AppState>, AdminUser(claims): AdminUser, Serve
         Some((now,)) if now != domain => return Err(crate::error::err(StatusCode::CONFLICT, &format!("这个站点导入后已改名为 {now}，不再自动撤销；需要的话请在「站点」页手动删除"))),
         Some(_) => {}
     }
-    sites::remove(State(state.clone()), AuthUser(claims.clone()), headers, Path(site_id)).await.map_err(|e| crate::error::err(e.0, &format!("删除站点没有成功：{}", why(e))))?;
+    let _ = sites::remove(State(state.clone()), AuthUser(claims.clone()), headers, Path(site_id)).await.map_err(|e| crate::error::err(e.0, &format!("删除站点没有成功：{}", why(e))))?;
     let _ = agent.post("/plus/bt/db-config/forget", Some(json!({ "domain": domain }))).await;
     let _ = mark().await;
-    audit(&state, &claims, "plus.bt.undo_import", "site", &domain).await;
+    audit(&state, &claims, Some(server_id), "plus.bt.undo_import", "site", &domain).await;
     Ok(Json(json!({ "ok": true, "detail": format!("已撤销：站点 {domain} 及其文件、数据库、证书已删除") })))
 }
 
@@ -603,10 +603,10 @@ async fn bundles(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope) ->
 }
 
 /// POST /api/plus/bt/bundles/remove — delete one bundle from the node.
-async fn bundle_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Json(body): Json<Value>) -> R {
+async fn bundle_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Json(body): Json<Value>) -> R {
     let name = body["name"].as_str().unwrap_or("").to_string();
     let out = agent.post("/plus/bt/bundles/remove", Some(json!({ "name": name }))).await.map_err(|e| pass("迁移包", e))?;
-    audit(&state, &claims, "plus.bt.bundle_remove", "bundle", &name).await;
+    audit(&state, &claims, Some(server_id), "plus.bt.bundle_remove", "bundle", &name).await;
     Ok(Json(out))
 }
 

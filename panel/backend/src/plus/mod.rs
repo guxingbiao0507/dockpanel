@@ -56,8 +56,9 @@ fn seg(s: &str) -> Result<&str, ApiError> {
     }
 }
 
-async fn audit(state: &AppState, claims: &Claims, action: &str, kind: &str, name: &str) {
-    activity::log_activity(&state.db, claims.sub, &claims.email, action, Some(kind), Some(name), None, None, claims.key_id).await;
+/// Record who did what, and on which node (`None` for an action that spans nodes).
+async fn audit(state: &AppState, claims: &Claims, on: Option<Uuid>, action: &str, kind: &str, name: &str) {
+    activity::log_activity_on_server(&state.db, claims.sub, &claims.email, action, Some(kind), Some(name), None, None, on, claims.key_id).await;
 }
 
 // ── General ─────────────────────────────────────────────────────────────────
@@ -92,7 +93,8 @@ async fn vhost_put(State(state): State<AppState>, AdminUser(claims): AdminUser, 
         .put_long(&format!("/plus/vhost/{domain}"), body, 1800)
         .await
         .map_err(|e| pass("Site additions", e))?;
-    audit(&state, &claims, "plus.vhost.update", "site", &domain).await;
+    let on: Option<(Uuid,)> = sqlx::query_as("SELECT server_id FROM sites WHERE id = $1").bind(id).fetch_optional(&state.db).await.unwrap_or(None);
+    audit(&state, &claims, on.map(|s| s.0), "plus.vhost.update", "site", &domain).await;
     Ok(Json(out))
 }
 
@@ -132,7 +134,7 @@ async fn php_list(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope) -
 async fn php_action(
     State(state): State<AppState>,
     AdminUser(claims): AdminUser,
-    ServerScope(_, agent): ServerScope,
+    ServerScope(server_id, agent): ServerScope,
     Path((ver, action)): Path<(String, String)>,
 ) -> R {
     let ver = seg(&ver)?;
@@ -143,14 +145,14 @@ async fn php_action(
         .post_long(&format!("/plus/php/legacy/{ver}/{action}"), None, 180)
         .await
         .map_err(|e| pass("Legacy PHP", e))?;
-    audit(&state, &claims, &format!("plus.php.{action}"), "php", ver).await;
+    audit(&state, &claims, Some(server_id), &format!("plus.php.{action}"), "php", ver).await;
     Ok(Json(out))
 }
 
-async fn php_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(ver): Path<String>) -> R {
+async fn php_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(ver): Path<String>) -> R {
     let ver = seg(&ver)?;
     let out = agent.delete(&format!("/plus/php/legacy/{ver}")).await.map_err(|e| pass("Legacy PHP", e))?;
-    audit(&state, &claims, "plus.php.remove", "php", ver).await;
+    audit(&state, &claims, Some(server_id), "plus.php.remove", "php", ver).await;
     Ok(Json(out))
 }
 
@@ -165,13 +167,13 @@ async fn php_ini_get(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope
 async fn php_ini_put(
     State(state): State<AppState>,
     AdminUser(claims): AdminUser,
-    ServerScope(_, agent): ServerScope,
+    ServerScope(server_id, agent): ServerScope,
     Path(ver): Path<String>,
     Json(body): Json<Value>,
 ) -> R {
     let ver = seg(&ver)?;
     let out = agent.put(&format!("/plus/php/legacy/{ver}/ini"), body).await.map_err(|e| pass("Legacy PHP", e))?;
-    audit(&state, &claims, "plus.php.ini", "php", ver).await;
+    audit(&state, &claims, Some(server_id), "plus.php.ini", "php", ver).await;
     Ok(Json(out))
 }
 
@@ -185,39 +187,39 @@ async fn cron_check(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope,
     agent.post("/plus/cron/check", Some(body)).await.map(Json).map_err(|e| pass("Scheduled tasks", e))
 }
 
-async fn cron_save(state: &AppState, claims: &Claims, agent: &AgentHandle, id: &str, body: Value) -> R {
+async fn cron_save(state: &AppState, claims: &Claims, on: Uuid, agent: &AgentHandle, id: &str, body: Value) -> R {
     let name = body.get("name").and_then(|n| n.as_str()).unwrap_or(id).to_string();
     let out = agent.put(&format!("/plus/cron/{id}"), body).await.map_err(|e| pass("Scheduled tasks", e))?;
-    audit(state, claims, "plus.cron.save", "cron", &name).await;
+    audit(state, claims, Some(on), "plus.cron.save", "cron", &name).await;
     Ok(Json(out))
 }
 
-async fn cron_create(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Json(body): Json<Value>) -> R {
+async fn cron_create(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Json(body): Json<Value>) -> R {
     let id = Uuid::new_v4().simple().to_string()[..16].to_string();
-    cron_save(&state, &claims, &agent, &id, body).await
+    cron_save(&state, &claims, server_id, &agent, &id, body).await
 }
 
 async fn cron_update(
     State(state): State<AppState>,
     AdminUser(claims): AdminUser,
-    ServerScope(_, agent): ServerScope,
+    ServerScope(server_id, agent): ServerScope,
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> R {
-    cron_save(&state, &claims, &agent, seg(&id)?, body).await
+    cron_save(&state, &claims, server_id, &agent, seg(&id)?, body).await
 }
 
-async fn cron_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>) -> R {
+async fn cron_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>) -> R {
     let id = seg(&id)?;
     let out = agent.delete(&format!("/plus/cron/{id}")).await.map_err(|e| pass("Scheduled tasks", e))?;
-    audit(&state, &claims, "plus.cron.remove", "cron", id).await;
+    audit(&state, &claims, Some(server_id), "plus.cron.remove", "cron", id).await;
     Ok(Json(out))
 }
 
-async fn cron_run(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>) -> R {
+async fn cron_run(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>) -> R {
     let id = seg(&id)?;
     let out = agent.post(&format!("/plus/cron/{id}/run"), None).await.map_err(|e| pass("Scheduled tasks", e))?;
-    audit(&state, &claims, "plus.cron.run", "cron", id).await;
+    audit(&state, &claims, Some(server_id), "plus.cron.run", "cron", id).await;
     Ok(Json(out))
 }
 
@@ -244,41 +246,41 @@ async fn pages_list(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope)
     agent.get("/plus/pages").await.map(Json).map_err(|e| pass("Pages", e))
 }
 
-async fn pages_save(state: &AppState, claims: &Claims, agent: &AgentHandle, id: &str, body: Value) -> R {
+async fn pages_save(state: &AppState, claims: &Claims, on: Uuid, agent: &AgentHandle, id: &str, body: Value) -> R {
     let name = body.get("name").and_then(|n| n.as_str()).unwrap_or(id).to_string();
     let out = agent.put(&format!("/plus/pages/{id}"), body).await.map_err(|e| pass("Pages", e))?;
-    audit(state, claims, "plus.pages.save", "pages", &name).await;
+    audit(state, claims, Some(on), "plus.pages.save", "pages", &name).await;
     Ok(Json(out))
 }
 
-async fn pages_create(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Json(body): Json<Value>) -> R {
+async fn pages_create(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Json(body): Json<Value>) -> R {
     let id = Uuid::new_v4().simple().to_string()[..16].to_string();
-    pages_save(&state, &claims, &agent, &id, body).await
+    pages_save(&state, &claims, server_id, &agent, &id, body).await
 }
 
-async fn pages_update(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
-    pages_save(&state, &claims, &agent, seg(&id)?, body).await
+async fn pages_update(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
+    pages_save(&state, &claims, server_id, &agent, seg(&id)?, body).await
 }
 
-async fn pages_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>) -> R {
+async fn pages_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>) -> R {
     let id = seg(&id)?;
     let out = agent.delete(&format!("/plus/pages/{id}")).await.map_err(|e| pass("Pages", e))?;
-    audit(&state, &claims, "plus.pages.remove", "pages", id).await;
+    audit(&state, &claims, Some(server_id), "plus.pages.remove", "pages", id).await;
     Ok(Json(out))
 }
 
 /// A build may pull an image and run `npm install`, hence the long wait.
-async fn pages_deploy(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
+async fn pages_deploy(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
     let id = seg(&id)?;
     let out = agent.post_long(&format!("/plus/pages/{id}/deploy"), Some(body), 2400).await.map_err(|e| pass("Pages", e))?;
-    audit(&state, &claims, "plus.pages.deploy", "pages", id).await;
+    audit(&state, &claims, Some(server_id), "plus.pages.deploy", "pages", id).await;
     Ok(Json(out))
 }
 
-async fn pages_rollback(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path((id, n)): Path<(String, u64)>) -> R {
+async fn pages_rollback(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path((id, n)): Path<(String, u64)>) -> R {
     let id = seg(&id)?;
     let out = agent.post(&format!("/plus/pages/{id}/rollback/{n}"), None).await.map_err(|e| pass("Pages", e))?;
-    audit(&state, &claims, "plus.pages.rollback", "pages", id).await;
+    audit(&state, &claims, Some(server_id), "plus.pages.rollback", "pages", id).await;
     Ok(Json(out))
 }
 
@@ -288,26 +290,26 @@ async fn guard_list(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope)
     agent.get("/plus/guard").await.map(Json).map_err(|e| pass("Guard", e))
 }
 
-async fn guard_save(state: &AppState, claims: &Claims, agent: &AgentHandle, id: &str, body: Value) -> R {
+async fn guard_save(state: &AppState, claims: &Claims, on: Uuid, agent: &AgentHandle, id: &str, body: Value) -> R {
     let name = body.get("name").and_then(|n| n.as_str()).unwrap_or(id).to_string();
     let out = agent.put(&format!("/plus/guard/{id}"), body).await.map_err(|e| pass("Guard", e))?;
-    audit(state, claims, "plus.guard.save", "guard", &name).await;
+    audit(state, claims, Some(on), "plus.guard.save", "guard", &name).await;
     Ok(Json(out))
 }
 
-async fn guard_create(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Json(body): Json<Value>) -> R {
+async fn guard_create(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Json(body): Json<Value>) -> R {
     let id = Uuid::new_v4().simple().to_string()[..16].to_string();
-    guard_save(&state, &claims, &agent, &id, body).await
+    guard_save(&state, &claims, server_id, &agent, &id, body).await
 }
 
-async fn guard_update(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
-    guard_save(&state, &claims, &agent, seg(&id)?, body).await
+async fn guard_update(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
+    guard_save(&state, &claims, server_id, &agent, seg(&id)?, body).await
 }
 
-async fn guard_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>) -> R {
+async fn guard_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>) -> R {
     let id = seg(&id)?;
     let out = agent.delete(&format!("/plus/guard/{id}")).await.map_err(|e| pass("Guard", e))?;
-    audit(&state, &claims, "plus.guard.remove", "guard", id).await;
+    audit(&state, &claims, Some(server_id), "plus.guard.remove", "guard", id).await;
     Ok(Json(out))
 }
 
@@ -315,10 +317,10 @@ async fn guard_log(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope, 
     agent.get(&format!("/plus/guard/{}/log", seg(&id)?)).await.map(Json).map_err(|e| pass("Guard", e))
 }
 
-async fn guard_action(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path((id, action)): Path<(String, String)>) -> R {
+async fn guard_action(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path((id, action)): Path<(String, String)>) -> R {
     let (id, action) = (seg(&id)?, seg(&action)?);
     let out = agent.post(&format!("/plus/guard/{id}/{action}"), None).await.map_err(|e| pass("Guard", e))?;
-    audit(&state, &claims, &format!("plus.guard.{action}"), "guard", id).await;
+    audit(&state, &claims, Some(server_id), &format!("plus.guard.{action}"), "guard", id).await;
     Ok(Json(out))
 }
 
@@ -329,23 +331,23 @@ async fn workers_list(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScop
 }
 
 /// Builds an image on first use, which can take many minutes.
-async fn workers_runtime_install(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope) -> R {
+async fn workers_runtime_install(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope) -> R {
     let out = agent.post_long("/plus/workers-runtime/install", None, 3300).await.map_err(|e| pass("Workers", e))?;
-    audit(&state, &claims, "plus.workers.runtime", "workers", "runtime").await;
+    audit(&state, &claims, Some(server_id), "plus.workers.runtime", "workers", "runtime").await;
     Ok(Json(out))
 }
 
-async fn workers_save(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(name): Path<String>, Json(body): Json<Value>) -> R {
+async fn workers_save(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(name): Path<String>, Json(body): Json<Value>) -> R {
     let name = seg(&name)?;
     let out = agent.put_long(&format!("/plus/workers/{name}"), body, 300).await.map_err(|e| pass("Workers", e))?;
-    audit(&state, &claims, "plus.workers.deploy", "workers", name).await;
+    audit(&state, &claims, Some(server_id), "plus.workers.deploy", "workers", name).await;
     Ok(Json(out))
 }
 
-async fn workers_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(name): Path<String>) -> R {
+async fn workers_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(name): Path<String>) -> R {
     let name = seg(&name)?;
     let out = agent.delete(&format!("/plus/workers/{name}")).await.map_err(|e| pass("Workers", e))?;
-    audit(&state, &claims, "plus.workers.remove", "workers", name).await;
+    audit(&state, &claims, Some(server_id), "plus.workers.remove", "workers", name).await;
     Ok(Json(out))
 }
 
@@ -353,30 +355,33 @@ async fn workers_logs(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScop
     agent.get(&format!("/plus/workers/{}/logs?tail=300", seg(&name)?)).await.map(Json).map_err(|e| pass("Workers", e))
 }
 
-async fn workers_trigger(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope, Path(name): Path<String>, Json(body): Json<Value>) -> R {
-    agent.post_long(&format!("/plus/workers/{}/trigger", seg(&name)?), Some(body), 180).await.map(Json).map_err(|e| pass("Workers", e))
+async fn workers_trigger(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(name): Path<String>, Json(body): Json<Value>) -> R {
+    let name = seg(&name)?;
+    let out = agent.post_long(&format!("/plus/workers/{name}/trigger"), Some(body), 180).await.map_err(|e| pass("Workers", e))?;
+    audit(&state, &claims, Some(server_id), "plus.workers.trigger", "workers", name).await;
+    Ok(Json(out))
 }
 
-async fn workers_rollback(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path((name, n)): Path<(String, u64)>) -> R {
+async fn workers_rollback(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path((name, n)): Path<(String, u64)>) -> R {
     let name = seg(&name)?;
     let out = agent.post_long(&format!("/plus/workers/{name}/rollback/{n}"), None, 300).await.map_err(|e| pass("Workers", e))?;
-    audit(&state, &claims, "plus.workers.rollback", "workers", name).await;
+    audit(&state, &claims, Some(server_id), "plus.workers.rollback", "workers", name).await;
     Ok(Json(out))
 }
 
 /// The Cloudflare token in the body is forwarded to the node for this one
 /// deploy and is neither stored nor logged here.
-async fn workers_cloudflare(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(name): Path<String>, Json(body): Json<Value>) -> R {
+async fn workers_cloudflare(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(name): Path<String>, Json(body): Json<Value>) -> R {
     let name = seg(&name)?;
     let out = agent.post_long(&format!("/plus/workers/{name}/cloudflare"), Some(body), 1000).await.map_err(|e| pass("Cloudflare", e))?;
-    audit(&state, &claims, "plus.workers.cloudflare", "workers", name).await;
+    audit(&state, &claims, Some(server_id), "plus.workers.cloudflare", "workers", name).await;
     Ok(Json(out))
 }
 
-async fn pages_cloudflare(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
+async fn pages_cloudflare(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
     let id = seg(&id)?;
     let out = agent.post_long(&format!("/plus/pages/{id}/cloudflare"), Some(body), 1000).await.map_err(|e| pass("Cloudflare", e))?;
-    audit(&state, &claims, "plus.pages.cloudflare", "pages", id).await;
+    audit(&state, &claims, Some(server_id), "plus.pages.cloudflare", "pages", id).await;
     Ok(Json(out))
 }
 

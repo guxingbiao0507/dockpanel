@@ -18,16 +18,16 @@ async fn list(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope) -> R 
     Ok(Json(agent.get("/plus/offsite").await.map_err(|e| pass(WHAT, e))?))
 }
 
-async fn save(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
+async fn save(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
     let name = body["name"].as_str().unwrap_or("").to_string();
     let out = agent.put(&format!("/plus/offsite/{}", seg(&id)?), body).await.map_err(|e| pass(WHAT, e))?;
-    audit(&state, &claims, "plus.offsite.save", "offsite", &name).await;
+    audit(&state, &claims, Some(server_id), "plus.offsite.save", "offsite", &name).await;
     Ok(Json(out))
 }
 
-async fn remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>) -> R {
+async fn remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>) -> R {
     let out = agent.delete(&format!("/plus/offsite/{}", seg(&id)?)).await.map_err(|e| pass(WHAT, e))?;
-    audit(&state, &claims, "plus.offsite.delete", "offsite", &id).await;
+    audit(&state, &claims, Some(server_id), "plus.offsite.delete", "offsite", &id).await;
     Ok(Json(out))
 }
 
@@ -35,9 +35,9 @@ async fn test(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope, Path(
     Ok(Json(agent.post_long(&format!("/plus/offsite/{}/test", seg(&id)?), None, 300).await.map_err(|e| pass(WHAT, e))?))
 }
 
-async fn run(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>) -> R {
+async fn run(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>) -> R {
     let out = agent.post(&format!("/plus/offsite/{}/run", seg(&id)?), None).await.map_err(|e| pass(WHAT, e))?;
-    audit(&state, &claims, "plus.offsite.run", "offsite", &id).await;
+    audit(&state, &claims, Some(server_id), "plus.offsite.run", "offsite", &id).await;
     Ok(Json(out))
 }
 
@@ -45,10 +45,10 @@ async fn files(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope, Path
     Ok(Json(agent.get(&format!("/plus/offsite/{}/files", seg(&id)?)).await.map_err(|e| pass(WHAT, e))?))
 }
 
-async fn fetch(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
+async fn fetch(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
     let path = body["path"].as_str().unwrap_or("").to_string();
     let out = agent.post_long(&format!("/plus/offsite/{}/fetch", seg(&id)?), Some(body), 6 * 3600).await.map_err(|e| pass(WHAT, e))?;
-    audit(&state, &claims, "plus.offsite.fetch", "offsite", &path).await;
+    audit(&state, &claims, Some(server_id), "plus.offsite.fetch", "offsite", &path).await;
     Ok(Json(out))
 }
 

@@ -174,7 +174,7 @@ async fn save(state: &AppState, claims: &Claims, id: &str, body: SaveBody, previ
     .execute(&state.db)
     .await
     .map_err(|e| internal_error("save edge site", e))?;
-    audit(state, claims, "plus.edge.save", "edge", &name).await;
+    audit(state, claims, None, "plus.edge.save", "edge", &name).await;
     Ok(Json(json!({ "ok": true, "id": id, "nodes": results })))
 }
 
@@ -206,7 +206,7 @@ async fn remove(State(state): State<AppState>, AdminUser(claims): AdminUser, Pat
         .execute(&state.db)
         .await
         .map_err(|e| internal_error("delete edge site", e))?;
-    audit(&state, &claims, "plus.edge.remove", "edge", &r.name).await;
+    audit(&state, &claims, None, "plus.edge.remove", "edge", &r.name).await;
     Ok(Json(json!({ "ok": true, "unreachable": left })))
 }
 
@@ -228,7 +228,7 @@ async fn purge(State(state): State<AppState>, AdminUser(claims): AdminUser, Path
             }
         });
     }
-    audit(&state, &claims, "plus.edge.purge", "edge", &r.name).await;
+    audit(&state, &claims, None, "plus.edge.purge", "edge", &r.name).await;
     Ok(Json(json!({ "nodes": results })))
 }
 

@@ -11,20 +11,30 @@ WORK = os.environ.get('DPPLUS_WORK', '/root/.dpplus-tests')
 BASE = os.environ.get('DPPLUS_PANEL', 'http://127.0.0.1:3080')
 ADMIN = os.environ.get('DPPLUS_PANEL_ENV', WORK + '/panel-admin.env')
 INBOX = '/var/backups/dockpanel/bt-import'
-_op = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 P = F = 0
+EMAIL = ''          # 登录后是测试管理员的邮箱
 
 
-def call(method, path, body=None, timeout=150):
-    r = urllib.request.Request(BASE + path, method=method, data=None if body is None else json.dumps(body).encode(),
-                               headers={'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'})
+def session():
+    """一个独立的登录会话（自己的 cookie），返回它的 call 函数。csrf=False 时不带浏览器脚本请求才有的那个头。"""
+    op = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    return lambda method, path, body=None, timeout=150, csrf=True: _call(op, method, path, body, timeout, csrf)
+
+
+def _call(op, method, path, body=None, timeout=150, csrf=True):
+    h = {'Content-Type': 'application/json'}
+    if csrf: h['X-Requested-With'] = 'XMLHttpRequest'
+    r = urllib.request.Request(BASE + path, method=method, data=None if body is None else json.dumps(body).encode(), headers=h)
     try:
-        with _op.open(r, timeout=timeout) as x: code, data = x.status, x.read()
+        with op.open(r, timeout=timeout) as x: code, data = x.status, x.read()
     except urllib.error.HTTPError as e: code, data = e.code, e.read()
     except Exception as e: return 0, {'error': f'请求失败：{e}'}
     try: data = json.loads(data)
     except Exception: data = data[:300].decode('utf-8', 'replace')
     return code, data
+
+
+call = session()
 
 
 def login():
@@ -34,7 +44,8 @@ def login():
         fd = os.open(ADMIN, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         os.write(fd, f'DP_EMAIL=admin@dockpanel.test\nDP_PASSWORD={secrets.token_urlsafe(18)}!9a\n'.encode()); os.close(fd)
     e = dict(l.strip().split('=', 1) for l in open(ADMIN) if '=' in l)
-    cred = {'email': e['DP_EMAIL'], 'password': e['DP_PASSWORD']}
+    global EMAIL
+    EMAIL = e['DP_EMAIL']; cred = {'email': e['DP_EMAIL'], 'password': e['DP_PASSWORD']}
     c, st = call('GET', '/api/auth/setup-status')
     if c != 200: sys.exit(f'面板没有响应（{BASE}）：{c} {st}')
     if st.get('needs_setup'):
