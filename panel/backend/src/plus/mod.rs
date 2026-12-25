@@ -5,6 +5,8 @@
 //! is under `/api/plus/` and, since these features hand out raw nginx
 //! configuration and root shell tasks, every route is administrator-only.
 
+mod edge;
+pub mod notify;
 mod presets;
 
 use axum::{
@@ -234,6 +236,50 @@ async fn cron_log(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope, P
         .map_err(|e| pass("Scheduled tasks", e))
 }
 
+// ── Pages ───────────────────────────────────────────────────────────────────
+
+async fn pages_list(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope) -> R {
+    agent.get("/plus/pages").await.map(Json).map_err(|e| pass("Pages", e))
+}
+
+async fn pages_save(state: &AppState, claims: &Claims, agent: &AgentHandle, id: &str, body: Value) -> R {
+    let name = body.get("name").and_then(|n| n.as_str()).unwrap_or(id).to_string();
+    let out = agent.put(&format!("/plus/pages/{id}"), body).await.map_err(|e| pass("Pages", e))?;
+    audit(state, claims, "plus.pages.save", "pages", &name).await;
+    Ok(Json(out))
+}
+
+async fn pages_create(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Json(body): Json<Value>) -> R {
+    let id = Uuid::new_v4().simple().to_string()[..16].to_string();
+    pages_save(&state, &claims, &agent, &id, body).await
+}
+
+async fn pages_update(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
+    pages_save(&state, &claims, &agent, seg(&id)?, body).await
+}
+
+async fn pages_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>) -> R {
+    let id = seg(&id)?;
+    let out = agent.delete(&format!("/plus/pages/{id}")).await.map_err(|e| pass("Pages", e))?;
+    audit(&state, &claims, "plus.pages.remove", "pages", id).await;
+    Ok(Json(out))
+}
+
+/// A build may pull an image and run `npm install`, hence the long wait.
+async fn pages_deploy(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
+    let id = seg(&id)?;
+    let out = agent.post_long(&format!("/plus/pages/{id}/deploy"), Some(body), 2400).await.map_err(|e| pass("Pages", e))?;
+    audit(&state, &claims, "plus.pages.deploy", "pages", id).await;
+    Ok(Json(out))
+}
+
+async fn pages_rollback(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path((id, n)): Path<(String, u64)>) -> R {
+    let id = seg(&id)?;
+    let out = agent.post(&format!("/plus/pages/{id}/rollback/{n}"), None).await.map_err(|e| pass("Pages", e))?;
+    audit(&state, &claims, "plus.pages.rollback", "pages", id).await;
+    Ok(Json(out))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/plus/info", get(info))
@@ -253,6 +299,21 @@ pub fn router() -> Router<AppState> {
         .route("/api/plus/cron/{id}/run", post(cron_run))
         .route("/api/plus/cron/{id}/history", get(cron_history))
         .route("/api/plus/cron/{id}/log", get(cron_log))
+        .route("/api/plus/pages", get(pages_list).post(pages_create))
+        .route("/api/plus/pages/{id}", put(pages_update).delete(pages_remove))
+        .route("/api/plus/pages/{id}/deploy", post(pages_deploy).layer(axum::extract::DefaultBodyLimit::max(140 * 1024 * 1024)))
+        .route("/api/plus/pages/{id}/rollback/{n}", post(pages_rollback))
+        .merge(edge::router())
+}
+
+/// Tables the fork owns. Created here, idempotently, so that upstream's
+/// migration directory (and its pinned count) stays untouched.
+pub async fn init(db: &sqlx::PgPool) {
+    for ddl in [edge::DDL] {
+        if let Err(e) = sqlx::query(ddl).execute(db).await {
+            tracing::error!("plus: could not prepare a table: {e}");
+        }
+    }
 }
 
 #[cfg(test)]

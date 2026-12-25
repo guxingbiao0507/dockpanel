@@ -48,6 +48,8 @@ check panel/agent/src/services/nginx.rs 'crate::plus::vhost::on_site_removed(dom
 check panel/agent/src/routes/nginx.rs 'crate::plus::vhost::on_site_renamed('
 check panel/backend/src/main.rs 'mod plus;'
 check panel/backend/src/main.rs '.merge(plus::router())'
+check panel/backend/src/main.rs 'plus::init(&db).await;'
+check panel/backend/src/services/notifications.rs 'crate::plus::notify::reshape(url, payload)'
 check panel/frontend/src/main.tsx 'import "./plus/i18n";'
 check panel/frontend/src/main.tsx '{plusRoutes}'
 check panel/frontend/src/data/navItems.ts 'plusNavGroup,'

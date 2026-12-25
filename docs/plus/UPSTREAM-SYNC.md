@@ -36,6 +36,8 @@
 | 同上 | `remove_domain_leftovers` 开头：`crate::plus::vhost::on_site_removed(domain);` | 删站时清理 Plus 设置 |
 | `panel/agent/src/routes/nginx.rs` | 改名成功后：`crate::plus::vhost::on_site_renamed(&old_domain, new_domain);` | 站点改名时带走 Plus 设置 |
 | `panel/backend/src/main.rs` | `mod plus;` 与 `.merge(plus::router())` | 注册 `/api/plus/...` |
+| `panel/backend/src/main.rs` | `plus::init(&db).await;` | 启动时创建 Plus 自己的数据表（不动原版的迁移目录） |
+| `panel/backend/src/services/notifications.rs` | `crate::plus::notify::reshape(url, payload)` | 飞书 / 钉钉 / 企业微信机器人的消息格式 |
 | `panel/frontend/src/main.tsx` | `import "./plus/i18n";`、`import { plusRoutes } …`、`{plusRoutes}` | 中文界面与页面路由 |
 | `panel/frontend/src/data/navItems.ts` | `import { plusNavGroup } …`、`plusNavGroup,` | 侧边栏菜单 |
 

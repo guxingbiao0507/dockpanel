@@ -206,6 +206,7 @@ async fn main() {
         .expect("Failed to run database migrations");
 
     tracing::info!("Database connected and migrations applied");
+    plus::init(&db).await;
 
     // Create agent client (local) and agent registry (multi-server)
     let agent = AgentClient::new(config.agent_socket.clone(), config.agent_token.clone());

@@ -1,10 +1,14 @@
 import { lazy } from "react";
 import { Route } from "react-router-dom";
+import "./mount";
 
 const PlusSites = lazy(() => import("./pages/PlusSites"));
 const SitePlus = lazy(() => import("./pages/SitePlus"));
 const PlusPhp = lazy(() => import("./pages/PlusPhp"));
 const PlusCron = lazy(() => import("./pages/PlusCron"));
+const PlusEdge = lazy(() => import("./pages/PlusEdge"));
+const PlusPages = lazy(() => import("./pages/PlusPages"));
+const PlusPlugins = lazy(() => import("./pages/PlusPlugins"));
 
 /** Rendered inside upstream's `<Route element={<LayoutShell />}>`. */
 export const plusRoutes = (
@@ -13,5 +17,8 @@ export const plusRoutes = (
     <Route path="/plus/sites/:id" element={<SitePlus />} />
     <Route path="/plus/php" element={<PlusPhp />} />
     <Route path="/plus/cron" element={<PlusCron />} />
+    <Route path="/plus/edge" element={<PlusEdge />} />
+    <Route path="/plus/pages" element={<PlusPages />} />
+    <Route path="/plus/plugins" element={<PlusPlugins />} />
   </>
 );

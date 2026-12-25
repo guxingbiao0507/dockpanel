@@ -9,5 +9,8 @@ export const plusNavGroup: NavGroup = {
     { to: "/plus/sites", label: "站点增强", iconName: "sites", adminOnly: true },
     { to: "/plus/php", label: "旧版 PHP", iconName: "apps", adminOnly: true },
     { to: "/plus/cron", label: "计划任务", iconName: "crons", adminOnly: true },
+    { to: "/plus/pages", label: "Pages 静态发布", iconName: "gitDeploys", adminOnly: true },
+    { to: "/plus/edge", label: "负载均衡与 CDN", iconName: "servers", adminOnly: true },
+    { to: "/plus/plugins", label: "插件对照", iconName: "extensions", adminOnly: true },
   ],
 };

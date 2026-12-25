@@ -45,6 +45,7 @@ fn http_client() -> &'static reqwest::Client {
 /// by a 3s timeout so a slow/hostile resolver cannot serialize the alert
 /// path; fail-closed on error/timeout.
 async fn post_user_webhook(_client: &reqwest::Client, url: &str, payload: serde_json::Value) {
+    let payload = crate::plus::notify::reshape(url, payload);
     let (host, port) = match crate::helpers::url_authority(url) {
         Ok(hp) => hp,
         Err(e) => {

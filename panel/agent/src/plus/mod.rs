@@ -6,7 +6,9 @@
 //! [`ETC`] and [`VAR`], both inside paths the agent's sandbox already allows.
 
 pub mod cron;
+pub mod edge;
 pub mod ngx;
+pub mod pages;
 pub mod php;
 pub mod vhost;
 
@@ -122,7 +124,7 @@ async fn info() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "plus": VERSION,
         "agent": env!("CARGO_PKG_VERSION"),
-        "features": ["vhost", "php-legacy", "cron"],
+        "features": ["vhost", "php-legacy", "cron", "edge", "pages"],
     }))
 }
 
@@ -132,6 +134,8 @@ pub fn router() -> Router<AppState> {
         .merge(vhost::router())
         .merge(php::router())
         .merge(cron::router())
+        .merge(edge::router())
+        .merge(pages::router())
 }
 
 /// Background work started with the daemon.
@@ -141,6 +145,7 @@ pub async fn startup() {
             tracing::warn!("plus: cannot create {d}: {e}");
         }
     }
+    tokio::spawn(edge::health_loop());
     tracing::info!("DockPanel Plus {VERSION} ready");
 }
 
