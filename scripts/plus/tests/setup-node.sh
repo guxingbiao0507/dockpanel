@@ -42,6 +42,10 @@ site() { # 域名 请求体
 site lab.dockpanel.test '{"runtime":"static"}'
 site php83.dockpanel.test '{"runtime":"php","php_socket":"unix:/run/php/php8.3-fpm.sock"}'
 mkdir -p /var/www/lab.dockpanel.test/public /var/www/php83.dockpanel.test/public
+# 面板建站时会给每个站点一个专用的系统账号做属主；这里没有面板，自己建一个。
+# 旧版 PHP 以站点属主的身份运行，拒绝属主是 root 的站点。
+id dpsite >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin dpsite
+[ "$(stat -c %U /var/www/php83.dockpanel.test)" != root ] || chown -R dpsite:www-data /var/www/php83.dockpanel.test
 [ -s /var/www/lab.dockpanel.test/public/index.html ] || echo "lab static site" > /var/www/lab.dockpanel.test/public/index.html
 IP=$(grep -rhoP 'listen \K[0-9.]+(?=:80;)' /etc/nginx/sites-enabled/ 2>/dev/null | head -1 || true); IP=${IP:-127.0.0.1}
 echo "  站点监听地址：$IP"

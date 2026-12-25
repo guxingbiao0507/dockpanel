@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { api } from "../../api";
-import { Badge, Btn, Card, Field, Notice, Page, Toggle, errText, monoCls } from "../ui";
+import ConfirmDialog from "../../components/ConfirmDialog";
+import { useServer } from "../../context/ServerContext";
+import { Badge, Btn, Card, Field, Notice, Page, Toggle, errText, monoCls, useLoad } from "../ui";
 
 interface Plan { domain: string; aliases: string[]; runtime: string; php_version: string | null; legacy_php: string; proxy_port: number | null; proxies: unknown[]; rewrite: boolean; ssl: boolean; files: boolean; notes: string[]; blockers: string[]; exists: boolean }
 interface BtSite { id: number; name: string; project_type: string; php_version: string | null; status: string; _plan: Plan }
@@ -13,6 +15,7 @@ interface Info {
 }
 interface Step { step: string; ok: boolean; detail: string; note?: boolean }
 type Result = { ok: boolean; steps: Step[] };
+interface Bundle { name: string; dir: string; bytes: number; files: number; modified: number; valid: boolean; sites: number; databases: number; has_secrets: boolean }
 
 const RUNTIME: Record<string, string> = { php: "PHP", static: "静态", proxy: "反向代理" };
 const size = (n: number | null) => (n == null ? "—" : n > 1 << 30 ? (n / (1 << 30)).toFixed(2) + " GB" : n > 1 << 20 ? (n / (1 << 20)).toFixed(1) + " MB" : (n / 1024).toFixed(0) + " KB");
@@ -21,6 +24,19 @@ const CRON_OK = ["toShell", "toUrl"];
 export default function PlusBtImport() {
   const [dir, setDir] = useState("/var/backups/dockpanel/bt-import/bt-bundle");
   const [info, setInfo] = useState<Info | null>(null);
+  const { activeServerId } = useServer();
+  const bundles = useLoad(() => api.get<{ inbox: string; bundles: Bundle[] }>("/plus/bt/bundles"), [activeServerId]);
+  const [dropping, setDropping] = useState<Bundle | null>(null);
+  const [msg, setMsg] = useState("");
+  const drop = async (b: Bundle) => {
+    setDropping(null); setError(""); setMsg("");
+    try {
+      const r = await api.post<{ freed: number }>("/plus/bt/bundles/remove", { name: b.name });
+      setMsg(`已删除迁移包 ${b.name}，释放 ${size(r.freed)}。`);
+      if (info?.dir === b.dir) setInfo(null);
+      bundles.reload();
+    } catch (e) { setError(errText(e)); }
+  };
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [pick, setPick] = useState<Record<string, boolean>>({});
@@ -94,6 +110,7 @@ export default function PlusBtImport() {
         const st = await api.get<{ state: string; log: string[]; dir: string }>(`/plus/bt/api/pull/${job}`);
         setPullLog(st.log);
         if (st.state === "running") continue;
+        bundles.reload();
         if (st.state === "done") { setDir(st.dir); await inspect(st.dir); }
         else setError("拉取没有完成，原因见下方记录的最后几行。");
         break;
@@ -147,6 +164,30 @@ scp -r /root/bt-bundle root@新服务器:/var/backups/dockpanel/bt-import/`}</pr
           <Btn onClick={() => inspect()} disabled={busy === "inspect" || !dir.trim()}>{busy === "inspect" ? "读取中…" : "读取迁移包"}</Btn>
         </div>
       </Card>
+
+      {msg && <Notice kind="ok">{msg}</Notice>}
+      {(bundles.data?.bundles.length ?? 0) > 0 && (
+        <Card title="节点上现有的迁移包" hint="迁移包里有站点文件和数据库，带 --with-secrets 导出的还有证书私钥。导入完成、确认新站点正常后，建议删除。">
+          <table className="w-full min-w-[36rem] text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0">
+            <thead><tr className="text-left text-dark-300 border-b border-dark-600"><th className="py-2">目录</th><th>内容</th><th>大小</th><th>时间</th><th className="text-right">操作</th></tr></thead>
+            <tbody>
+              {bundles.data!.bundles.map((b) => (
+                <tr key={b.name} className="border-b border-dark-700">
+                  <td className="py-2 font-mono text-xs text-dark-100 break-all" data-no-i18n>{b.name}</td>
+                  <td className="text-dark-200">{b.valid ? <>{b.sites} 个站点 · {b.databases} 个数据库 {b.has_secrets && <Badge tone="warn">含私钥</Badge>}</> : <Badge tone="mute">未完成或不是迁移包</Badge>}</td>
+                  <td className="text-dark-200 whitespace-nowrap" data-no-i18n>{size(b.bytes)}</td>
+                  <td className="text-dark-300 text-xs whitespace-nowrap" data-no-i18n>{new Date(b.modified * 1000).toLocaleString()}</td>
+                  <td className="text-right space-x-3 whitespace-nowrap">
+                    {b.valid && <button className="text-rust-400 hover:underline" onClick={() => { setDir(b.dir); void inspect(b.dir); }}>读取</button>}
+                    <button className="text-danger-400 hover:underline" onClick={() => setDropping(b)}>删除</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+      {dropping && <ConfirmDialog label={`删除迁移包「${dropping.name}」（${size(dropping.bytes)}）？里面的站点文件和数据库导出会一并删除，已经导入的站点不受影响。`} confirmLabel="删除" onCancel={() => setDropping(null)} onConfirm={() => void drop(dropping)} />}
 
       {m && (
         <>

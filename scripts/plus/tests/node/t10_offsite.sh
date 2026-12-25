@@ -20,6 +20,8 @@ sleep 3
 mkdir -p "$SRC/dpplus-offsite-test"
 head -c 300000 /dev/urandom > "$SRC/dpplus-offsite-test/备份 a+b.tar.gz"; touch -d '10 minutes ago' "$SRC/dpplus-offsite-test/备份 a+b.tar.gz"
 echo fresh > "$SRC/dpplus-offsite-test/still-writing.tmp.gz"
+# 第二个备份放在更深的目录里：全新的节点上没有别的备份可带
+mkdir -p "$SRC/dpplus-offsite-test/sub/dir"; echo other-backup > "$SRC/dpplus-offsite-test/sub/dir/other.sql.gz"; touch -d '10 minutes ago' "$SRC/dpplus-offsite-test/sub/dir/other.sql.gz"
 SUM=$(sha256sum "$SRC/dpplus-offsite-test/备份 a+b.tar.gz" | cut -d' ' -f1)
 REL="dpplus-offsite-test/备份 a+b.tar.gz"
 idof() { python3 -c 'import sys,json; print(json.load(sys.stdin)["destination"]["id"])'; }
@@ -37,7 +39,7 @@ one() { # 名称 保存用的JSON 远端文件的本地路径
   local st; st=$(ag GET /plus/offsite | head -1)
   has "$name：同步无报错" "$(echo "$st" | field $id 'repr(d["state"]["last_error"])')" "''"
   [ -f "$remote/$REL" ] && [ "$(sha256sum "$remote/$REL" | cut -d' ' -f1)" = "$SUM" ] && ok "$name：远端文件内容一致（含中文、空格、加号的文件名）" || bad "$name：远端文件内容一致 $(ls "$remote/dpplus-offsite-test" 2>&1 | head -3)"
-  [ -f "$remote/labdb-probe" ] || [ -n "$(find "$remote/databases" -name '*.sql.gz' 2>/dev/null | head -1)" ] && ok "$name：其它备份也带上了" || bad "$name：其它备份也带上了"
+  [ "$(cat "$remote/dpplus-offsite-test/sub/dir/other.sql.gz" 2>/dev/null)" = other-backup ] && ok "$name：其它备份也带上了" || bad "$name：其它备份也带上了"
   [ ! -e "$remote/dpplus-offsite-test/still-writing.tmp.gz" ] && [ ! -e "$remote/bt-import" ] && [ ! -e "$remote/.staging" ] && ok "$name：正在写的文件和非备份目录没有上传" || bad "$name：正在写的文件和非备份目录没有上传"
   local n1; n1=$(echo "$st" | field $id 'd["state"]["files"]')
   ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id

@@ -362,6 +362,44 @@ struct PullBody {
     make_backups: bool,
 }
 
+/// Free bytes on the filesystem holding `path`.
+fn free_bytes(path: &FsPath) -> Option<u64> {
+    let c = std::ffi::CString::new(path.to_str()?).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is a valid NUL-terminated path and `st` a writable statvfs.
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    Some(st.f_bavail as u64 * st.f_frsize as u64)
+}
+
+/// Space kept free for the node itself, whatever is being pulled.
+const RESERVE: u64 = 1024 * 1024 * 1024;
+
+/// Whether a download of `size` bytes fits. A zip from an older BaoTa is
+/// rewritten after the download, so both copies exist for a moment.
+pub fn fits(free: u64, size: u64) -> Result<(), String> {
+    let need = size.saturating_mul(2).saturating_add(RESERVE);
+    if free >= need {
+        return Ok(());
+    }
+    let gb = |n: u64| format!("{:.1} GB", n as f64 / 1073741824.0);
+    Err(format!("磁盘空间不够：这个文件 {}，下载和转换需要约 {}（含给系统留的 1 GB），备份目录所在磁盘只剩 {}", gb(size), gb(need), gb(free)))
+}
+
+fn room(dir: &FsPath, size: u64) -> Result<(), String> {
+    match free_bytes(dir) {
+        Some(free) => fits(free, size),
+        None => Ok(()),
+    }
+}
+
+/// What survives an agent restart: enough to say how a pull ended.
+fn record(j: &Job) {
+    let tail: Vec<&String> = j.log.iter().rev().take(200).rev().collect();
+    let _ = write_atomic(&format!("{}/.pull-job.json", j.dir), json!({ "id": j.id, "state": j.state, "log": tail, "dir": j.dir }).to_string().as_bytes(), 0o600);
+}
+
 struct Job {
     id: String,
     state: &'static str,
@@ -458,6 +496,7 @@ async fn pull(bt: &Bt, b: &PullBody, dir: &FsPath) -> Result<(), String> {
                     let _ = std::fs::remove_file(&got);
                     let out = sdir.join("files.tar.gz");
                     match async {
+                        room(dir, size)?;
                         let n = bt.download(&remote, &got).await?;
                         settle_site_archive(&got, &remote, &out).await.map(|_| n)
                     }
@@ -513,6 +552,7 @@ async fn pull(bt: &Bt, b: &PullBody, dir: &FsPath) -> Result<(), String> {
                     let _ = std::fs::remove_file(&got);
                     let out = dir.join(format!("databases/{name}.sql.gz"));
                     match async {
+                        room(dir, bytes)?;
                         bt.download(&remote, &got).await?;
                         settle_dump(&got, &remote, &out).await
                     }
@@ -583,9 +623,14 @@ async fn start(Json(b): Json<PullBody>) -> Result<Json<Value>, ApiErr> {
         if j.as_ref().is_some_and(|j| j.state == "running") {
             return Err(err(StatusCode::CONFLICT, "已有一个拉取任务在进行中"));
         }
+        if let Some(free) = free_bytes(FsPath::new(INBOX)).or_else(|| free_bytes(FsPath::new("/var/backups"))) {
+            fits(free, 0).map_err(|_| err(StatusCode::BAD_REQUEST, &format!("备份目录所在磁盘只剩 {:.1} GB，不足 1 GB，先腾出空间再拉取", free as f64 / 1073741824.0)))?;
+        }
         std::fs::create_dir_all(&dir).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
         let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
-        *j = Some(Job { id: id.clone(), state: "running", log: Vec::new(), dir: dir.clone() });
+        let job = Job { id: id.clone(), state: "running", log: Vec::new(), dir: dir.clone() };
+        record(&job);
+        *j = Some(job);
     }
     tokio::spawn(async move {
         let r = pull(&bt, &b, FsPath::new(&dir)).await;
@@ -594,6 +639,7 @@ async fn start(Json(b): Json<PullBody>) -> Result<Json<Value>, ApiErr> {
         }
         if let Some(j) = JOB.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
             j.state = if r.is_ok() { "done" } else { "failed" };
+            record(j);
         }
     });
     Ok(Json(json!({ "ok": true, "job": id })))
@@ -604,7 +650,24 @@ async fn status(Path(job): Path<String>) -> Result<Json<Value>, ApiErr> {
     let j = JOB.lock().unwrap_or_else(|p| p.into_inner());
     match j.as_ref().filter(|j| j.id == job) {
         Some(j) => Ok(Json(json!({ "state": j.state, "log": j.log, "dir": j.dir }))),
-        None => Err(err(StatusCode::NOT_FOUND, "没有这个拉取任务（代理程序重启后任务记录会丢失）")),
+        None => {
+            // Not in memory: the agent was restarted since. The record in the bundle says how far it got.
+            for e in std::fs::read_dir(INBOX).into_iter().flatten().flatten() {
+                let Ok(text) = std::fs::read_to_string(e.path().join(".pull-job.json")) else { continue };
+                let Ok(mut v) = serde_json::from_str::<Value>(&text) else { continue };
+                if v["id"].as_str() != Some(job.as_str()) {
+                    continue;
+                }
+                if v["state"] == "running" {
+                    v["state"] = json!("failed");
+                    if let Some(log) = v["log"].as_array_mut() {
+                        log.push(json!("代理程序在拉取途中重启了，任务已中断。已下载的部分留在迁移包目录里，请重新拉取。"));
+                    }
+                }
+                return Ok(Json(json!({ "state": v["state"], "log": v["log"], "dir": v["dir"] })));
+            }
+            Err(err(StatusCode::NOT_FOUND, "没有这个拉取任务"))
+        }
     }
 }
 
@@ -614,6 +677,16 @@ pub fn router() -> Router<AppState> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_download_needs_twice_its_size_plus_the_reserve() {
+        let gb = 1024 * 1024 * 1024u64;
+        assert!(super::fits(3 * gb, gb).is_ok());
+        assert!(super::fits(3 * gb - 1, gb).is_err());
+        assert!(super::fits(gb, 0).is_ok());
+        assert!(super::fits(gb - 1, 0).is_err());
+        assert!(super::fits(2 * gb, gb).unwrap_err().contains("只剩 2.0 GB"));
+    }
+
     use super::*;
 
     #[test]

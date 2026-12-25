@@ -231,16 +231,115 @@ async fn db_stage(Json(b): Json<DbBody>) -> Result<Json<Value>, ApiErr> {
     Ok(Json(json!({ "ok": true, "filename": name, "bytes": std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0) })))
 }
 
+/// The name `db_stage` gives its copies: `bt-import-YYYYMMDD-HHMMSS.sql.gz`.
+pub fn is_staged_dump(name: &str) -> bool {
+    name.strip_prefix("bt-import-").and_then(|r| r.strip_suffix(".sql.gz")).is_some_and(|mid| mid.len() == 15 && mid.bytes().enumerate().all(|(i, c)| if i == 8 { c == b'-' } else { c.is_ascii_digit() }))
+}
+
+#[derive(Deserialize)]
+struct UnstageBody {
+    target: String,
+    filename: String,
+}
+
+/// Remove a staged dump once the import that needed it is over. Only a file
+/// `db_stage` itself could have made is accepted.
+async fn db_unstage(Json(b): Json<UnstageBody>) -> Result<Json<Value>, ApiErr> {
+    let ident = |s: &str| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !ident(&b.target) || !is_staged_dump(&b.filename) {
+        return Err(err(StatusCode::BAD_REQUEST, "不是导入时暂存的文件"));
+    }
+    let removed = std::fs::remove_file(format!("{DUMP_DIR}/{}/{}", b.target, b.filename)).is_ok();
+    Ok(Json(json!({ "ok": true, "removed": removed })))
+}
+
+fn tree_size(dir: &FsPath) -> (u64, u64) {
+    let (mut bytes, mut files, mut stack) = (0u64, 0u64, vec![dir.to_path_buf()]);
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            match std::fs::symlink_metadata(e.path()) {
+                Ok(m) if m.is_dir() => stack.push(e.path()),
+                Ok(m) if m.is_file() => {
+                    bytes += m.len();
+                    files += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    (bytes, files)
+}
+
+/// GET /plus/bt/bundles — the bundles lying in the inbox, newest first.
+async fn bundles() -> Json<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for e in std::fs::read_dir(INBOX).into_iter().flatten().flatten() {
+        let (path, name) = (e.path(), e.file_name().to_string_lossy().to_string());
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if !meta.is_dir() || name.starts_with('.') {
+            continue;
+        }
+        let m = manifest(&path).ok();
+        let (bytes, files) = tree_size(&path);
+        let count = |k: &str| m.as_ref().and_then(|m| m[k].as_array().map(Vec::len)).unwrap_or(0);
+        out.push(json!({
+            "name": name, "dir": path.to_string_lossy(), "bytes": bytes, "files": files,
+            "modified": meta.mtime(),
+            "valid": m.is_some(), "sites": count("sites"), "databases": count("databases"),
+            "has_secrets": path.join("secrets").exists() || m.as_ref().is_some_and(|m| m["with_secrets"].as_bool().unwrap_or(false)),
+        }));
+    }
+    out.sort_by_key(|b| std::cmp::Reverse(b["modified"].as_i64().unwrap_or(0)));
+    Json(json!({ "inbox": INBOX, "bundles": out }))
+}
+
+#[derive(Deserialize)]
+struct RemoveBody {
+    name: String,
+}
+
+/// POST /plus/bt/bundles/remove — delete one bundle from the inbox. Takes a
+/// bare directory name, never a path, and never follows a link out of the inbox.
+async fn bundle_remove(Json(b): Json<RemoveBody>) -> Result<Json<Value>, ApiErr> {
+    let n = b.name.as_str();
+    if n.is_empty() || n.len() > 200 || n.starts_with('.') || !n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
+        return Err(err(StatusCode::BAD_REQUEST, "迁移包名称不合法"));
+    }
+    let path = FsPath::new(INBOX).join(n);
+    match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Err(err(StatusCode::BAD_REQUEST, "这不是一个迁移包目录")),
+        Err(_) => return Err(err(StatusCode::NOT_FOUND, "没有这个迁移包")),
+    }
+    if path.canonicalize().ok().and_then(|p| p.parent().map(|x| x.to_path_buf())) != FsPath::new(INBOX).canonicalize().ok() {
+        return Err(err(StatusCode::BAD_REQUEST, "迁移包不在收件目录里"));
+    }
+    let (bytes, _) = tree_size(&path);
+    std::fs::remove_dir_all(&path).map_err(|e| err(StatusCode::BAD_REQUEST, &format!("删除失败：{e}")))?;
+    Ok(Json(json!({ "ok": true, "freed": bytes })))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/plus/bt/inspect", post(inspect))
         .route("/plus/bt/site-parts", post(site_parts))
         .route("/plus/bt/site-files", post(site_files))
         .route("/plus/bt/db-stage", post(db_stage))
+        .route("/plus/bt/db-unstage", post(db_unstage))
+        .route("/plus/bt/bundles", axum::routing::get(bundles))
+        .route("/plus/bt/bundles/remove", post(bundle_remove))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_names_the_stager_makes_count_as_staged_dumps() {
+        assert!(super::is_staged_dump("bt-import-20261225-071400.sql.gz"));
+        for bad in ["bt-import-.sql.gz", "bt-import-20261225-0714.sql.gz", "bt-import-2026122a-071400.sql.gz", "nightly-20261225-071400.sql.gz", "bt-import-20261225-071400.sql", "../bt-import-20261225-071400.sql.gz"] {
+            assert!(!super::is_staged_dump(bad), "{bad}");
+        }
+    }
+
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {

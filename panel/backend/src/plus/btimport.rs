@@ -406,6 +406,8 @@ async fn import_site(
             }
         }
         if done {
+            // The staged copy has served its purpose; a failed import keeps it for a retry.
+            let _ = agent.post("/plus/bt/db-unstage", Some(json!({ "target": target, "filename": filename }))).await;
             let port = db.port.map(|p| p.to_string()).unwrap_or_default();
             let renamed = if &target == orig { String::new() } else { format!("（新库名 {target}）") };
             steps.ok("数据库", format!("{orig}{renamed} 已导入。新的连接地址是 127.0.0.1:{port}，库名和用户名都是 {target}，密码在「数据库」页查看；请相应修改站点的数据库配置"));
@@ -500,8 +502,23 @@ async fn api_status(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope,
     Ok(Json(agent.get(&format!("/plus/bt/api/pull/{}", super::seg(&job)?)).await.map_err(|e| pass("宝塔 API", e))?))
 }
 
+/// GET /api/plus/bt/bundles — migration bundles lying on the node.
+async fn bundles(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope) -> R {
+    Ok(Json(agent.get("/plus/bt/bundles").await.map_err(|e| pass("迁移包", e))?))
+}
+
+/// POST /api/plus/bt/bundles/remove — delete one bundle from the node.
+async fn bundle_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Json(body): Json<Value>) -> R {
+    let name = body["name"].as_str().unwrap_or("").to_string();
+    let out = agent.post("/plus/bt/bundles/remove", Some(json!({ "name": name }))).await.map_err(|e| pass("迁移包", e))?;
+    audit(&state, &claims, "plus.bt.bundle_remove", "bundle", &name).await;
+    Ok(Json(out))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/plus/bt/bundles", axum::routing::get(bundles))
+        .route("/api/plus/bt/bundles/remove", post(bundle_remove))
         .route("/api/plus/bt/api/test", post(api_test))
         .route("/api/plus/bt/api/pull", post(api_pull))
         .route("/api/plus/bt/api/pull/{job}", axum::routing::get(api_status))

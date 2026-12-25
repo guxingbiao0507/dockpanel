@@ -507,8 +507,9 @@ pub fn scan(root: &FsPath, now: i64) -> Vec<(String, u64, i64)> {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             let (path, name) = (e.path(), e.file_name().to_string_lossy().to_string());
-            // Hidden entries are work in progress; the BaoTa inbox is not a backup.
-            if name.starts_with('.') || (dir == root && name == "bt-import") || name.ends_with(".dpplus-part") {
+            // Hidden entries are work in progress; the BaoTa inbox is not a backup, and
+            // neither is a dump staged for an import that is still under way.
+            if name.starts_with('.') || (dir == root && name == "bt-import") || name.ends_with(".dpplus-part") || super::btimport::is_staged_dump(&name) {
                 continue;
             }
             let Ok(m) = std::fs::symlink_metadata(&path) else { continue };
