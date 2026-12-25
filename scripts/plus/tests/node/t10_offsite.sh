@@ -35,14 +35,16 @@ one() { # 名称 保存用的JSON 远端文件的本地路径
   [ -n "$id" ] && ok "$name：保存" || { bad "$name：保存 $out"; return; }
   hasnt "$name：返回里没有密码" "$out" "$SECRET"
   has "$name：测试连接（写、读、删）" "$(TMO=120 ag POST /plus/offsite/$id/test)" '"ok":true'
-  ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
+  # “正在写”的文件要一直是刚写过的：超过 2 分钟没动，代理程序就会把它当成写完了的备份
+  writing() { echo fresh > "$SRC/dpplus-offsite-test/still-writing.tmp.gz"; }
+  writing; ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
   local st; st=$(ag GET /plus/offsite | head -1)
   has "$name：同步无报错" "$(echo "$st" | field $id 'repr(d["state"]["last_error"])')" "''"
   [ -f "$remote/$REL" ] && [ "$(sha256sum "$remote/$REL" | cut -d' ' -f1)" = "$SUM" ] && ok "$name：远端文件内容一致（含中文、空格、加号的文件名）" || bad "$name：远端文件内容一致 $(ls "$remote/dpplus-offsite-test" 2>&1 | head -3)"
   [ "$(cat "$remote/dpplus-offsite-test/sub/dir/other.sql.gz" 2>/dev/null)" = other-backup ] && ok "$name：其它备份也带上了" || bad "$name：其它备份也带上了"
   [ ! -e "$remote/dpplus-offsite-test/still-writing.tmp.gz" ] && [ ! -e "$remote/bt-import" ] && [ ! -e "$remote/.staging" ] && ok "$name：正在写的文件和非备份目录没有上传" || bad "$name：正在写的文件和非备份目录没有上传"
   local n1; n1=$(echo "$st" | field $id 'd["state"]["files"]')
-  ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
+  writing; ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
   has "$name：再次同步不重复上传" "$(ag GET /plus/offsite | head -1 | field $id 'd["state"]["last_summary"]')" '上传 0 个'
   # 取回：本机的测试备份没了，从远端拿回来
   mv "$SRC/$REL" "$R/held.bak"
@@ -50,7 +52,7 @@ one() { # 名称 保存用的JSON 远端文件的本地路径
   [ "$(sha256sum "$SRC/$REL" 2>/dev/null | cut -d' ' -f1)" = "$SUM" ] && ok "$name：取回的内容一致" || bad "$name：取回的内容一致"
   has "$name：本机已有时不覆盖" "$(ag POST /plus/offsite/$id/fetch "{\"path\":\"$REL\"}" | tail -1)" '409'
   rm -f "$R/held.bak"
-  ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
+  writing; ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
   has "$name：取回的文件不会被当成新备份" "$(ag GET /plus/offsite | head -1 | field $id 'd["state"]["last_summary"]')" '上传 0 个'
   # 保留期：把上传时间改成 3 天前，保留 1 天
   python3 - "$id" <<'PY'
@@ -60,13 +62,13 @@ for f in s['files'].values(): f['uploaded_at'] = int(time.time()) - 3 * 86400
 json.dump(s, open(p, 'w'))
 PY
   ag PUT /plus/offsite/$id "$(echo "$body" | python3 -c 'import sys,json; d=json.load(sys.stdin); d["keep_days"]=1; d["password"]=""; d["secret_key"]=""; print(json.dumps(d))')" >/dev/null
-  ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
+  writing; ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
   st=$(ag GET /plus/offsite | head -1)
   has "$name：留空密码保存后仍能连接（沿用已存的）" "$(echo "$st" | field $id 'repr(d["state"]["last_error"])')" "''"
   [ ! -e "$remote/$REL" ] && ok "$name：过期的远端文件已清理" || bad "$name：过期的远端文件已清理"
   has "$name：过期清理有记录" "$(echo "$st" | field $id 'd["state"]["last_summary"]')" '清理过期'
   [ -f "$SRC/$REL" ] && ok "$name：本机备份不受保留期影响" || bad "$name：本机备份不受保留期影响"
-  ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
+  writing; ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
   [ ! -e "$remote/$REL" ] && ok "$name：过期清理后不会重新上传" || bad "$name：过期清理后不会重新上传"
   has "$name：删除目的地" "$(ag DELETE /plus/offsite/$id)" '"ok":true'
   [ -n "$(find "$remote" -type f 2>/dev/null | head -1)" ] || [ "$name" != "x" ] && ok "$name：删除目的地不动远端" || bad "$name：删除目的地不动远端"
@@ -80,7 +82,7 @@ one "NAS目录" "{\"name\":\"t-nas\",\"kind\":\"dir\",\"enabled\":false,\"path\"
 echo "[出错时说清原因]"
 # FTP 账号没有删除权限：过期清理必须报错，不能当成已经删掉
 o=$(ag PUT /plus/offsite/new "{\"name\":\"t-nodel\",\"kind\":\"ftp\",\"enabled\":false,\"host\":\"127.0.0.1\",\"port\":18921,\"user\":\"dpnodel\",\"password\":\"$SECRET\",\"path\":\"nodel\",\"keep_days\":1}"); id=$(echo "$o" | head -1 | idof)
-ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
+writing; ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
 [ -f "$R/ftp/nodel/$REL" ] && ok "只读删除权限：已上传" || bad "只读删除权限：已上传" "$(ag GET /plus/offsite | head -1 | field $id 'd["state"]')"
 python3 - "$id" <<'PY'
 import json, sys, time
@@ -88,7 +90,7 @@ p = '/var/lib/dockpanel/plus/offsite/%s.json' % sys.argv[1]; s = json.load(open(
 for f in s['files'].values(): f['uploaded_at'] = int(time.time()) - 3 * 86400
 json.dump(s, open(p, 'w'))
 PY
-ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
+writing; ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
 has "只读删除权限：清理报错而不是当成已删" "$(ag GET /plus/offsite | head -1 | field $id 'd["state"]["last_error"]')" '拒绝删除'
 [ -f "$R/ftp/nodel/$REL" ] && ok "只读删除权限：远端文件确实还在" || bad "只读删除权限：远端文件确实还在"
 ag DELETE /plus/offsite/$id >/dev/null
