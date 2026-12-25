@@ -59,7 +59,7 @@ export default function PlusGuard() {
       )}
 
       <Card>
-        <table className="w-full text-sm">
+        <table className="w-full min-w-[36rem] text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0">
           <thead><tr className="text-left text-dark-300 border-b border-dark-600"><th className="py-2">名称</th><th>命令</th><th>状态</th><th>重启次数</th><th>内存</th><th className="text-right">操作</th></tr></thead>
           <tbody>
             {(list.data?.guards ?? []).map(({ guard: g, state: s }) => (

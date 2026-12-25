@@ -154,7 +154,7 @@ scp -r /root/bt-bundle root@新服务器:/var/backups/dockpanel/bt-import/`}</pr
             actions={<><Toggle checked={withFiles} onChange={setWithFiles} label="同时导入站点文件" /><Btn onClick={run} disabled={!!busy || (chosen === 0 && !Object.values(cronPick).some(Boolean))}>{busy ? "导入中…" : "开始导入"}</Btn></>}>
             {overLimit && <Notice kind="error">面板限制每小时最多新建 {limit!.per_hour} 个站点（最近一小时已建 {limit!.used} 个），而你选了 {chosen} 个。超出的会失败；可先在「安全」设置里调高这个限制，或分批导入。</Notice>}
             {m.host.webserver !== "nginx" && <Notice kind="error">源主机用的是 {m.host.webserver}，伪静态等规则不是 nginx 语法，不会自动迁移。</Notice>}
-            <table className="w-full text-sm">
+            <table className="w-full min-w-[36rem] text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0">
               <thead><tr className="text-left text-dark-300 border-b border-dark-600"><th className="py-2 w-8"></th><th>站点</th><th>将创建为</th><th>随站点迁移</th><th>数据库</th></tr></thead>
               <tbody>
                 {m.sites.map((s) => {
@@ -194,7 +194,7 @@ scp -r /root/bt-bundle root@新服务器:/var/backups/dockpanel/bt-import/`}</pr
 
           {m.crons.length > 0 && (
             <Card title="计划任务" hint="只有 Shell 脚本和访问 URL 两类可以直接迁移；宝塔内置的备份、日志切割任务需要用本面板的对应功能重新设置。">
-              <table className="w-full text-sm"><tbody>
+              <table className="w-full text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0"><tbody>
                 {m.crons.map((c) => {
                   const can = CRON_OK.includes(c.type) && !!c.cron_expr; const r = cronResults[c.id];
                   return (

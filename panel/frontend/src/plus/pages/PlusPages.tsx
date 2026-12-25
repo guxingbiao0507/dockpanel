@@ -90,7 +90,7 @@ export default function PlusPages() {
             <button className="ml-3 text-rust-400 hover:underline" onClick={() => setOpen(open === p.id ? null : p.id)}>{open === p.id ? "收起发布记录" : `发布记录（${deployments.length}）`}</button>
           </div>
           {open === p.id && (
-            <table className="w-full text-sm">
+            <table className="w-full min-w-[36rem] text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0">
               <thead><tr className="text-left text-dark-300 border-b border-dark-600"><th className="py-2">版本</th><th>时间</th><th>来源</th><th>大小</th><th className="text-right">操作</th></tr></thead>
               <tbody>{deployments.map((d) => (
                 <tr key={d.n} className="border-b border-dark-700" data-no-i18n>
@@ -103,7 +103,7 @@ export default function PlusPages() {
           )}
         </Card>
       ))}
-      {list.data?.projects.length === 0 && !edit && <Card><p className="text-dark-300 text-sm text-center py-4">还没有项目。点右上角「新建项目」开始。</p></Card>}
+      {list.data?.projects.length === 0 && !edit && <Card><p className="text-dark-300 text-sm text-center py-4">还没有项目。点上面的「新建项目」开始。</p></Card>}
       {cf && <CfDialog kind="pages" target={cf.id} title={cf.name} onClose={() => setCf(null)} />}
       {removing && <ConfirmDialog label={`删除项目「${removing.name}」？它的所有发布版本都会被删除。`} confirmLabel="删除" onCancel={() => setRemoving(null)}
         onConfirm={() => { const p = removing; setRemoving(null); void act("rm", () => api.delete(`/plus/pages/${p.id}`), "项目已删除。"); }} />}

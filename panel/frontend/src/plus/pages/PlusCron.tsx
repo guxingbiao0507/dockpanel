@@ -25,6 +25,14 @@ export default function PlusCron() {
   const [removing, setRemoving] = useState<Job | null>(null);
   const [hist, setHist] = useState<{ job: Job; runs: Run[]; log?: { file: string; text: string } } | null>(null);
 
+  // A run started here (or by the timer) finishes on its own: keep asking until it has.
+  const running = list.data?.jobs.some((j) => j.running);
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => { void list.reload(); }, 2000);
+    return () => clearInterval(t);
+  }, [running]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     if (!edit) return;
     const t = setTimeout(() => {
@@ -82,13 +90,13 @@ export default function PlusCron() {
       )}
 
       <Card>
-        <table className="w-full text-sm">
+        <table className="w-full min-w-[36rem] text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0">
           <thead><tr className="text-left text-dark-300 border-b border-dark-600"><th className="py-2">任务</th><th>周期</th><th>下次执行</th><th>上次结果</th><th className="text-right">操作</th></tr></thead>
           <tbody>
             {(list.data?.jobs ?? []).map(({ job, next: n, running, last }) => (
               <tr key={job.id} className="border-b border-dark-700">
                 <td className="py-3"><div className="text-dark-50">{job.name}</div><div className="text-dark-400 text-xs">{job.kind === "url" ? "访问 URL" : `Shell · ${job.user}`}</div></td>
-                <td className="font-mono text-dark-100" data-no-i18n>{job.schedule}</td>
+                <td className="font-mono text-dark-100 whitespace-nowrap" data-no-i18n>{job.schedule}</td>
                 <td className="text-dark-200 text-xs" data-no-i18n>{job.enabled ? n || "—" : <Badge tone="mute">已停用</Badge>}</td>
                 <td>{running ? <Badge tone="warn">执行中</Badge> : last ? <span title={last.tail}><Badge tone={tone(last.status)}>{word(last.status)}</Badge> <span className="text-dark-400 text-xs" data-no-i18n>{when(last.start_ms)} · {(last.duration_ms / 1000).toFixed(1)}s</span></span> : <span className="text-dark-400">尚未执行</span>}</td>
                 <td className="text-right space-x-3 whitespace-nowrap">

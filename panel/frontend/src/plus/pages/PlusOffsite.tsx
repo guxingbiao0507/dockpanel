@@ -56,7 +56,7 @@ export default function PlusOffsite() {
 
   return (
     <Page title="异地备份" subtitle={`把本机备份目录（${list.data?.source ?? "/var/backups/dockpanel"}）里的网站、数据库备份自动再存一份到 FTP、阿里云 OSS 或 NAS。面板每次备份完成后，下一轮同步会自动带走新文件。`}
-      actions={<div className="flex gap-2">{Object.keys(KIND).map((k) => <Btn key={k} kind="ghost" onClick={() => { setEdit(blank(k)); setMsg(""); }}>+ {KIND[k]}</Btn>)}</div>}>
+      actions={<div className="flex flex-wrap gap-2">{Object.keys(KIND).map((k) => <Btn key={k} kind="ghost" onClick={() => { setEdit(blank(k)); setMsg(""); }}>+ {KIND[k]}</Btn>)}</div>}>
       {(error || list.error) && <Notice kind="error">{error || list.error}</Notice>}
       {msg && <Notice kind="ok">{msg}</Notice>}
 
@@ -111,7 +111,7 @@ mount -t nfs 192.168.1.10:/volume1/backup ${nas}/${edit.path || "synology"}`}</p
       )}
 
       <Card>
-        <table className="w-full text-sm">
+        <table className="w-full min-w-[36rem] text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0">
           <thead><tr className="text-left text-dark-300 border-b border-dark-600"><th className="py-2">目的地</th><th>位置</th><th>已上传</th><th>最近一次</th><th className="text-right">操作</th></tr></thead>
           <tbody>
             {list.data?.destinations.map((d) => (
@@ -136,7 +136,7 @@ mount -t nfs 192.168.1.10:/volume1/backup ${nas}/${edit.path || "synology"}`}</p
                 </td>
               </tr>
             ))}
-            {list.data?.destinations.length === 0 && <tr><td colSpan={5} className="py-8 text-center text-dark-300">还没有异地备份目的地。点右上角添加一个。</td></tr>}
+            {list.data?.destinations.length === 0 && <tr><td colSpan={5} className="py-8 text-center text-dark-300">还没有异地备份目的地。用上面的按钮添加一个。</td></tr>}
           </tbody>
         </table>
       </Card>

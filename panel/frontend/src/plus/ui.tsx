@@ -17,7 +17,7 @@ export function Page({ title, subtitle, actions, children }: { title: string; su
           <h1 className="page-header-title">{title}</h1>
           {subtitle && <p className="page-header-subtitle">{subtitle}</p>}
         </div>
-        {actions && <div className="flex items-center gap-2 shrink-0">{actions}</div>}
+        {actions && <div className="flex flex-wrap items-center gap-2 max-w-full">{actions}</div>}
       </div>
       {children}
     </div>
@@ -26,7 +26,7 @@ export function Page({ title, subtitle, actions, children }: { title: string; su
 
 export function Card({ title, hint, actions, children }: { title?: string; hint?: string; actions?: ReactNode; children: ReactNode }) {
   return (
-    <div className="bg-dark-800 border border-dark-600 rounded-lg p-5 space-y-4">
+    <div className="bg-dark-800 border border-dark-600 rounded-lg p-5 space-y-4 min-w-0 overflow-x-auto">
       {(title || actions) && (
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -51,7 +51,7 @@ export function Btn({
         ? "border border-danger-500/50 text-danger-400 hover:bg-danger-500/10"
         : "border border-dark-600 text-dark-100 hover:bg-dark-700";
   return (
-    <button type={type} onClick={onClick} disabled={disabled} className={`px-4 py-2 rounded-lg text-sm disabled:opacity-50 disabled:cursor-not-allowed ${cls}`}>
+    <button type={type} onClick={onClick} disabled={disabled} className={`px-4 py-2 rounded-lg text-sm whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${cls}`}>
       {children}
     </button>
   );
@@ -84,7 +84,7 @@ export function Notice({ kind, children }: { kind: "error" | "ok" | "info"; chil
 
 export function Badge({ tone, children }: { tone: "ok" | "bad" | "warn" | "mute"; children: ReactNode }) {
   const cls = { ok: "bg-rust-500/15 text-rust-400", bad: "bg-danger-500/15 text-danger-400", warn: "bg-warn-500/15 text-warn-400", mute: "bg-dark-700 text-dark-200" }[tone];
-  return <span className={`inline-block px-2 py-0.5 rounded text-xs ${cls}`}>{children}</span>;
+  return <span className={`inline-block px-2 py-0.5 rounded text-xs whitespace-nowrap ${cls}`}>{children}</span>;
 }
 
 /** Load something, keep its error, and offer a reload. */

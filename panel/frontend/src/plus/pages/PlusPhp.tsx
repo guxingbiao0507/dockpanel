@@ -32,7 +32,7 @@ export default function PlusPhp() {
       {(error || list.error) && <Notice kind="error">{error || list.error}</Notice>}
       {msg && <Notice kind="ok">{msg}</Notice>}
       <Card>
-        <table className="w-full text-sm">
+        <table className="w-full min-w-[36rem] text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0">
           <thead><tr className="text-left text-dark-300 border-b border-dark-600"><th className="py-2">版本</th><th>状态</th><th>使用中的站点</th><th>镜像</th><th className="text-right">操作</th></tr></thead>
           <tbody>
             {(list.data?.versions ?? []).map((v) => (

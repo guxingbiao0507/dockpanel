@@ -64,7 +64,7 @@ export default function PlusPlugins() {
             </button>
           ))}
         </div>
-        <table className="w-full text-sm">
+        <table className="w-full min-w-[36rem] text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0">
           <thead><tr className="text-left text-dark-300 border-b border-dark-600"><th className="py-2">宝塔插件</th><th>用途</th><th>状态</th><th>在这里怎么用</th></tr></thead>
           <tbody>{rows.map((p) => (
             <tr key={p.bt} className="border-b border-dark-700">

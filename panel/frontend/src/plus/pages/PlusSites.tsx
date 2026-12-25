@@ -17,7 +17,7 @@ export default function PlusSites() {
       {plus.error && <Notice kind="error">{plus.error}</Notice>}
       <Card>
         {sites.loading ? <p className="text-dark-300 text-sm">加载中…</p> : (
-          <table className="w-full text-sm">
+          <table className="w-full min-w-[36rem] text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0">
             <thead><tr className="text-left text-dark-300 border-b border-dark-600">
               <th className="py-2">域名</th><th>类型</th><th>已启用的增强</th><th className="text-right">操作</th>
             </tr></thead>

@@ -183,7 +183,7 @@ export default function SitePlus() {
 
       {tab === "conf" && (
         <Card title={preview ? "预览：保存后将写入的配置" : "当前生效的配置文件"} hint="只读。以 #dpplus-off# 开头的行是被这里的设置替换掉的模板内容，清空设置后会原样恢复。" actions={preview ? <Btn kind="ghost" onClick={() => setPreview("")}>查看当前配置</Btn> : undefined}>
-          <pre className="bg-dark-900 border border-dark-600 rounded-lg p-4 text-xs text-dark-100 overflow-auto max-h-[70vh]">{preview || data.conf}</pre>
+          <pre className="bg-dark-900 border border-dark-600 rounded-lg p-4 text-xs text-dark-100 overflow-auto max-h-[70vh]">{(preview || data.conf).replace(/^(\s*\n)+/, "")}</pre>
         </Card>
       )}
     </Page>

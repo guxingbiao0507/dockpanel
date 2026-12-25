@@ -1,0 +1,104 @@
+# DockPanel Plus：plus 分支自己的 CI。原版的 ci.yml 只在 main 上触发，管不到这里。
+#
+#   unit  Plus 模块的单元测试、原版钩子检查、脚本语法
+#   web   前端类型检查和构建
+#   node  在一台全新的 runner 上装好代理程序，跑 scripts/plus/tests 里的节点测试
+#
+# 只在 fork 里运行；也可以在 Actions 页面手动触发。
+name: plus-ci
+on:
+  push:
+    branches: [plus]
+  pull_request:
+    branches: [plus]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: plus-ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  unit:
+    name: 单元测试与钩子检查
+    if: github.repository != 'ovexro/dockpanel'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - name: 原版钩子都还在
+        run: bash scripts/plus/sync-upstream.sh --check
+      - name: 脚本语法
+        run: |
+          set -e
+          for f in scripts/plus/*.sh scripts/plus/tests/*.sh scripts/plus/tests/node/*.sh; do bash -n "$f"; done
+          python3 -m py_compile scripts/plus/*.py scripts/plus/tests/node/*.py
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            panel/agent/target/
+            panel/backend/target/
+          key: ${{ runner.os }}-plus-unit-${{ hashFiles('panel/agent/Cargo.lock', 'panel/backend/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-plus-unit-
+      - name: 代理程序的 Plus 单元测试
+        run: cargo test --manifest-path panel/agent/Cargo.toml plus::
+      - name: 面板后端的 Plus 单元测试
+        run: cargo test --manifest-path panel/backend/Cargo.toml plus::
+
+  web:
+    name: 前端类型检查与构建
+    if: github.repository != 'ovexro/dockpanel'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: panel/frontend/package-lock.json
+      - run: npm ci
+        working-directory: panel/frontend
+      - run: npx tsc --noEmit
+        working-directory: panel/frontend
+      - run: npm run build
+        working-directory: panel/frontend
+
+  node:
+    name: 节点测试
+    if: github.repository != 'ovexro/dockpanel'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            panel/agent/target/
+          key: ${{ runner.os }}-plus-node-${{ hashFiles('panel/agent/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-plus-node-
+      - name: 编译代理程序
+        run: cargo build --manifest-path panel/agent/Cargo.toml
+      - name: 准备测试节点
+        run: sudo DPPLUS_AGENT_BIN="$PWD/panel/agent/target/debug/dockpanel-agent" bash scripts/plus/tests/setup-node.sh
+      - name: 节点测试
+        run: sudo bash scripts/plus/tests/run-node.sh
+      - name: 失败时收集日志
+        if: failure()
+        run: |
+          sudo journalctl -u dockpanel-agent --no-pager | tail -150 || true
+          sudo nginx -t || true
+          sudo sh -c 'for f in /root/.dpplus-tests/*.log; do echo "=== $f"; tail -80 "$f"; done' || true

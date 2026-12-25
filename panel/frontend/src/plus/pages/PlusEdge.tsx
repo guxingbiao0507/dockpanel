@@ -143,7 +143,7 @@ export default function PlusEdge() {
 
       <Card>
         {list.loading && !list.data ? <p className="text-dark-300 text-sm">加载中…</p> : (
-          <table className="w-full text-sm">
+          <table className="w-full min-w-[36rem] text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0">
             <thead><tr className="text-left text-dark-300 border-b border-dark-600"><th className="py-2">名称</th><th>域名</th><th>节点与后端状态</th><th className="text-right">操作</th></tr></thead>
             <tbody>
               {(list.data?.edges ?? []).map((r) => (
@@ -176,7 +176,7 @@ export default function PlusEdge() {
 
       {stats && (
         <Card title={`访问统计 · ${stats.row.name}`} hint="取自各节点最近一段访问日志。" actions={<Btn kind="ghost" onClick={() => setStats(null)}>关闭</Btn>}>
-          <table className="w-full text-sm"><thead><tr className="text-left text-dark-300 border-b border-dark-600"><th className="py-2">节点</th><th>请求数</th><th>流量</th><th>缓存命中率</th><th>5xx</th><th>各后端请求数</th></tr></thead>
+          <table className="w-full min-w-[36rem] text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0"><thead><tr className="text-left text-dark-300 border-b border-dark-600"><th className="py-2">节点</th><th>请求数</th><th>流量</th><th>缓存命中率</th><th>5xx</th><th>各后端请求数</th></tr></thead>
             <tbody>{stats.nodes.map((n) => (
               <tr key={n.server_id} className="border-b border-dark-700" data-no-i18n>
                 <td className="py-2 text-dark-50">{nodeName(n.server_id)}</td>

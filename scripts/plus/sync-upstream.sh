@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # 把原版（ovexro/dockpanel）的新提交合并进 plus 分支。
 #
-# 用法：scripts/plus/sync-upstream.sh [--push]
+# 用法：scripts/plus/sync-upstream.sh [--push | --check]
 #   不带参数：只在本地合并，方便先编译测试；
-#   --push  ：合并成功后把 main（原版镜像）和 plus 推到你的仓库。
+#   --push  ：合并成功后把 main（原版镜像）和 plus 推到你的仓库；
+#   --check ：只检查钩子是否都还在，不拉取、不合并、不切分支。
 #
 # 分支约定：
 #   main  永远等于原版 main，不放自己的提交；
@@ -11,6 +12,33 @@
 set -euo pipefail
 UPSTREAM_URL="https://github.com/ovexro/dockpanel"
 cd "$(git rev-parse --show-toplevel)"
+
+# 钩子是否都还在：任何一个丢了，Plus 功能会悄悄失效。
+hooks() {
+  missing=0
+  check() { grep -qF -- "$2" "$1" || { echo "缺少钩子：$1 → $2" >&2; missing=1; }; }
+  check panel/agent/src/main.rs 'mod plus;'
+  check panel/agent/src/main.rs 'plus::oneshot(&argv)'
+  check panel/agent/src/main.rs '.merge(plus::router())'
+  check panel/agent/src/main.rs 'tokio::spawn(plus::startup())'
+  check panel/agent/src/services/nginx.rs 'crate::plus::vhost::decorate(domain, text)'
+  check panel/agent/src/services/nginx.rs 'crate::plus::vhost::on_site_removed(domain)'
+  check panel/agent/src/routes/nginx.rs 'crate::plus::vhost::on_site_renamed('
+  check panel/backend/src/main.rs 'mod plus;'
+  check panel/backend/src/main.rs '.merge(plus::router())'
+  check panel/backend/src/main.rs 'plus::init(&db).await;'
+  check panel/backend/src/services/notifications.rs 'crate::plus::notify::reshape(url, payload)'
+  check panel/frontend/src/main.tsx 'import "./plus/i18n";'
+  check panel/frontend/src/main.tsx '{plusRoutes}'
+  check tests/site-disabled-stays-offline-pin-e2e.sh "-not -path '*/plus/*'"
+  check tests/docs-claims-pin-e2e.sh "-not -path '*/plus/*'"
+  check tests/published-docs-truth-pin-e2e.sh "grep -v '/plus/'"
+  check panel/frontend/src/data/navItems.ts 'plusNavGroup,'
+  [ "$missing" = 0 ] || { echo "请按 docs/plus/UPSTREAM-SYNC.md 把钩子补回去。" >&2; exit 1; }
+}
+
+# --check：只检查钩子，不碰分支（CI 用）
+if [ "${1:-}" = "--check" ]; then hooks; echo "钩子检查通过。"; exit 0; fi
 
 git remote get-url upstream >/dev/null 2>&1 || git remote add upstream "$UPSTREAM_URL"
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
@@ -36,27 +64,7 @@ MSG
   echo "已合并：$(git rev-list --count "$before"..plus) 个新提交。"
 fi
 
-# 钩子是否都还在：任何一个丢了，Plus 功能会悄悄失效。
-missing=0
-check() { grep -qF -- "$2" "$1" || { echo "缺少钩子：$1 → $2" >&2; missing=1; }; }
-check panel/agent/src/main.rs 'mod plus;'
-check panel/agent/src/main.rs 'plus::oneshot(&argv)'
-check panel/agent/src/main.rs '.merge(plus::router())'
-check panel/agent/src/main.rs 'tokio::spawn(plus::startup())'
-check panel/agent/src/services/nginx.rs 'crate::plus::vhost::decorate(domain, text)'
-check panel/agent/src/services/nginx.rs 'crate::plus::vhost::on_site_removed(domain)'
-check panel/agent/src/routes/nginx.rs 'crate::plus::vhost::on_site_renamed('
-check panel/backend/src/main.rs 'mod plus;'
-check panel/backend/src/main.rs '.merge(plus::router())'
-check panel/backend/src/main.rs 'plus::init(&db).await;'
-check panel/backend/src/services/notifications.rs 'crate::plus::notify::reshape(url, payload)'
-check panel/frontend/src/main.tsx 'import "./plus/i18n";'
-check panel/frontend/src/main.tsx '{plusRoutes}'
-check tests/site-disabled-stays-offline-pin-e2e.sh "-not -path '*/plus/*'"
-check tests/docs-claims-pin-e2e.sh "-not -path '*/plus/*'"
-check tests/published-docs-truth-pin-e2e.sh "grep -v '/plus/'"
-check panel/frontend/src/data/navItems.ts 'plusNavGroup,'
-[ "$missing" = 0 ] || { echo "请按 docs/plus/UPSTREAM-SYNC.md 把钩子补回去。" >&2; exit 1; }
+hooks
 echo "钩子检查通过。建议接着编译并跑一遍测试，再推送。"
 
 if [ "${1:-}" = "--push" ]; then

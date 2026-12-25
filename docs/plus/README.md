@@ -48,6 +48,12 @@
 限制：单文件脚本，暂不支持 npm 依赖；没有按 Worker 的 CPU / 内存限额；`request.cf` 里没有地理信息。运行时的完整约定见
 `panel/agent/src/plus/assets/workers-runtime/README.md`。
 
+## 测试与 CI
+
+节点测试在 `scripts/plus/tests/`（说明见其中的 README）：对着一台真实节点测站点增强、旧版 PHP、计划任务、负载均衡与 CDN、Pages、进程守护、Workers、异地备份。它们会改动节点，只在标记为测试节点的机器上运行。
+
+`.github/workflows/plus-ci.yml` 在每次推送到 `plus` 时运行：Plus 模块的单元测试和原版钩子检查、前端类型检查与构建、在全新 runner 上跑节点测试。
+
 ## 还没做的
 
 frp / ossfs 向导、超过 5 GB 的单个备份上传到对象存储（需要分片上传）、在面板里代为挂载 NAS、Workers 的多文件与 npm 依赖、在面板里保存 Cloudflare 凭据、
