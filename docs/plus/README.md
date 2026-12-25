@@ -23,6 +23,7 @@
 | 插件对照 | 插件对照 | 宝塔常用插件在这里分别由哪个功能承担，哪些还没有 |
 | 中文界面 | 右下角 中 / EN | 运行时翻译，不改原版页面，原版更新后用提取工具补词条 |
 | 宝塔导出与导入 | `scripts/plus/bt-export.py`、从宝塔导入 | 通过宝塔 API 直接拉取，或在宝塔主机上只读导出迁移包；再在「从宝塔导入」里预览、勾选、一键重建站点、数据库和计划任务，见 [bt-migration.md](bt-migration.md) |
+| 异地备份 | 异地备份 | 把本机备份目录自动再存一份到 FTP / FTPS、阿里云 OSS（及腾讯云 COS 等）、NAS（WebDAV 或挂载目录），带保留天数和取回，见 [offsite-backup.md](offsite-backup.md) |
 
 所有会改动 nginx 的操作都遵循同一条规则：**先写入、再用 `nginx -t` 检查，不通过就恢复原状并把报错原样显示**。
 
@@ -49,5 +50,5 @@
 
 ## 还没做的
 
-FTP / 阿里云 OSS 备份目的地、frp / ossfs 向导、Workers 的多文件与 npm 依赖、在面板里保存 Cloudflare 凭据、
+frp / ossfs 向导、超过 5 GB 的单个备份上传到对象存储（需要分片上传）、在面板里代为挂载 NAS、Workers 的多文件与 npm 依赖、在面板里保存 Cloudflare 凭据、
 节点安装包的国内分发与远程节点网页终端、CDN 的 DNS 自动调度与证书自动签发。

@@ -7,6 +7,7 @@
 
 mod btimport;
 mod edge;
+mod offsite;
 pub mod notify;
 mod presets;
 
@@ -416,6 +417,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/plus/pages/{id}/rollback/{n}", post(pages_rollback))
         .merge(edge::router())
         .merge(btimport::router())
+        .merge(offsite::router())
 }
 
 /// Tables the fork owns. Created here, idempotently, so that upstream's

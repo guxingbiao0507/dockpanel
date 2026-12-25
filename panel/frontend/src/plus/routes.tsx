@@ -10,6 +10,7 @@ const PlusEdge = lazy(() => import("./pages/PlusEdge"));
 const PlusPages = lazy(() => import("./pages/PlusPages"));
 const PlusGuard = lazy(() => import("./pages/PlusGuard"));
 const PlusWorkers = lazy(() => import("./pages/PlusWorkers"));
+const PlusOffsite = lazy(() => import("./pages/PlusOffsite"));
 const PlusBtImport = lazy(() => import("./pages/PlusBtImport"));
 const PlusPlugins = lazy(() => import("./pages/PlusPlugins"));
 
@@ -24,6 +25,7 @@ export const plusRoutes = (
     <Route path="/plus/pages" element={<PlusPages />} />
     <Route path="/plus/guard" element={<PlusGuard />} />
     <Route path="/plus/workers" element={<PlusWorkers />} />
+    <Route path="/plus/offsite" element={<PlusOffsite />} />
     <Route path="/plus/bt-import" element={<PlusBtImport />} />
     <Route path="/plus/plugins" element={<PlusPlugins />} />
   </>

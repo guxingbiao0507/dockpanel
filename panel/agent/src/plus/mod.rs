@@ -10,6 +10,7 @@ pub mod btimport;
 pub mod cron;
 pub mod edge;
 pub mod guard;
+pub mod offsite;
 pub mod ngx;
 pub mod pages;
 pub mod php;
@@ -128,7 +129,7 @@ async fn info() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "plus": VERSION,
         "agent": env!("CARGO_PKG_VERSION"),
-        "features": ["vhost", "php-legacy", "cron", "edge", "pages", "guard", "workers", "bt-import", "bt-api"],
+        "features": ["vhost", "php-legacy", "cron", "edge", "pages", "guard", "workers", "bt-import", "bt-api", "offsite"],
     }))
 }
 
@@ -144,6 +145,7 @@ pub fn router() -> Router<AppState> {
         .merge(workers::router())
         .merge(btimport::router())
         .merge(btapi::router())
+        .merge(offsite::router())
 }
 
 /// Background work started with the daemon.
@@ -160,6 +162,9 @@ pub async fn startup() {
     }
     tokio::spawn(edge::health_loop());
     tokio::spawn(guard::log_trim_loop());
+    // Where a NAS gets mounted for off-site backups.
+    let _ = std::fs::create_dir_all(offsite::NAS_ROOT);
+    tokio::spawn(offsite::sync_loop());
     tracing::info!("DockPanel Plus {VERSION} ready");
 }
 
