@@ -52,7 +52,7 @@
 
 节点测试在 `scripts/plus/tests/`（说明见其中的 README）：对着一台真实节点测站点增强、旧版 PHP、计划任务、负载均衡与 CDN、Pages、进程守护、Workers、异地备份。它们会改动节点，只在标记为测试节点的机器上运行。
 
-`.github/workflows/plus-ci.yml` 在每次推送到 `plus` 时运行：Plus 模块的单元测试和原版钩子检查、前端类型检查与构建、在全新 runner 上跑节点测试。
+`.github/workflows/plus-ci.yml` 在每次推送到 `plus` 时运行：Plus 模块的单元测试和原版钩子检查、前端类型检查与构建、在全新 runner 上跑节点测试、再起一套面板后端跑经面板接口的整链路测试（宝塔导入、撤销导入等）。
 
 ## 还没做的
 

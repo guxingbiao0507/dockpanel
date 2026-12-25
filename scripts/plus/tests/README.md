@@ -1,6 +1,11 @@
-# Plus 节点测试
+# Plus 的节点测试和面板级测试
 
-对着一台真实运行的节点测 Plus 的功能：通过代理程序的接口做操作，再用 nginx、容器、systemd 的实际表现来判断对不对。不依赖面板后端和数据库。
+两层测试，都对着一台真实运行的节点：
+
+- **节点测试**（`node/`）：通过代理程序的接口做操作，再用 nginx、容器、systemd 的实际表现来判断对不对。不依赖面板后端和数据库。
+- **面板级测试**（`panel/`）：走浏览器走的同一条路（面板接口 → 后端编排 → 代理程序），覆盖权限检查、宝塔导入、撤销导入这些只有面板后端才有的逻辑。
+
+## 节点测试
 
 | 套件 | 测什么 |
 | --- | --- |
@@ -14,6 +19,19 @@
 | `t10_offsite` | 异地备份：FTP、WebDAV、对象存储、NAS 挂载目录 |
 | `t11_btinbox` | 宝塔迁移包收件目录：列出、删除迁移包，清理导入用的暂存文件 |
 | `t12_dbconf` | 导入后改写站点的数据库配置：只改对得上的文件，原文件另存，不跟出站点的链接 |
+
+## 面板级测试
+
+| 套件 | 测什么 |
+| --- | --- |
+| `p1_api` | 各功能的面板接口：站点增强、旧版 PHP、计划任务、负载均衡 / CDN、Pages，以及错误输入的拒绝 |
+| `p2_btimport` | 迁移包导入：预览方案、导入两个站点（旧版 PHP、伪静态、反代、别名、数据库）、计划任务、重复导入 |
+| `p3_dbconf` | 导入后自动改写数据库配置，站点用新配置连上新库；撤销导入后站点、数据库、另存的配置都清除 |
+| `p4_btapi` | 通过宝塔 API 拉取并导入：对着本机的仿真宝塔（`panel/btmock.py`），含证书、zip 备份、只读保证、密钥不落盘 |
+| `p5_offsite` | 异地备份的面板接口，启用后不用手动触发也会自动同步 |
+
+每套测试自己建站点、数据库、计划任务，结束时只删自己建的（导入的站点用「撤销导入」清掉）。测试要建的站点已经存在时直接退出，不覆盖。
+面板默认每小时只让建 3 个站点，测试期间会临时调高这个限额，结束时改回原值。
 
 ## 只能在测试节点上运行
 
@@ -38,13 +56,25 @@ bash scripts/plus/tests/run-node.sh t3_cron      # 只跑一套
 
 需要 Docker（旧版 PHP、Pages 构建、Workers 运行时都是容器）和外网（拉镜像）。
 
+面板级测试在节点测试的准备之上，再起一套面板后端：
+
+```bash
+cargo build --manifest-path panel/backend/Cargo.toml
+DPPLUS_API_BIN=$PWD/panel/backend/target/debug/dockpanel-api bash scripts/plus/tests/setup-panel.sh
+bash scripts/plus/tests/run-panel.sh             # 全部
+bash scripts/plus/tests/run-panel.sh p3_dbconf   # 只跑一套
+```
+
+`setup-panel.sh` 起一个 PostgreSQL 容器（`dpplus-test-postgres`），写 `/etc/dockpanel/api.env`，启动面板后端（监听 `127.0.0.1:3080`）。节点上已经有面板在运行时它什么都不做。
+第一次运行测试时会用随机生成的密码初始化一个测试管理员，密码只保存在 `/root/.dpplus-tests/panel-admin.env`（仅 root 可读）。已经初始化过的面板，把测试管理员的 `DP_EMAIL=`、`DP_PASSWORD=` 两行写进这个文件。
+
 ## CI
 
-`.github/workflows/plus-ci.yml` 在每次推送到 `plus` 时运行三件事：Plus 模块的单元测试和原版钩子检查、前端类型检查与构建、以及在全新 runner 上跑这里的节点测试。
+`.github/workflows/plus-ci.yml` 在每次推送到 `plus` 时运行四件事：Plus 模块的单元测试和原版钩子检查、前端类型检查与构建、在全新 runner 上跑这里的节点测试、在另一台全新 runner 上起面板后端跑面板级测试。
 
 ## 这里没有覆盖的
 
-- 经面板接口（`/api/plus/...`）的整链路，包括权限、审计和宝塔导入。它们需要面板后端和数据库一起运行，目前只在本地实验环境里测。
+- 面板级测试只用管理员账号，没有测普通用户被拒绝的情况，也没有核对审计记录。
 - 页面本身。目前靠人工打开检查。
 - 真实的外部服务：宝塔面板、阿里云 OSS、腾讯云 COS、NAS 硬件、Cloudflare。对象存储和 WebDAV 用的是 `node/offsite_servers.py` 里的本机测试服务端。
 - 多台节点之间的分发。负载均衡和 CDN 只在单节点上测。

@@ -3,6 +3,7 @@
 #   unit  Plus 模块的单元测试、原版钩子检查、脚本语法
 #   web   前端类型检查和构建
 #   node  在一台全新的 runner 上装好代理程序，跑 scripts/plus/tests 里的节点测试
+#   panel 在全新的 runner 上再起一套面板后端和数据库，跑经面板接口的整链路测试
 #
 # 只在 fork 里运行；也可以在 Actions 页面手动触发。
 name: plus-ci
@@ -36,8 +37,8 @@ jobs:
       - name: 脚本语法
         run: |
           set -e
-          for f in scripts/plus/*.sh scripts/plus/tests/*.sh scripts/plus/tests/node/*.sh; do bash -n "$f"; done
-          python3 -m py_compile scripts/plus/*.py scripts/plus/tests/node/*.py
+          for f in scripts/plus/*.sh scripts/plus/tests/*.sh scripts/plus/tests/node/*.sh scripts/plus/tests/panel/*.sh; do bash -n "$f"; done
+          python3 -m py_compile scripts/plus/*.py scripts/plus/tests/node/*.py scripts/plus/tests/panel/*.py
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/cache@v5
         with:
@@ -102,3 +103,40 @@ jobs:
           sudo journalctl -u dockpanel-agent --no-pager | tail -150 || true
           sudo nginx -t || true
           sudo sh -c 'for f in /root/.dpplus-tests/*.log; do echo "=== $f"; tail -80 "$f"; done' || true
+
+  panel:
+    name: 面板级测试
+    if: github.repository != 'ovexro/dockpanel'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            panel/agent/target/
+            panel/backend/target/
+          key: ${{ runner.os }}-plus-panel-${{ hashFiles('panel/agent/Cargo.lock', 'panel/backend/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-plus-panel-
+      - name: 编译代理程序
+        run: cargo build --manifest-path panel/agent/Cargo.toml
+      - name: 编译面板后端
+        run: cargo build --manifest-path panel/backend/Cargo.toml
+      - name: 准备测试节点
+        run: sudo DPPLUS_AGENT_BIN="$PWD/panel/agent/target/debug/dockpanel-agent" bash scripts/plus/tests/setup-node.sh
+      - name: 起面板后端
+        run: sudo DPPLUS_API_BIN="$PWD/panel/backend/target/debug/dockpanel-api" bash scripts/plus/tests/setup-panel.sh
+      - name: 面板级测试
+        run: sudo bash scripts/plus/tests/run-panel.sh
+      - name: 失败时收集日志
+        if: failure()
+        run: |
+          sudo journalctl -u dockpanel-api --no-pager | tail -150 || true
+          sudo journalctl -u dockpanel-agent --no-pager | tail -150 || true
+          sudo nginx -t || true
+          sudo docker ps -a || true
+          sudo sh -c 'for f in /root/.dpplus-tests/p*.log; do echo "=== $f"; tail -120 "$f"; done' || true
