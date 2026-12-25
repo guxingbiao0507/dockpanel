@@ -15,6 +15,7 @@ interface Info {
 }
 interface Step { step: string; ok: boolean; detail: string; note?: boolean }
 type Result = { ok: boolean; steps: Step[] };
+interface Imported { id: string; domain: string; bundle: string; created_at: string; databases: number }
 interface Bundle { name: string; dir: string; bytes: number; files: number; modified: number; valid: boolean; sites: number; databases: number; has_secrets: boolean }
 
 const RUNTIME: Record<string, string> = { php: "PHP", static: "静态", proxy: "反向代理" };
@@ -43,6 +44,18 @@ export default function PlusBtImport() {
   const [dbPick, setDbPick] = useState<Record<string, string>>({}); // database → site name
   const [cronPick, setCronPick] = useState<Record<number, boolean>>({});
   const [withFiles, setWithFiles] = useState(true);
+  const [rewriteDb, setRewriteDb] = useState(true);
+  const imports = useLoad(() => api.get<{ imports: Imported[] }>("/plus/bt/imports"), [activeServerId]);
+  const [undoing, setUndoing] = useState<Imported | null>(null);
+  const undo = async (i: Imported) => {
+    setUndoing(null); setError(""); setMsg(""); setBusy("undo");
+    try {
+      const r = await api.post<{ detail: string }>(`/plus/bt/imports/${i.id}/undo`);
+      setMsg(r.detail);
+      imports.reload();
+      if (info) void inspect(info.dir);
+    } catch (e) { setError(errText(e)); } finally { setBusy(""); }
+  };
   const [results, setResults] = useState<Record<string, Result>>({});
   const [cronResults, setCronResults] = useState<Record<number, { ok: boolean; detail: string }>>({});
 
@@ -67,7 +80,7 @@ export default function PlusBtImport() {
       setBusy("site:" + s.name);
       try {
         const databases = Object.entries(dbPick).filter(([, site]) => site === s.name).map(([d]) => d);
-        const r = await api.post<Result>("/plus/bt/import-site", { dir: info.dir, site: s.name, with_files: withFiles, databases });
+        const r = await api.post<Result>("/plus/bt/import-site", { dir: info.dir, site: s.name, with_files: withFiles, rewrite_db_config: rewriteDb, databases });
         setResults((old) => ({ ...old, [s.name]: r }));
       } catch (e) { setResults((old) => ({ ...old, [s.name]: { ok: false, steps: [{ step: "导入", ok: false, detail: errText(e) }] } })); }
     }
@@ -78,7 +91,7 @@ export default function PlusBtImport() {
         setCronResults((old) => ({ ...old, [c.id]: r }));
       } catch (e) { setCronResults((old) => ({ ...old, [c.id]: { ok: false, detail: errText(e) } })); }
     }
-    setBusy("");
+    setBusy(""); imports.reload();
   };
 
   // Pulling straight from a BaoTa panel. The key lives only in this page's
@@ -166,6 +179,25 @@ scp -r /root/bt-bundle root@新服务器:/var/backups/dockpanel/bt-import/`}</pr
       </Card>
 
       {msg && <Notice kind="ok">{msg}</Notice>}
+      {(imports.data?.imports.length ?? 0) > 0 && (
+        <Card title="已导入的站点" hint="导入结果不对时可以整体撤销：删除这次导入创建的站点，连同它的文件、数据库和证书。计划任务是单独导入的，不在撤销范围内。">
+          <table className="w-full min-w-[36rem] text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0">
+            <thead><tr className="text-left text-dark-300 border-b border-dark-600"><th className="py-2">站点</th><th>数据库</th><th>来自</th><th>导入时间</th><th className="text-right">操作</th></tr></thead>
+            <tbody>
+              {imports.data!.imports.map((i) => (
+                <tr key={i.id} className="border-b border-dark-700">
+                  <td className="py-2 text-dark-50" data-no-i18n>{i.domain}</td>
+                  <td className="text-dark-200">{i.databases} 个</td>
+                  <td className="font-mono text-xs text-dark-300 break-all" data-no-i18n>{i.bundle.split("/").pop()}</td>
+                  <td className="text-dark-300 text-xs whitespace-nowrap" data-no-i18n>{new Date(i.created_at).toLocaleString()}</td>
+                  <td className="text-right whitespace-nowrap"><button className="text-danger-400 hover:underline disabled:opacity-50" disabled={!!busy} onClick={() => setUndoing(i)}>{busy === "undo" ? "撤销中…" : "撤销导入"}</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+      {undoing && <ConfirmDialog label={`撤销「${undoing.domain}」的导入？这会删除这个站点，连同它的文件、${undoing.databases} 个数据库和证书，导入之后在这个站点上做的改动也会一起丢失。宝塔那边的原站点不受影响。`} confirmLabel="撤销导入" onCancel={() => setUndoing(null)} onConfirm={() => void undo(undoing)} />}
       {(bundles.data?.bundles.length ?? 0) > 0 && (
         <Card title="节点上现有的迁移包" hint="迁移包里有站点文件和数据库，带 --with-secrets 导出的还有证书私钥。导入完成、确认新站点正常后，建议删除。">
           <table className="w-full min-w-[36rem] text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0">
@@ -192,7 +224,7 @@ scp -r /root/bt-bundle root@新服务器:/var/backups/dockpanel/bt-import/`}</pr
       {m && (
         <>
           <Card title="选择要导入的内容" hint={`宝塔 ${m.host.panel_version ?? "?"} · ${m.host.webserver} · 导出于 ${m.generated_at}`}
-            actions={<><Toggle checked={withFiles} onChange={setWithFiles} label="同时导入站点文件" /><Btn onClick={run} disabled={!!busy || (chosen === 0 && !Object.values(cronPick).some(Boolean))}>{busy ? "导入中…" : "开始导入"}</Btn></>}>
+            actions={<><Toggle checked={withFiles} onChange={setWithFiles} label="同时导入站点文件" /><Toggle checked={rewriteDb} onChange={setRewriteDb} label="自动改写站点的数据库配置" /><Btn onClick={run} disabled={!!busy || (chosen === 0 && !Object.values(cronPick).some(Boolean))}>{busy ? "导入中…" : "开始导入"}</Btn></>}>
             {overLimit && <Notice kind="error">面板限制每小时最多新建 {limit!.per_hour} 个站点（最近一小时已建 {limit!.used} 个），而你选了 {chosen} 个。超出的会失败；可先在「安全」设置里调高这个限制，或分批导入。</Notice>}
             {m.host.webserver !== "nginx" && <Notice kind="error">源主机用的是 {m.host.webserver}，伪静态等规则不是 nginx 语法，不会自动迁移。</Notice>}
             <table className="w-full min-w-[36rem] text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0">

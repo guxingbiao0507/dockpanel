@@ -10,6 +10,7 @@ pub mod btimport;
 pub mod cron;
 pub mod edge;
 pub mod guard;
+pub mod dbconf;
 pub mod offsite;
 pub mod ngx;
 pub mod pages;
@@ -146,6 +147,7 @@ pub fn router() -> Router<AppState> {
         .merge(btimport::router())
         .merge(btapi::router())
         .merge(offsite::router())
+        .merge(dbconf::router())
 }
 
 /// Background work started with the daemon.

@@ -223,6 +223,19 @@ async fn inspect(State(state): State<AppState>, AdminUser(claims): AdminUser, Se
     Ok(Json(out))
 }
 
+/// One row per site an import created, so the import can be taken back.
+pub const DDL: &str = "CREATE TABLE IF NOT EXISTS plus_bt_imports (
+    id UUID PRIMARY KEY,
+    server_id UUID NOT NULL,
+    site_id UUID NOT NULL,
+    user_id UUID NOT NULL,
+    domain TEXT NOT NULL,
+    source TEXT NOT NULL,
+    bundle TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    undone_at TIMESTAMPTZ
+)";
+
 struct Steps(Vec<Value>);
 impl Steps {
     fn ok(&mut self, step: &str, detail: impl Into<String>) {
@@ -230,6 +243,10 @@ impl Steps {
     }
     fn bad(&mut self, step: &str, detail: impl Into<String>) {
         self.0.push(json!({ "step": step, "ok": false, "detail": detail.into() }));
+    }
+    /// Something left for the person to do; not a failure of the import.
+    fn note(&mut self, detail: impl Into<String>) {
+        self.0.push(json!({ "step": "提示", "ok": true, "note": true, "detail": detail.into() }));
     }
 }
 
@@ -285,6 +302,16 @@ async fn import_site(
         }
     };
 
+    // From here on the import can be undone as a whole.
+    let import_id = Uuid::new_v4();
+    if let Err(e) = sqlx::query("INSERT INTO plus_bt_imports (id, server_id, site_id, user_id, domain, source, bundle) VALUES ($1, $2, $3, $4, $5, $6, $7)")
+        .bind(import_id).bind(server_id).bind(site_id).bind(claims.sub).bind(&domain).bind(&name).bind(&dir).execute(&state.db).await
+    {
+        tracing::error!("plus: could not record the import of {domain}: {e}");
+    }
+    let rewrite_config = body["rewrite_db_config"] != false;
+    let mut files_in_place = false;
+
     // 2. Extra domains.
     for alias in p["aliases"].as_array().into_iter().flatten().filter_map(|a| a.as_str()) {
         let b: sites::AddAliasBody = match serde_json::from_value(json!({ "alias": alias })) {
@@ -338,6 +365,7 @@ async fn import_site(
                     _ => "已解压".to_string(),
                 };
                 steps.ok("站点文件", format!("{what}{}", if note.is_empty() { String::new() } else { format!("；{note}") }));
+                files_in_place = true;
             }
             Err(e) => steps.bad("站点文件", why(pass("站点文件", e))),
         }
@@ -410,7 +438,35 @@ async fn import_site(
             let _ = agent.post("/plus/bt/db-unstage", Some(json!({ "target": target, "filename": filename }))).await;
             let port = db.port.map(|p| p.to_string()).unwrap_or_default();
             let renamed = if &target == orig { String::new() } else { format!("（新库名 {target}）") };
-            steps.ok("数据库", format!("{orig}{renamed} 已导入。新的连接地址是 127.0.0.1:{port}，库名和用户名都是 {target}，密码在「数据库」页查看；请相应修改站点的数据库配置"));
+            steps.ok("数据库", format!("{orig}{renamed} 已导入。新的连接地址是 127.0.0.1:{port}，库名和用户名都是 {target}，密码在「数据库」页查看"));
+            // 7. The site's own files still name the old server's database.
+            let manual = "请手工把站点配置文件里的数据库地址、库名、用户名和密码改成新的";
+            if !files_in_place {
+                steps.note(format!("{orig}：这次没有导入站点文件，{manual}"));
+            } else if !rewrite_config {
+                steps.note(format!("{orig}：已按你的选择不改写配置文件，{manual}"));
+            } else {
+                let cred = databases::credentials(State(state.clone()), AuthUser(claims.clone()), Path(db.id)).await;
+                let sent = match cred {
+                    Ok(Json(c)) => agent.post("/plus/bt/db-config", Some(json!({ "domain": domain, "old_name": orig, "host": "127.0.0.1", "port": c["port"], "name": target, "user": c["username"], "password": c["password"] }))).await.map_err(|e| why(pass("数据库配置", e))),
+                    Err(e) => Err(why(e)),
+                };
+                match sent {
+                    Ok(v) => {
+                        let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
+                        for c in list("changed") {
+                            steps.ok("数据库配置", format!("已改写 {}（{}）：{}。原文件保存在节点的 {}", c["file"].as_str().unwrap_or(""), c["kind"].as_str().unwrap_or(""), c["keys"].as_array().map(|a| a.iter().filter_map(|k| k.as_str()).collect::<Vec<_>>().join("、")).unwrap_or_default(), c["saved"].as_str().unwrap_or("")));
+                        }
+                        for c in list("skipped") {
+                            steps.note(format!("{}：{}", c["file"].as_str().unwrap_or(""), c["why"].as_str().unwrap_or("")));
+                        }
+                        if list("changed").is_empty() {
+                            steps.note(format!("{orig}：没有找到能自动改写的配置文件（支持 WordPress、Laravel / ThinkPHP 的 .env、ThinkPHP 的 database.php、DedeCMS、Discuz），{manual}"));
+                        }
+                    }
+                    Err(e) => steps.note(format!("{orig}：自动改写配置文件没有成功（{e}），{manual}")),
+                }
+            }
         } else {
             steps.bad("数据库", format!("{orig}：库已创建，导入未完成：{last}。可在「数据库」页用文件 {filename} 重试"));
         }
@@ -421,7 +477,7 @@ async fn import_site(
     }
     audit(&state, &claims, "plus.bt.import_site", "site", &domain).await;
     let ok = steps.0.iter().all(|s| s["ok"] == true);
-    Ok(Json(json!({ "ok": ok, "site_id": site_id, "domain": domain, "steps": steps.0 })))
+    Ok(Json(json!({ "ok": ok, "site_id": site_id, "import_id": import_id, "domain": domain, "steps": steps.0 })))
 }
 
 /// What a BaoTa scheduled task becomes here, or why it cannot be carried over.
@@ -502,6 +558,45 @@ async fn api_status(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope,
     Ok(Json(agent.get(&format!("/plus/bt/api/pull/{}", super::seg(&job)?)).await.map_err(|e| pass("宝塔 API", e))?))
 }
 
+/// GET /api/plus/bt/imports — imports on this node that can still be undone.
+async fn imports(State(state): State<AppState>, AdminUser(_): AdminUser, ServerScope(server_id, _): ServerScope) -> R {
+    let rows: Vec<(Uuid, Uuid, String, String, chrono::DateTime<chrono::Utc>, i64)> = sqlx::query_as(
+        "SELECT i.id, i.site_id, i.domain, i.bundle, i.created_at, (SELECT COUNT(*) FROM databases d WHERE d.site_id = i.site_id) \
+         FROM plus_bt_imports i JOIN sites s ON s.id = i.site_id AND s.domain = i.domain \
+         WHERE i.server_id = $1 AND i.undone_at IS NULL ORDER BY i.created_at DESC LIMIT 200",
+    )
+    .bind(server_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| crate::error::err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+    let list: Vec<Value> = rows.into_iter().map(|(id, site_id, domain, bundle, at, dbs)| json!({ "id": id, "site_id": site_id, "domain": domain, "bundle": bundle, "created_at": at, "databases": dbs })).collect();
+    Ok(Json(json!({ "imports": list })))
+}
+
+/// POST /api/plus/bt/imports/{id}/undo — take an import back: delete the site
+/// it created, which takes the site's files, databases and certificate with it.
+async fn undo(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, headers: HeaderMap, Path(id): Path<Uuid>) -> R {
+    let row: Option<(Uuid, String)> = sqlx::query_as("SELECT site_id, domain FROM plus_bt_imports WHERE id = $1 AND server_id = $2 AND undone_at IS NULL")
+        .bind(id).bind(server_id).fetch_optional(&state.db).await.map_err(|e| crate::error::err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+    let Some((site_id, domain)) = row else { return Err(crate::error::err(StatusCode::NOT_FOUND, "没有这条导入记录，或者它已经撤销过了")) };
+    // Only the very site the import made: same id, still the same domain.
+    let still: Option<(String,)> = sqlx::query_as("SELECT domain FROM sites WHERE id = $1 AND server_id = $2").bind(site_id).bind(server_id).fetch_optional(&state.db).await.unwrap_or(None);
+    let mark = || sqlx::query("UPDATE plus_bt_imports SET undone_at = NOW() WHERE id = $1").bind(id).execute(&state.db);
+    match still {
+        None => {
+            let _ = mark().await;
+            return Ok(Json(json!({ "ok": true, "detail": format!("站点 {domain} 已经不在了，记录已清除") })));
+        }
+        Some((now,)) if now != domain => return Err(crate::error::err(StatusCode::CONFLICT, &format!("这个站点导入后已改名为 {now}，不再自动撤销；需要的话请在「站点」页手动删除"))),
+        Some(_) => {}
+    }
+    sites::remove(State(state.clone()), AuthUser(claims.clone()), headers, Path(site_id)).await.map_err(|e| crate::error::err(e.0, &format!("删除站点没有成功：{}", why(e))))?;
+    let _ = agent.post("/plus/bt/db-config/forget", Some(json!({ "domain": domain }))).await;
+    let _ = mark().await;
+    audit(&state, &claims, "plus.bt.undo_import", "site", &domain).await;
+    Ok(Json(json!({ "ok": true, "detail": format!("已撤销：站点 {domain} 及其文件、数据库、证书已删除") })))
+}
+
 /// GET /api/plus/bt/bundles — migration bundles lying on the node.
 async fn bundles(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope) -> R {
     Ok(Json(agent.get("/plus/bt/bundles").await.map_err(|e| pass("迁移包", e))?))
@@ -518,6 +613,8 @@ async fn bundle_remove(State(state): State<AppState>, AdminUser(claims): AdminUs
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/plus/bt/bundles", axum::routing::get(bundles))
+        .route("/api/plus/bt/imports", axum::routing::get(imports))
+        .route("/api/plus/bt/imports/{id}/undo", post(undo))
         .route("/api/plus/bt/bundles/remove", post(bundle_remove))
         .route("/api/plus/bt/api/test", post(api_test))
         .route("/api/plus/bt/api/pull", post(api_pull))
