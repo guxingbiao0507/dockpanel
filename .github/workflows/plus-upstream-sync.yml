@@ -1,0 +1,53 @@
+# DockPanel Plus：每周检查一次原版仓库，有新提交就开一个“合并原版”的 PR 到 plus 分支。
+# 只在 fork 里运行；也可以在 Actions 页面手动触发。
+name: plus-upstream-sync
+on:
+  schedule:
+    - cron: "17 2 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  sync:
+    if: github.repository != 'ovexro/dockpanel'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: plus
+          fetch-depth: 0
+      - name: Merge upstream into a sync branch
+        id: merge
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/ovexro/dockpanel
+          git fetch upstream main
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          branch="sync/upstream-$(date -u +%Y%m%d)"
+          git checkout -b "$branch"
+          if git merge --no-ff --no-edit upstream/main; then
+            echo "conflict=false" >> "$GITHUB_OUTPUT"
+          else
+            # 把冲突原样提交上去，PR 里能直接看到要手工处理的位置。
+            git add -A && git commit --no-edit -m "Merge upstream main (conflicts to resolve)"
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+          fi
+          git push -f origin "$branch"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Open pull request
+        if: steps.merge.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="合并原版更新 $(date -u +%Y-%m-%d)"
+          body="自动同步原版 ovexro/dockpanel 的新提交。"
+          if [ "${{ steps.merge.outputs.conflict }}" = "true" ]; then
+            body="$body"$'\n\n'"**有冲突需要手工处理**，处理方法见 docs/plus/UPSTREAM-SYNC.md。"
+          fi
+          gh pr create --base plus --head "${{ steps.merge.outputs.branch }}" --title "$title" --body "$body" || echo "PR 已存在"

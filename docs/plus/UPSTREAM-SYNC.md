@@ -1,0 +1,59 @@
+# 与原版保持同步
+
+这个仓库是 [ovexro/dockpanel](https://github.com/ovexro/dockpanel) 的增强分支。原版更新很快，
+所以 Plus 的做法是：**新功能全部放在自己的目录里，原版文件只留一行钩子**，合并原版时几乎不会冲突。
+
+## 分支
+
+| 分支 | 内容 |
+| --- | --- |
+| `main` | 永远等于原版 `main`，不放自己的提交 |
+| `plus` | 原版 + Plus 增强，日常开发、发布都用它 |
+
+## Plus 的代码在哪
+
+| 位置 | 内容 |
+| --- | --- |
+| `panel/agent/src/plus/` | 节点代理程序里的增强（站点增强、旧版 PHP、计划任务……） |
+| `panel/backend/src/plus/` | 面板后端接口，全部在 `/api/plus/` 之下 |
+| `panel/frontend/src/plus/` | 前端页面、菜单、中文界面 |
+| `scripts/plus/` | 宝塔导出脚本、同步脚本 |
+| `docs/plus/` | 文档 |
+
+运行时的数据：`/etc/dockpanel/plus`（设置）、`/var/lib/dockpanel/plus`（状态与缓存）、`/var/log/dpplus`（日志）。
+
+## 钩子清单
+
+原版文件里一共只有下面这些改动。合并冲突时，保留原版的新内容，再把对应那一行加回去。
+
+| 文件 | 钩子 | 作用 |
+| --- | --- | --- |
+| `panel/agent/src/main.rs` | `mod plus;` | 引入模块 |
+| 同上 | `if let Some(code) = plus::oneshot(&argv) { … }`（在“未知参数报错”之前） | `--plus-cron-run` 等一次性模式 |
+| 同上 | `.merge(plus::router())`（在鉴权 `.layer` 之前） | 注册 `/plus/...` 接口 |
+| 同上 | `tokio::spawn(plus::startup());` | 启动时初始化 |
+| `panel/agent/src/services/nginx.rs` | `render_site_config_with` 末尾：`rendered.map(\|text\| crate::plus::vhost::decorate(domain, text))` | 每次原版重新生成站点配置时，把 Plus 的设置放回去 |
+| 同上 | `remove_domain_leftovers` 开头：`crate::plus::vhost::on_site_removed(domain);` | 删站时清理 Plus 设置 |
+| `panel/agent/src/routes/nginx.rs` | 改名成功后：`crate::plus::vhost::on_site_renamed(&old_domain, new_domain);` | 站点改名时带走 Plus 设置 |
+| `panel/backend/src/main.rs` | `mod plus;` 与 `.merge(plus::router())` | 注册 `/api/plus/...` |
+| `panel/frontend/src/main.tsx` | `import "./plus/i18n";`、`import { plusRoutes } …`、`{plusRoutes}` | 中文界面与页面路由 |
+| `panel/frontend/src/data/navItems.ts` | `import { plusNavGroup } …`、`plusNavGroup,` | 侧边栏菜单 |
+
+`scripts/plus/sync-upstream.sh` 合并后会自动检查这些钩子是否都还在。
+
+## 怎么同步
+
+**自动**：`.github/workflows/plus-upstream-sync.yml` 每周一检查原版，有更新就向 `plus` 开一个合并 PR
+（有冲突时会在 PR 里标出）。首次使用需要在仓库 Settings → Actions → General 里把
+“Workflow permissions” 设为 *Read and write*，并勾选 *Allow GitHub Actions to create and approve pull requests*。
+如果原版改动了 `.github/workflows/` 下的文件，GitHub 不允许自动任务推送，这时用下面的手动方式。
+
+**手动**：
+
+```bash
+scripts/plus/sync-upstream.sh          # 只在本地合并并检查钩子
+scripts/plus/sync-upstream.sh --push   # 合并后推送 main 和 plus
+```
+
+合并后建议：编译代理程序与后端、跑 `cargo test plus::`、构建前端，再运行
+`node src/plus/i18n/tools/extract.mjs`（在 `panel/frontend` 下）看原版新增了哪些还没翻译的界面文字。

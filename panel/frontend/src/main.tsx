@@ -9,6 +9,8 @@ import Login from "./pages/Login";
 import Setup from "./pages/Setup";
 import Dashboard from "./pages/Dashboard";
 import "./index.css";
+import "./plus/i18n";
+import { plusRoutes } from "./plus/routes";
 
 // Theme + layout attributes. This is a `<script type="module">` (index.html), so
 // it is DEFERRED — public/theme-init.js, a render-blocking classic script, has
@@ -135,6 +137,7 @@ createRoot(document.getElementById("root")!).render(
             <Route path="/verify-email" element={<VerifyEmail />} />
             <Route element={<LayoutShell />}>
               <Route path="/" element={<Dashboard />} />
+              {plusRoutes}
               <Route path="/sites" element={<Sites />} />
               <Route path="/sites/:id" element={<SiteDetail />} />
               <Route path="/sites/:id/files" element={<Files />} />

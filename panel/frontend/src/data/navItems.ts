@@ -1,3 +1,4 @@
+import { plusNavGroup } from "../plus/nav";
 export interface NavItem {
   to: string;
   label: string;
@@ -98,6 +99,7 @@ export const navGroups: NavGroup[] = [
       { to: "/resellers", label: "Resellers", iconName: "reseller", adminOnly: true },
     ],
   },
+  plusNavGroup,
   {
     key: "operations",
     label: "Operations",

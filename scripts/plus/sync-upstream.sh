@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# 把原版（ovexro/dockpanel）的新提交合并进 plus 分支。
+#
+# 用法：scripts/plus/sync-upstream.sh [--push]
+#   不带参数：只在本地合并，方便先编译测试；
+#   --push  ：合并成功后把 main（原版镜像）和 plus 推到你的仓库。
+#
+# 分支约定：
+#   main  永远等于原版 main，不放自己的提交；
+#   plus  = 原版 + Plus 增强，日常开发都在这里。
+set -euo pipefail
+UPSTREAM_URL="https://github.com/ovexro/dockpanel"
+cd "$(git rev-parse --show-toplevel)"
+
+git remote get-url upstream >/dev/null 2>&1 || git remote add upstream "$UPSTREAM_URL"
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  echo "工作区有未提交的改动，请先提交或暂存。" >&2; exit 1
+fi
+
+git fetch upstream main --tags
+before=$(git rev-parse plus)
+git branch -f main upstream/main 2>/dev/null || git update-ref refs/heads/main upstream/main
+git checkout plus
+if git merge-base --is-ancestor upstream/main plus; then
+  echo "plus 已包含原版最新提交，无需合并。"
+else
+  if ! git merge --no-ff --no-edit upstream/main; then
+    cat >&2 <<'MSG'
+
+合并有冲突。Plus 只在少数几个原版文件里留了一行钩子（见 docs/plus/UPSTREAM-SYNC.md
+的“钩子清单”），冲突基本都在这些位置：保留原版的新内容，再把钩子那一行加回去即可。
+处理完后：git add -A && git commit
+MSG
+    exit 1
+  fi
+  echo "已合并：$(git rev-list --count "$before"..plus) 个新提交。"
+fi
+
+# 钩子是否都还在：任何一个丢了，Plus 功能会悄悄失效。
+missing=0
+check() { grep -qF -- "$2" "$1" || { echo "缺少钩子：$1 → $2" >&2; missing=1; }; }
+check panel/agent/src/main.rs 'mod plus;'
+check panel/agent/src/main.rs 'plus::oneshot(&argv)'
+check panel/agent/src/main.rs '.merge(plus::router())'
+check panel/agent/src/main.rs 'tokio::spawn(plus::startup())'
+check panel/agent/src/services/nginx.rs 'crate::plus::vhost::decorate(domain, text)'
+check panel/agent/src/services/nginx.rs 'crate::plus::vhost::on_site_removed(domain)'
+check panel/agent/src/routes/nginx.rs 'crate::plus::vhost::on_site_renamed('
+check panel/backend/src/main.rs 'mod plus;'
+check panel/backend/src/main.rs '.merge(plus::router())'
+check panel/frontend/src/main.tsx 'import "./plus/i18n";'
+check panel/frontend/src/main.tsx '{plusRoutes}'
+check panel/frontend/src/data/navItems.ts 'plusNavGroup,'
+[ "$missing" = 0 ] || { echo "请按 docs/plus/UPSTREAM-SYNC.md 把钩子补回去。" >&2; exit 1; }
+echo "钩子检查通过。建议接着编译并跑一遍测试，再推送。"
+
+if [ "${1:-}" = "--push" ]; then
+  git push origin main plus --tags
+fi

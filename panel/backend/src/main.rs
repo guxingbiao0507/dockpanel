@@ -6,6 +6,7 @@ mod config;
 pub mod error;
 pub mod helpers;
 mod models;
+mod plus;
 mod routes;
 pub mod safe_cmd;
 mod services;
@@ -613,6 +614,7 @@ async fn main() {
 
     let app = Router::new()
         .merge(routes::router())
+        .merge(plus::router())
         .layer(cors)
         .layer(axum::middleware::map_response(helpers::unbuffered_event_streams))
         .layer(TimeoutLayer::with_status_code(axum::http::StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(300)))

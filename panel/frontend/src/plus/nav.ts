@@ -1,0 +1,13 @@
+import type { NavGroup } from "../data/navItems";
+
+/** The fork's own sidebar group. Labels are Chinese on purpose: the group only
+ *  exists in this fork, whose operators read Chinese. */
+export const plusNavGroup: NavGroup = {
+  key: "plus",
+  label: "Plus 增强",
+  items: [
+    { to: "/plus/sites", label: "站点增强", iconName: "sites", adminOnly: true },
+    { to: "/plus/php", label: "旧版 PHP", iconName: "apps", adminOnly: true },
+    { to: "/plus/cron", label: "计划任务", iconName: "crons", adminOnly: true },
+  ],
+};
