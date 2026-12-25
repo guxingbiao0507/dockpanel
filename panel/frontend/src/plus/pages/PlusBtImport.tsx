@@ -30,10 +30,11 @@ export default function PlusBtImport() {
   const [results, setResults] = useState<Record<string, Result>>({});
   const [cronResults, setCronResults] = useState<Record<number, { ok: boolean; detail: string }>>({});
 
-  const inspect = async () => {
+  const inspect = async (from?: string) => {
+    const target = (from ?? dir).trim();
     setBusy("inspect"); setError(""); setResults({}); setCronResults({});
     try {
-      const r = await api.post<Info>("/plus/bt/inspect", { dir: dir.trim() });
+      const r = await api.post<Info>("/plus/bt/inspect", { dir: target });
       setInfo(r);
       setPick(Object.fromEntries(r.manifest.sites.map((s) => [s.name, !s._plan.exists && s._plan.blockers.length === 0])));
       // A database follows the site BaoTa linked it to.
@@ -64,26 +65,92 @@ export default function PlusBtImport() {
     setBusy("");
   };
 
+  // Pulling straight from a BaoTa panel. The key lives only in this page's
+  // memory: it is sent with each request and never saved.
+  const [bt, setBt] = useState({ url: "", key: "", insecure: true, with_files: true, with_db: true, make_backups: false });
+  const [btSites, setBtSites] = useState<string[] | null>(null);
+  const [btPick, setBtPick] = useState<Record<string, boolean>>({});
+  const [btInfo, setBtInfo] = useState("");
+  const [pullLog, setPullLog] = useState<string[]>([]);
+  const conn = { url: bt.url.trim(), key: bt.key.trim(), insecure: bt.insecure };
+
+  const testBt = async () => {
+    setBusy("bt-test"); setError(""); setBtSites(null);
+    try {
+      const r = await api.post<{ panel_version: string | null; os: string | null; sites: string[]; databases: number }>("/plus/bt/api/test", conn);
+      setBtSites(r.sites); setBtPick(Object.fromEntries(r.sites.map((n) => [n, true])));
+      setBtInfo(`宝塔 ${r.panel_version ?? "?"}${r.os ? " · " + r.os : ""} · ${r.sites.length} 个站点 · ${r.databases} 个数据库`);
+    } catch (e) { setError(errText(e)); } finally { setBusy(""); }
+  };
+
+  const pullBt = async () => {
+    if (!btSites) return;
+    const chosen = btSites.filter((n) => btPick[n]);
+    setBusy("bt-pull"); setError(""); setPullLog([]); setInfo(null);
+    try {
+      const { job } = await api.post<{ job: string }>("/plus/bt/api/pull", { ...conn, with_files: bt.with_files, with_db: bt.with_db, make_backups: bt.make_backups, sites: chosen.length === btSites.length ? [] : chosen });
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const st = await api.get<{ state: string; log: string[]; dir: string }>(`/plus/bt/api/pull/${job}`);
+        setPullLog(st.log);
+        if (st.state === "running") continue;
+        if (st.state === "done") { setDir(st.dir); await inspect(st.dir); }
+        else setError("拉取没有完成，原因见下方记录的最后几行。");
+        break;
+      }
+    } catch (e) { setError(errText(e)); } finally { setBusy(""); }
+  };
+
   const m = info?.manifest;
   const chosen = m ? m.sites.filter((s) => pick[s.name]).length : 0;
   const limit = info?.site_rate_limit;
   const overLimit = !!limit?.per_hour && limit.used + chosen > limit.per_hour;
 
   return (
-    <Page title="从宝塔导入" subtitle="读取 bt-export.py 在宝塔主机上导出的迁移包，把站点、数据库和计划任务重建到当前节点。导入不会改动宝塔主机上的任何东西。">
+    <Page title="从宝塔导入" subtitle="把宝塔上的站点、数据库和计划任务重建到当前节点：可以通过宝塔 API 直接拉取，也可以先用导出脚本生成迁移包。">
       {error && <Notice kind="error">{error}</Notice>}
-      <Card title="第一步：准备迁移包" hint="在宝塔主机上运行导出脚本（scripts/plus/bt-export.py），再把整个目录传到本节点。带上 --with-files --with-db 才会包含站点文件和数据库；带 --with-secrets 才会包含证书私钥。迁移包要放在 /var/backups/dockpanel/bt-import/ 下（面板读不到 /root 和 /tmp）。">
+      <Card title="方式一：通过宝塔 API 直接拉取" hint="先在宝塔「面板设置 → API 接口」里开启 API，并把本节点的 IP 加入白名单。配置只读取、不修改；站点文件和数据库取的是宝塔上已有的备份。密钥只在本次操作中使用，不会保存。">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <Field label="宝塔面板地址" hint="例如 https://1.2.3.4:8888，不需要带安全入口"><input className={monoCls} value={bt.url} onChange={(e) => setBt({ ...bt, url: e.target.value })} placeholder="https://" /></Field>
+          <Field label="API 密钥"><input className={monoCls} type="password" autoComplete="off" value={bt.key} onChange={(e) => setBt({ ...bt, key: e.target.value })} /></Field>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+          <Toggle checked={bt.insecure} onChange={(v) => setBt({ ...bt, insecure: v })} label="跳过证书校验（宝塔默认是自签名证书）" />
+          <Toggle checked={bt.with_files} onChange={(v) => setBt({ ...bt, with_files: v })} label="拉取站点文件" />
+          <Toggle checked={bt.with_db} onChange={(v) => setBt({ ...bt, with_db: v })} label="拉取数据库" />
+          <Toggle checked={bt.make_backups} onChange={(v) => setBt({ ...bt, make_backups: v })} label="没有备份时让宝塔新建" />
+        </div>
+        {bt.make_backups && <Notice kind="info">勾选后，对于没有现成备份的站点或数据库，会调用宝塔自己的「备份」功能新建一份。备份会占用宝塔主机的磁盘，并留在宝塔的备份列表里，不会自动删除。</Notice>}
+        <div className="flex items-center gap-3">
+          <Btn kind="ghost" onClick={testBt} disabled={!!busy || !conn.url || !conn.key}>{busy === "bt-test" ? "连接中…" : "测试连接"}</Btn>
+          <Btn onClick={pullBt} disabled={!!busy || !btSites || !btSites.some((n) => btPick[n])}>{busy === "bt-pull" ? "拉取中…" : "开始拉取"}</Btn>
+          {btInfo && btSites && <span className="text-sm text-dark-200" data-no-i18n>{btInfo}</span>}
+        </div>
+        {btSites && btSites.length > 0 && (
+          <div className="flex flex-wrap gap-x-5 gap-y-1">
+            {btSites.map((n) => (
+              <label key={n} className="flex items-center gap-2 text-xs text-dark-200">
+                <input type="checkbox" className="accent-rust-500" disabled={!!busy} checked={!!btPick[n]} onChange={(e) => setBtPick({ ...btPick, [n]: e.target.checked })} />
+                <span className="font-mono" data-no-i18n>{n}</span>
+              </label>
+            ))}
+          </div>
+        )}
+        {pullLog.length > 0 && <pre className="bg-dark-900 border border-dark-600 rounded-lg p-3 text-xs text-dark-100 font-mono overflow-auto max-h-56" data-no-i18n>{pullLog.slice(-200).join("\n")}</pre>}
+      </Card>
+
+      <Card title="方式二：用导出脚本生成迁移包" hint="在宝塔主机上运行导出脚本（scripts/plus/bt-export.py），再把整个目录传到本节点。带上 --with-files --with-db 才会包含站点文件和数据库；带 --with-secrets 才会包含证书私钥。迁移包要放在 /var/backups/dockpanel/bt-import/ 下（面板读不到 /root 和 /tmp）。">
         <pre className="bg-dark-900 border border-dark-600 rounded-lg p-3 text-xs text-dark-100 font-mono overflow-auto" data-no-i18n>{`python3 bt-export.py --export -o /root/bt-bundle --all --with-files --with-db --with-secrets
 scp -r /root/bt-bundle root@新服务器:/var/backups/dockpanel/bt-import/`}</pre>
         <div className="flex items-end gap-3">
           <div className="flex-1"><Field label="迁移包在本节点上的目录"><input className={monoCls} value={dir} onChange={(e) => setDir(e.target.value)} /></Field></div>
-          <Btn onClick={inspect} disabled={busy === "inspect" || !dir.trim()}>{busy === "inspect" ? "读取中…" : "读取迁移包"}</Btn>
+          <Btn onClick={() => inspect()} disabled={busy === "inspect" || !dir.trim()}>{busy === "inspect" ? "读取中…" : "读取迁移包"}</Btn>
         </div>
       </Card>
 
       {m && (
         <>
-          <Card title="第二步：选择要导入的内容" hint={`宝塔 ${m.host.panel_version ?? "?"} · ${m.host.webserver} · 导出于 ${m.generated_at}`}
+          <Card title="选择要导入的内容" hint={`宝塔 ${m.host.panel_version ?? "?"} · ${m.host.webserver} · 导出于 ${m.generated_at}`}
             actions={<><Toggle checked={withFiles} onChange={setWithFiles} label="同时导入站点文件" /><Btn onClick={run} disabled={!!busy || (chosen === 0 && !Object.values(cronPick).some(Boolean))}>{busy ? "导入中…" : "开始导入"}</Btn></>}>
             {overLimit && <Notice kind="error">面板限制每小时最多新建 {limit!.per_hour} 个站点（最近一小时已建 {limit!.used} 个），而你选了 {chosen} 个。超出的会失败；可先在「安全」设置里调高这个限制，或分批导入。</Notice>}
             {m.host.webserver !== "nginx" && <Notice kind="error">源主机用的是 {m.host.webserver}，伪静态等规则不是 nginx 语法，不会自动迁移。</Notice>}

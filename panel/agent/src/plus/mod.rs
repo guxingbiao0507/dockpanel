@@ -5,6 +5,7 @@
 //! `docs/plus/UPSTREAM-SYNC.md`). Routes live under `/plus/...` and state under
 //! [`ETC`] and [`VAR`], both inside paths the agent's sandbox already allows.
 
+pub mod btapi;
 pub mod btimport;
 pub mod cron;
 pub mod edge;
@@ -127,7 +128,7 @@ async fn info() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "plus": VERSION,
         "agent": env!("CARGO_PKG_VERSION"),
-        "features": ["vhost", "php-legacy", "cron", "edge", "pages", "guard", "workers", "bt-import"],
+        "features": ["vhost", "php-legacy", "cron", "edge", "pages", "guard", "workers", "bt-import", "bt-api"],
     }))
 }
 
@@ -142,6 +143,7 @@ pub fn router() -> Router<AppState> {
         .merge(guard::router())
         .merge(workers::router())
         .merge(btimport::router())
+        .merge(btapi::router())
 }
 
 /// Background work started with the daemon.

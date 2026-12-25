@@ -332,7 +332,12 @@ async fn import_site(
         match agent.post_long("/plus/bt/site-files", Some(json!({ "dir": dir, "site": name, "domain": domain })), 3900).await {
             Ok(v) => {
                 let note = v["note"].as_str().unwrap_or("");
-                steps.ok("站点文件", format!("{} 个文件{}", v["files"], if note.is_empty() { String::new() } else { format!("；{note}") }));
+                let what = match (v["files"].as_u64(), v["bytes"].as_u64()) {
+                    (Some(n), _) => format!("{n} 个文件"),
+                    (None, Some(b)) => format!("已解压（压缩包 {:.1} MB）", b as f64 / 1048576.0),
+                    _ => "已解压".to_string(),
+                };
+                steps.ok("站点文件", format!("{what}{}", if note.is_empty() { String::new() } else { format!("；{note}") }));
             }
             Err(e) => steps.bad("站点文件", why(pass("站点文件", e))),
         }
@@ -465,8 +470,41 @@ async fn import_cron(State(state): State<AppState>, AdminUser(claims): AdminUser
     }
 }
 
+/// The connection to a BaoTa panel, as the page sends it. The key is passed on
+/// to the node for this one request and is neither stored nor logged.
+fn conn(body: &Value) -> Result<Value, ApiError> {
+    let url = body["url"].as_str().map(str::trim).filter(|u| !u.is_empty()).ok_or_else(|| crate::error::err(StatusCode::BAD_REQUEST, "请填写宝塔面板地址"))?;
+    let key = body["key"].as_str().map(str::trim).filter(|k| !k.is_empty()).ok_or_else(|| crate::error::err(StatusCode::BAD_REQUEST, "请填写宝塔 API 密钥"))?;
+    Ok(json!({ "url": url, "key": key, "insecure": body["insecure"] == true }))
+}
+
+/// POST /api/plus/bt/api/test — check a BaoTa panel's address and API key.
+async fn api_test(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope, Json(body): Json<Value>) -> R {
+    Ok(Json(agent.post_long("/plus/bt/api/test", Some(conn(&body)?), 90).await.map_err(|e| pass("宝塔 API", e))?))
+}
+
+/// POST /api/plus/bt/api/pull — start pulling a bundle from a BaoTa panel.
+async fn api_pull(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Json(body): Json<Value>) -> R {
+    let mut req = conn(&body)?;
+    for flag in ["with_files", "with_db", "make_backups"] {
+        req[flag] = json!(body[flag] == true);
+    }
+    req["sites"] = json!(body["sites"].as_array().cloned().unwrap_or_default());
+    let out = agent.post("/plus/bt/api/pull", Some(req.clone())).await.map_err(|e| pass("宝塔 API", e))?;
+    audit(&state, &claims, "plus.bt.api_pull", "bt", req["url"].as_str().unwrap_or("")).await;
+    Ok(Json(out))
+}
+
+/// GET /api/plus/bt/api/pull/{job} — progress of a pull.
+async fn api_status(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope, Path(job): Path<String>) -> R {
+    Ok(Json(agent.get(&format!("/plus/bt/api/pull/{}", super::seg(&job)?)).await.map_err(|e| pass("宝塔 API", e))?))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/plus/bt/api/test", post(api_test))
+        .route("/api/plus/bt/api/pull", post(api_pull))
+        .route("/api/plus/bt/api/pull/{job}", axum::routing::get(api_status))
         .route("/api/plus/bt/inspect", post(inspect))
         .route("/api/plus/bt/import-site", post(import_site))
         .route("/api/plus/bt/import-cron", post(import_cron))
