@@ -50,9 +50,9 @@ jobs:
           key: ${{ runner.os }}-plus-unit-${{ hashFiles('panel/agent/Cargo.lock', 'panel/backend/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-plus-unit-
       - name: 代理程序的 Plus 单元测试
-        run: cargo test --manifest-path panel/agent/Cargo.toml plus::
+        run: 'cargo test --manifest-path panel/agent/Cargo.toml plus::'
       - name: 面板后端的 Plus 单元测试
-        run: cargo test --manifest-path panel/backend/Cargo.toml plus::
+        run: 'cargo test --manifest-path panel/backend/Cargo.toml plus::'
 
   web:
     name: 前端类型检查与构建
