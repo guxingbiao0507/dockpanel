@@ -559,9 +559,10 @@ async fn api_status(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope,
 }
 
 /// GET /api/plus/bt/imports — imports on this node that can still be undone.
-async fn imports(State(state): State<AppState>, AdminUser(_): AdminUser, ServerScope(server_id, _): ServerScope) -> R {
-    let rows: Vec<(Uuid, Uuid, String, String, chrono::DateTime<chrono::Utc>, i64)> = sqlx::query_as(
-        "SELECT i.id, i.site_id, i.domain, i.bundle, i.created_at, (SELECT COUNT(*) FROM databases d WHERE d.site_id = i.site_id) \
+async fn imports(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, _): ServerScope) -> R {
+    let rows: Vec<(Uuid, Uuid, String, String, chrono::DateTime<chrono::Utc>, i64, Uuid, Option<String>)> = sqlx::query_as(
+        "SELECT i.id, i.site_id, i.domain, i.bundle, i.created_at, (SELECT COUNT(*) FROM databases d WHERE d.site_id = i.site_id), \
+                i.user_id, (SELECT u.email FROM users u WHERE u.id = i.user_id) \
          FROM plus_bt_imports i JOIN sites s ON s.id = i.site_id AND s.domain = i.domain \
          WHERE i.server_id = $1 AND i.undone_at IS NULL ORDER BY i.created_at DESC LIMIT 200",
     )
@@ -569,16 +570,24 @@ async fn imports(State(state): State<AppState>, AdminUser(_): AdminUser, ServerS
     .fetch_all(&state.db)
     .await
     .map_err(|e| crate::error::err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
-    let list: Vec<Value> = rows.into_iter().map(|(id, site_id, domain, bundle, at, dbs)| json!({ "id": id, "site_id": site_id, "domain": domain, "bundle": bundle, "created_at": at, "databases": dbs })).collect();
+    // The site belongs to the account that imported it, so only that account can undo.
+    let list: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, site_id, domain, bundle, at, dbs, by, email)| json!({ "id": id, "site_id": site_id, "domain": domain, "bundle": bundle, "created_at": at, "databases": dbs, "mine": by == claims.sub, "by": email.unwrap_or_else(|| "已删除的账号".into()) }))
+        .collect();
     Ok(Json(json!({ "imports": list })))
 }
 
 /// POST /api/plus/bt/imports/{id}/undo — take an import back: delete the site
 /// it created, which takes the site's files, databases and certificate with it.
 async fn undo(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, headers: HeaderMap, Path(id): Path<Uuid>) -> R {
-    let row: Option<(Uuid, String)> = sqlx::query_as("SELECT site_id, domain FROM plus_bt_imports WHERE id = $1 AND server_id = $2 AND undone_at IS NULL")
+    let row: Option<(Uuid, String, Uuid, Option<String>)> = sqlx::query_as("SELECT i.site_id, i.domain, i.user_id, (SELECT u.email FROM users u WHERE u.id = i.user_id) FROM plus_bt_imports i WHERE i.id = $1 AND i.server_id = $2 AND i.undone_at IS NULL")
         .bind(id).bind(server_id).fetch_optional(&state.db).await.map_err(|e| crate::error::err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
-    let Some((site_id, domain)) = row else { return Err(crate::error::err(StatusCode::NOT_FOUND, "没有这条导入记录，或者它已经撤销过了")) };
+    let Some((site_id, domain, by, by_email)) = row else { return Err(crate::error::err(StatusCode::NOT_FOUND, "没有这条导入记录，或者它已经撤销过了")) };
+    if by != claims.sub {
+        let who = by_email.map(|e| format!("账号 {e}")).unwrap_or_else(|| "一个已删除的账号".into());
+        return Err(crate::error::err(StatusCode::FORBIDDEN, &format!("这次导入是{who}做的，站点 {domain} 归该账号所有，请用该账号撤销，或在「站点」页处理")));
+    }
     // Only the very site the import made: same id, still the same domain.
     let still: Option<(String,)> = sqlx::query_as("SELECT domain FROM sites WHERE id = $1 AND server_id = $2").bind(site_id).bind(server_id).fetch_optional(&state.db).await.unwrap_or(None);
     let mark = || sqlx::query("UPDATE plus_bt_imports SET undone_at = NOW() WHERE id = $1").bind(id).execute(&state.db);
@@ -610,9 +619,25 @@ async fn bundle_remove(State(state): State<AppState>, AdminUser(claims): AdminUs
     Ok(Json(out))
 }
 
+/// GET /api/plus/bt/kept-configs — sites whose original config files (with the
+/// old server's database password in them) are still saved on the node.
+async fn kept_configs(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope) -> R {
+    agent.get("/plus/bt/db-config/kept").await.map(Json).map_err(|e| pass("数据库配置", e))
+}
+
+/// POST /api/plus/bt/kept-configs/remove — delete one site's saved originals.
+async fn kept_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Json(body): Json<Value>) -> R {
+    let domain = body["domain"].as_str().unwrap_or("").to_string();
+    let out = agent.post("/plus/bt/db-config/forget", Some(json!({ "domain": domain }))).await.map_err(|e| pass("数据库配置", e))?;
+    audit(&state, &claims, Some(server_id), "plus.bt.kept_remove", "site", &domain).await;
+    Ok(Json(out))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/plus/bt/bundles", axum::routing::get(bundles))
+        .route("/api/plus/bt/kept-configs", axum::routing::get(kept_configs))
+        .route("/api/plus/bt/kept-configs/remove", post(kept_remove))
         .route("/api/plus/bt/imports", axum::routing::get(imports))
         .route("/api/plus/bt/imports/{id}/undo", post(undo))
         .route("/api/plus/bt/bundles/remove", post(bundle_remove))

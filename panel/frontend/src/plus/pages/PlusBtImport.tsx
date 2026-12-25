@@ -15,7 +15,8 @@ interface Info {
 }
 interface Step { step: string; ok: boolean; detail: string; note?: boolean }
 type Result = { ok: boolean; steps: Step[] };
-interface Imported { id: string; domain: string; bundle: string; created_at: string; databases: number }
+interface Imported { id: string; domain: string; bundle: string; created_at: string; databases: number; mine: boolean; by: string }
+interface Kept { domain: string; files: number; bytes: number; saved_at: number; dir: string }
 interface Bundle { name: string; dir: string; bytes: number; files: number; modified: number; valid: boolean; sites: number; databases: number; has_secrets: boolean }
 
 const RUNTIME: Record<string, string> = { php: "PHP", static: "静态", proxy: "反向代理" };
@@ -47,12 +48,22 @@ export default function PlusBtImport() {
   const [rewriteDb, setRewriteDb] = useState(true);
   const imports = useLoad(() => api.get<{ imports: Imported[] }>("/plus/bt/imports"), [activeServerId]);
   const [undoing, setUndoing] = useState<Imported | null>(null);
+  const kept = useLoad(() => api.get<{ kept: Kept[] }>("/plus/bt/kept-configs"), [activeServerId]);
+  const [forgetting, setForgetting] = useState<Kept | null>(null);
+  const forget = async (k: Kept) => {
+    setForgetting(null); setError(""); setMsg(""); setBusy("forget");
+    try {
+      await api.post("/plus/bt/kept-configs/remove", { domain: k.domain });
+      setMsg(`已删除 ${k.domain} 另存的原配置文件。`);
+      kept.reload();
+    } catch (e) { setError(errText(e)); } finally { setBusy(""); }
+  };
   const undo = async (i: Imported) => {
     setUndoing(null); setError(""); setMsg(""); setBusy("undo");
     try {
       const r = await api.post<{ detail: string }>(`/plus/bt/imports/${i.id}/undo`);
       setMsg(r.detail);
-      imports.reload();
+      imports.reload(); kept.reload();
       if (info) void inspect(info.dir);
     } catch (e) { setError(errText(e)); } finally { setBusy(""); }
   };
@@ -91,7 +102,7 @@ export default function PlusBtImport() {
         setCronResults((old) => ({ ...old, [c.id]: r }));
       } catch (e) { setCronResults((old) => ({ ...old, [c.id]: { ok: false, detail: errText(e) } })); }
     }
-    setBusy(""); imports.reload();
+    setBusy(""); imports.reload(); kept.reload();
   };
 
   // Pulling straight from a BaoTa panel. The key lives only in this page's
@@ -190,13 +201,34 @@ scp -r /root/bt-bundle root@新服务器:/var/backups/dockpanel/bt-import/`}</pr
                   <td className="text-dark-200">{i.databases} 个</td>
                   <td className="font-mono text-xs text-dark-300 break-all" data-no-i18n>{i.bundle.split("/").pop()}</td>
                   <td className="text-dark-300 text-xs whitespace-nowrap" data-no-i18n>{new Date(i.created_at).toLocaleString()}</td>
-                  <td className="text-right whitespace-nowrap"><button className="text-danger-400 hover:underline disabled:opacity-50" disabled={!!busy} onClick={() => setUndoing(i)}>{busy === "undo" ? "撤销中…" : "撤销导入"}</button></td>
+                  <td className="text-right whitespace-nowrap">{i.mine
+                    ? <button className="text-danger-400 hover:underline disabled:opacity-50" disabled={!!busy} onClick={() => setUndoing(i)}>{busy === "undo" ? "撤销中…" : "撤销导入"}</button>
+                    : <span className="text-dark-300 text-xs" title="站点归导入它的账号所有，只有该账号能撤销">由 <span data-no-i18n>{i.by}</span> 导入</span>}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </Card>
       )}
+      {(kept.data?.kept.length ?? 0) > 0 && (
+        <Card title="另存的原配置文件" hint="自动改写数据库配置前，原文件会另存在节点上（网站目录之外，仅 root 可读）。里面有旧服务器的数据库密码，确认新站点运行正常、不再需要对照后，建议删除。">
+          <table className="w-full min-w-[36rem] text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0">
+            <thead><tr className="text-left text-dark-300 border-b border-dark-600"><th className="py-2">站点</th><th className="whitespace-nowrap">文件</th><th>位置</th><th>保存时间</th><th className="text-right">操作</th></tr></thead>
+            <tbody>
+              {kept.data!.kept.map((k) => (
+                <tr key={k.domain} className="border-b border-dark-700">
+                  <td className="py-2 text-dark-50" data-no-i18n>{k.domain}</td>
+                  <td className="text-dark-200">{k.files} 个</td>
+                  <td className="font-mono text-xs text-dark-300 break-all" data-no-i18n>{k.dir}</td>
+                  <td className="text-dark-300 text-xs whitespace-nowrap" data-no-i18n>{k.saved_at ? new Date(k.saved_at * 1000).toLocaleString() : "-"}</td>
+                  <td className="text-right whitespace-nowrap"><button className="text-danger-400 hover:underline disabled:opacity-50" disabled={!!busy} onClick={() => setForgetting(k)}>删除</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+      {forgetting && <ConfirmDialog label={`删除「${forgetting.domain}」另存的 ${forgetting.files} 个原配置文件？删除后无法再对照或还原改写前的配置，站点本身不受影响。`} confirmLabel="删除" onCancel={() => setForgetting(null)} onConfirm={() => void forget(forgetting)} />}
       {undoing && <ConfirmDialog label={`撤销「${undoing.domain}」的导入？这会删除这个站点，连同它的文件、${undoing.databases} 个数据库和证书，导入之后在这个站点上做的改动也会一起丢失。宝塔那边的原站点不受影响。`} confirmLabel="撤销导入" onCancel={() => setUndoing(null)} onConfirm={() => void undo(undoing)} />}
       {(bundles.data?.bundles.length ?? 0) > 0 && (
         <Card title="节点上现有的迁移包" hint="迁移包里有站点文件和数据库，带 --with-secrets 导出的还有证书私钥。导入完成、确认新站点正常后，建议删除。">

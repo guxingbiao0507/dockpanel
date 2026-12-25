@@ -136,3 +136,17 @@ def stop(*procs):
         p.terminate()
         try: p.wait(5)
         except Exception: p.kill()
+
+
+def db(sql):
+    """在面板自己的数据库里跑一条 SQL，返回第一个值（连不上返回 None）。只给少数没法经接口构造的情形用。"""
+    import re
+    try: url = next(l.split('=', 1)[1].strip() for l in open('/etc/dockpanel/api.env') if l.startswith('DATABASE_URL='))
+    except Exception: return None
+    m = re.match(r'postgres(?:ql)?://([^:]+):[^@]*@[^:/]+:(\d+)/(\w+)', url)
+    if not m: return None
+    user, port, name = m.groups()
+    box = sh('docker', 'ps', '--filter', f'publish={port}', '--filter', 'ancestor=postgres:16-alpine', '--format', '{{.Names}}').split()
+    if not box: return None
+    r = subprocess.run(['docker', 'exec', box[0], 'psql', '-U', user, '-d', name, '-Atc', sql], capture_output=True, text=True, timeout=60)
+    return r.stdout.strip().splitlines()[0] if r.returncode == 0 and r.stdout.strip() else ('' if r.returncode == 0 else None)

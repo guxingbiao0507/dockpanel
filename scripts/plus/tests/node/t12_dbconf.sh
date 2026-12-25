@@ -4,7 +4,7 @@
 D=lab.dockpanel.test; W=/var/www/$D/public; K=/var/lib/dockpanel/plus/bt-dbconf/$D
 NEW='"host":"127.0.0.1","port":33071,"name":"shop_new","user":"shop_new","password":"n3w-Pass"'
 call() { ag POST /plus/bt/db-config "{\"domain\":\"${2:-$D}\",\"old_name\":\"$1\",$NEW}"; }
-for f in wp-config.php .env config/database.php; do [ ! -e "$W/$f" ] || { echo "$W/$f 已存在，不覆盖"; exit 1; }; done
+for f in wp-config.php .env config/database.php data/common.inc.php; do [ ! -e "$W/$f" ] || { echo "$W/$f 已存在，不覆盖"; exit 1; }; done
 [ ! -e "$K" ] || { echo "$K 已存在，不覆盖"; exit 1; }
 OWNER=$(stat -c %U:%G "$W"); mkdir -p "$W/config"
 cat > "$W/wp-config.php" <<'X'
@@ -21,6 +21,7 @@ cat > "$W/config/database.php" <<'X'
 return ['type' => 'mysql', 'hostname' => '10.0.0.5', 'database' => 'shop', 'username' => 'root', 'password' => 'old-secret', 'hostport' => '3306', 'prefix' => 'tp_'];
 X
 chown -R "$OWNER" "$W/wp-config.php" "$W/.env" "$W/config"; chmod 640 "$W/wp-config.php"
+[ ! -e "$W/data" ] || { echo "$W/data 已存在，不覆盖"; exit 1; }
 
 echo "[1] 入参检查"
 has "域名不合法 400" "$(call shop '../etc' | tail -1)" 400
@@ -65,12 +66,37 @@ R=$(call shop | head -1)
 hasnt "链接没被当成配置文件" "$R" 'wp-config.php'
 has "链接指向的文件没动" "$(cat "$WORK/dbconf-out/wp-config.php")" "'old-secret'"
 
-echo "[6] 清掉另存的原文件"
+echo "[6] GBK 编码的配置文件"
+mkdir -p "$W/data"; G="$W/data/common.inc.php"
+# 注释是 GBK 的“数据库”，后面跟一个第二字节是反斜杠的字
+printf '<?php\n// \xca\xfd\xbe\xdd\xbf\xe2\x95\x5c\n$cfg_dbhost = '"'"'localhost'"'"';\n$cfg_dbname = '"'"'gbkshop'"'"';\n$cfg_dbuser = '"'"'u'"'"';\n$cfg_dbpwd = '"'"'old-secret'"'"';\n$cfg_db_language = '"'"'gbk'"'"';\n' > "$G"
+iconv -f utf-8 -t utf-8 "$G" >/dev/null 2>&1 && bad "样例文件确实不是 UTF-8" || ok "样例文件确实不是 UTF-8"
+R=$(call gbkshop | head -1)
+has "改了 GBK 的 DedeCMS 配置" "$R" '"file":"public/data/common.inc.php"'
+T=$(iconv -f gbk -t utf-8 "$G" 2>&1)
+has "仍是合法的 GBK，中文注释原样" "$T" '// 数据库'
+has "GBK 文件里的库名" "$T" "\$cfg_dbname = 'shop_new';"; has "GBK 文件里的地址" "$T" "\$cfg_dbhost = '127.0.0.1:33071';"
+has "没碰的设置原样" "$T" "\$cfg_db_language = 'gbk';"; hasnt "GBK 文件里旧密码不在了" "$T" 'old-secret'
+[ "$(head -c 17 "$G" | tail -c 8 | od -An -tx1 | tr -d ' \n')" = cafdbeddbfe2955c ] && ok "没改到的字节一个不差" || bad "没改到的字节一个不差" "$(head -c 18 "$G" | od -An -tx1)"
+S2=$(ls "$K"/*/public__data__common.inc.php 2>/dev/null | tail -1)
+cmp -s <(printf '<?php\n// \xca\xfd\xbe\xdd\xbf\xe2\x95\x5c\n') <(head -c 18 "$S2" 2>/dev/null) && has "另存的是原始字节" "$(cat "$S2" | tr -d '\200-\377')" 'old-secret' || bad "另存的是原始字节"
+printf '<?php\n// \xca\xfd\n$cfg_dbname = '"'"'gbk2'"'"';\n$cfg_dbpwd = '"'"'keep'"'"';\n' > "$G"
+R=$(ag POST /plus/bt/db-config "{\"domain\":\"$D\",\"old_name\":\"gbk2\",\"host\":\"127.0.0.1\",\"port\":3306,\"name\":\"a\",\"user\":\"u\",\"password\":\"密码123\"}" | head -1)
+has "GBK 文件遇到带中文的新密码：不改并说明" "$R" '多半是 GBK'
+has "文件没动" "$(cat "$G" | tr -d '\200-\377')" "'keep'"
+
+echo "[7] 另存原文件的列表"
+L=$(ag GET /plus/bt/db-config/kept | head -1)
+has "列表里有这个站点" "$L" "\"domain\":\"$D\""
+python3 -c "import json,sys; k=[x for x in json.loads(sys.argv[1])['kept'] if x['domain']==sys.argv[2]][0]; sys.exit(0 if k['files']>=3 and k['bytes']>0 and k['saved_at']>0 else 1)" "$L" "$D" && ok "带文件数、大小和时间" || bad "带文件数、大小和时间" "$L"
+hasnt "列表里没有文件内容" "$L" 'old-secret'
+
+echo "[8] 清掉另存的原文件"
 has "域名不合法 400" "$(ag POST /plus/bt/db-config/forget '{"domain":"../x"}' | tail -1)" 400
 has "清理" "$(ag POST /plus/bt/db-config/forget "{\"domain\":\"$D\"}" | head -1)" '"removed":true'
 [ ! -e "$K" ] && ok "副本目录已删除" || bad "副本目录已删除"
 has "再清一次不报错" "$(ag POST /plus/bt/db-config/forget "{\"domain\":\"$D\"}" | head -1)" '"removed":false'
 
 # 收尾：只清自己建的东西
-rm -f "$W/wp-config.php" "$W/.env" "$W/config/database.php"; rmdir "$W/config" 2>/dev/null; rm -rf "$WORK/dbconf-out"
+rm -f "$W/wp-config.php" "$W/.env" "$W/config/database.php" "$W/data/common.inc.php"; rmdir "$W/config" "$W/data" 2>/dev/null; rm -rf "$WORK/dbconf-out"
 summary

@@ -15,7 +15,7 @@ try:
     ck('保存', s == 200 and j.get('ok'), (s, j)); did = j['destination']['id']
     s, j = call('POST', f'/api/plus/offsite/{did}/test'); ck('测试连接', s == 200 and j.get('ok'), (s, j))
     ran = None
-    for _ in range(60):
+    for _ in range(90):               # 后台每 5 分钟看一次有没有到点的目的地，所以最多要等 5 分钟多一点
         time.sleep(4)
         s, j = call('GET', '/api/plus/offsite'); d = [x for x in j['destinations'] if x['id'] == did][0]
         if d['state']['last_run'] and not d['state']['running']: ran = d; break

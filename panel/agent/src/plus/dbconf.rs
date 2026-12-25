@@ -274,6 +274,33 @@ pub fn dotenv(text: &str, old_name: &str, new: &Conn) -> Outcome {
     Outcome::Changed(out, keys)
 }
 
+/// The file as text the rewriters can search. A file that is not UTF-8 (old
+/// DedeCMS and Discuz configs are GBK) is read one byte per character, so every
+/// byte the rewriters do not touch comes back out exactly as it went in.
+///
+/// That is safe here because the rewriters only match ASCII: the quotes, `=`,
+/// `$` and comment markers they look for never occur as part of a GBK or Big5
+/// character. A backslash can, but only matters inside the value being replaced,
+/// and a value with such a character in it is not a database name we would match.
+pub fn as_text(raw: &[u8]) -> (String, bool) {
+    match std::str::from_utf8(raw) {
+        Ok(t) => (t.to_string(), false),
+        Err(_) => (raw.iter().map(|&b| b as char).collect(), true),
+    }
+}
+
+pub fn to_bytes(text: &str, bytewise: bool) -> Vec<u8> {
+    if bytewise {
+        text.chars().map(|c| c as u32 as u8).collect()
+    } else {
+        text.as_bytes().to_vec()
+    }
+}
+
+fn ascii_only(c: &Conn) -> bool {
+    c.password.is_ascii()
+}
+
 type Rewriter = fn(&str, &str, &Conn) -> Outcome;
 
 /// Where each kind of site keeps its database settings, relative to the web root.
@@ -344,26 +371,38 @@ async fn apply(Json(b): Json<Body>) -> Result<Json<Value>, ApiErr> {
             skipped.push(json!({ "file": shown, "kind": kind, "why": "文件超过 1 MB，没有处理" }));
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&real) else {
-            skipped.push(json!({ "file": shown, "kind": kind, "why": "不是 UTF-8 文本，没有处理" }));
+        let Ok(raw) = std::fs::read(&real) else {
+            skipped.push(json!({ "file": shown, "kind": kind, "why": "读不了这个文件，没有处理" }));
             continue;
         };
+        if raw.contains(&0) {
+            skipped.push(json!({ "file": shown, "kind": kind, "why": "不是文本文件，没有处理" }));
+            continue;
+        }
+        let (text, bytewise) = as_text(&raw);
+        if bytewise && !ascii_only(&b.new) {
+            skipped.push(json!({ "file": shown, "kind": kind, "why": "文件不是 UTF-8 编码（多半是 GBK），而新的数据库密码里有非英文字符，无法安全写入，没有改动" }));
+            continue;
+        }
         match rewrite(&text, &b.old_name, &b.new) {
             Outcome::NotThis => {}
-            Outcome::Other(name) => skipped.push(json!({ "file": shown, "kind": kind, "why": format!("里面配置的是另一个数据库（{name}），没有改动") })),
+            Outcome::Other(name) => {
+                let name = if name.is_ascii() { name } else if bytewise { "名字不是英文".to_string() } else { name };
+                skipped.push(json!({ "file": shown, "kind": kind, "why": format!("里面配置的是另一个数据库（{name}），没有改动") }))
+            }
             Outcome::Changed(new_text, keys) => {
                 let saved = format!("{keep}/{}", shown.replace('/', "__"));
                 let kept = std::fs::create_dir_all(&keep)
                     .and_then(|_| std::fs::set_permissions(kept_dir(&b.domain), std::os::unix::fs::PermissionsExt::from_mode(0o700)))
                     .and_then(|_| std::fs::set_permissions(&keep, std::os::unix::fs::PermissionsExt::from_mode(0o700)))
-                    .and_then(|_| std::fs::write(&saved, &text))
+                    .and_then(|_| std::fs::write(&saved, &raw))
                     .and_then(|_| std::fs::set_permissions(&saved, std::os::unix::fs::PermissionsExt::from_mode(0o600)));
                 if let Err(e) = kept {
                     skipped.push(json!({ "file": shown, "kind": kind, "why": format!("无法先保存原文件（{e}），没有改动") }));
                     continue;
                 }
                 // Writing in place keeps the file's owner and mode.
-                match std::fs::write(&real, new_text) {
+                match std::fs::write(&real, to_bytes(&new_text, bytewise)) {
                     Ok(()) => changed.push(json!({ "file": shown, "kind": kind, "keys": keys, "saved": saved })),
                     Err(e) => skipped.push(json!({ "file": shown, "kind": kind, "why": format!("写入失败：{e}") })),
                 }
@@ -392,8 +431,41 @@ async fn forget(Json(b): Json<ForgetBody>) -> Result<Json<Value>, ApiErr> {
     Ok(Json(json!({ "ok": true, "removed": had })))
 }
 
+/// GET /plus/bt/db-config/kept — which sites have saved originals on this node.
+async fn kept() -> Json<Value> {
+    let mut list = Vec::new();
+    for site in std::fs::read_dir(KEPT).into_iter().flatten().flatten() {
+        let Some(domain) = site.file_name().to_str().map(str::to_string) else { continue };
+        // Only real directories named like a site; nothing reached through a link.
+        if !is_valid_domain(&domain) || !site.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let (mut files, mut bytes, mut newest) = (0u64, 0u64, 0i64);
+        for run in std::fs::read_dir(site.path()).into_iter().flatten().flatten() {
+            if !run.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            for f in std::fs::read_dir(run.path()).into_iter().flatten().flatten() {
+                if let Ok(m) = f.metadata() {
+                    if m.is_file() {
+                        files += 1;
+                        bytes += m.len();
+                        newest = newest.max(std::os::unix::fs::MetadataExt::mtime(&m));
+                    }
+                }
+            }
+        }
+        list.push(json!({ "domain": domain, "files": files, "bytes": bytes, "saved_at": newest, "dir": kept_dir(&domain) }));
+    }
+    list.sort_by(|a, b| a["domain"].as_str().cmp(&b["domain"].as_str()));
+    Json(json!({ "kept": list }))
+}
+
 pub fn router() -> Router<AppState> {
-    Router::new().route("/plus/bt/db-config", post(apply)).route("/plus/bt/db-config/forget", post(forget))
+    Router::new()
+        .route("/plus/bt/db-config", post(apply))
+        .route("/plus/bt/db-config/kept", axum::routing::get(kept))
+        .route("/plus/bt/db-config/forget", post(forget))
 }
 
 #[cfg(test)]
@@ -461,6 +533,29 @@ mod tests {
         assert!(t.contains("$cfg_dbhost = '127.0.0.1:33071';") && t.contains("$cfg_dbname = 'shop_new';") && t.contains("$cfg_dbprefix = 'dede_';"), "{t}");
         let (t, _) = changed(discuz("<?php\n$_config['db']['1']['dbhost'] = 'localhost';\n$_config['db']['1']['dbuser'] = 'u';\n$_config['db']['1']['dbpw'] = 'p';\n$_config['db']['1']['dbname'] = 'shop';\n$_config['db']['1']['tablepre'] = 'pre_';\n", "shop", &new()));
         assert!(t.contains("['dbhost'] = '127.0.0.1:33071';") && t.contains("['dbname'] = 'shop_new';") && t.contains("['tablepre'] = 'pre_';"), "{t}");
+    }
+
+    #[test]
+    fn a_gbk_file_keeps_every_byte_the_rewrite_does_not_touch() {
+        // "数据库" in GBK, then a character whose second byte is a backslash (0x5C).
+        let mut raw = b"<?php\n// ".to_vec();
+        raw.extend_from_slice(&[0xCA, 0xFD, 0xBE, 0xDD, 0xBF, 0xE2, 0x95, 0x5C]);
+        raw.extend_from_slice(b"\n$cfg_dbhost = 'localhost';\n$cfg_dbname = 'shop';\n$cfg_dbuser = 'u';\n$cfg_dbpwd = 'p';\n$cfg_db_language = 'gbk';\n");
+        let (text, bytewise) = as_text(&raw);
+        assert!(bytewise);
+        assert_eq!(to_bytes(&text, bytewise), raw, "reading and writing back changes nothing");
+        let new = Conn { password: "n3w-Pass".into(), ..new() };
+        let (t, k) = changed(dedecms(&text, "shop", &new));
+        assert_eq!(k.len(), 4);
+        let out = to_bytes(&t, bytewise);
+        let mut want = b"<?php\n// ".to_vec();
+        want.extend_from_slice(&[0xCA, 0xFD, 0xBE, 0xDD, 0xBF, 0xE2, 0x95, 0x5C]);
+        want.extend_from_slice(b"\n$cfg_dbhost = '127.0.0.1:33071';\n$cfg_dbname = 'shop_new';\n$cfg_dbuser = 'shop_new';\n$cfg_dbpwd = 'n3w-Pass';\n$cfg_db_language = 'gbk';\n");
+        assert_eq!(out, want);
+        // UTF-8 goes through untouched as well, Chinese comments included.
+        let (text, bytewise) = as_text("// 数据库\n".as_bytes());
+        assert!(!bytewise);
+        assert_eq!(to_bytes(&text, bytewise), "// 数据库\n".as_bytes());
     }
 
     #[test]

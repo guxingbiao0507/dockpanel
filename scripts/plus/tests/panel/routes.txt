@@ -66,3 +66,5 @@ POST /api/plus/workers/{name}/cloudflare
 GET /api/plus/workers/{name}/logs
 POST /api/plus/workers/{name}/rollback/{n}
 POST /api/plus/workers/{name}/trigger
+GET /api/plus/bt/kept-configs
+POST /api/plus/bt/kept-configs/remove
