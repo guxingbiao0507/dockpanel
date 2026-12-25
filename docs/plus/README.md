@@ -16,6 +16,9 @@
 | 负载均衡 | 负载均衡与 CDN | 一份配置下发到多个节点；轮询 / 最少连接 / IP 固定 / URL 哈希；主动健康检查自动摘除与恢复 |
 | CDN | 同上 | 各节点缓存源站内容；按后缀或路径设置缓存时间；按 URL / 前缀 / 全量清缓存；命中率统计 |
 | Pages 静态发布 | Pages 静态发布 | 上传 zip 或从 Git 构建；保留历史版本、一键回滚；支持 `_redirects`、`_headers`、单页应用 |
+| Workers 脚本 | Workers 脚本 | 在自己的服务器上运行 Cloudflare Workers 格式的脚本（KV、D1、R2、Durable Objects、定时触发）；坏代码不会上线，可回滚 |
+| 发布到 Cloudflare | Workers / Pages 页面里的「发布到 Cloudflare」 | 同一份代码或静态站点发布到你自己的 Cloudflare 账户；API 令牌只用于当次发布，不保存 |
+| 进程守护 | 进程守护 | 让 Java Jar、Node 应用等命令常驻，崩溃自动拉起、开机自启，可限内存与重启次数 |
 | 飞书 / 钉钉 / 企业微信告警 | 通知 → Webhook URL | 直接粘贴群机器人的地址即可；钉钉机器人的安全设置请选「自定义关键词」 |
 | 插件对照 | 插件对照 | 宝塔常用插件在这里分别由哪个功能承担，哪些还没有 |
 | 中文界面 | 右下角 中 / EN | 运行时翻译，不改原版页面，原版更新后用提取工具补词条 |
@@ -34,7 +37,17 @@
 2. 在「负载均衡与 CDN」里新建站点，勾选要部署到的节点，保存即下发。
 3. 把域名解析到这些节点的 IP（多条 A 记录，或交给智能 DNS）。
 
+## Workers 怎么用
+
+1. 打开「Workers 脚本」，第一次需要点「安装运行时」（构建一个约 700MB 的镜像，几分钟）。
+2. 新建 Worker：填名称、绑定域名，写 `export default { fetch, scheduled }` 形式的脚本，保存即部署。
+3. 需要存储时，在表单里填绑定名（如 KV 填 `CACHE`），脚本里用 `env.CACHE` 访问，数据保存在本机。
+4. 想放到 Cloudflare 上跑：点「发布到 Cloudflare」，填 API 令牌和账户 ID。用到 KV / D1 / R2 时，需要在高级选项里填它们在 Cloudflare 上的资源 ID。
+
+限制：单文件脚本，暂不支持 npm 依赖；没有按 Worker 的 CPU / 内存限额；`request.cf` 里没有地理信息。运行时的完整约定见
+`panel/agent/src/plus/assets/workers-runtime/README.md`。
+
 ## 还没做的
 
-Workers（脚本运行时）与对接 Cloudflare、FTP / 阿里云 OSS 备份目的地、进程守护、frp / ossfs 向导、
+FTP / 阿里云 OSS 备份目的地、frp / ossfs 向导、Workers 的多文件与 npm 依赖、在面板里保存 Cloudflare 凭据、
 节点安装包的国内分发与远程节点网页终端、宝塔清单的一键导入（目前只有导出）、CDN 的 DNS 自动调度与证书自动签发。

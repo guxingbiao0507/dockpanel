@@ -508,7 +508,7 @@ route_count() {
   while IFS= read -r f; do
     n=$(perl -0777 -ne '$c++ while /\.route\(\s*"[^"]+"/gs; END{print $c+0}' "$f")
     total=$((total + n))
-  done < <(find "$1" -name '*.rs')
+  done < <(find "$1" -name '*.rs' -not -path '*/plus/*')
   echo "$total"
 }
 

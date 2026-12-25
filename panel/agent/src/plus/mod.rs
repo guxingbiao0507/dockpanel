@@ -7,10 +7,12 @@
 
 pub mod cron;
 pub mod edge;
+pub mod guard;
 pub mod ngx;
 pub mod pages;
 pub mod php;
 pub mod vhost;
+pub mod workers;
 
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
@@ -124,7 +126,7 @@ async fn info() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "plus": VERSION,
         "agent": env!("CARGO_PKG_VERSION"),
-        "features": ["vhost", "php-legacy", "cron", "edge", "pages"],
+        "features": ["vhost", "php-legacy", "cron", "edge", "pages", "guard", "workers"],
     }))
 }
 
@@ -136,6 +138,8 @@ pub fn router() -> Router<AppState> {
         .merge(cron::router())
         .merge(edge::router())
         .merge(pages::router())
+        .merge(guard::router())
+        .merge(workers::router())
 }
 
 /// Background work started with the daemon.
@@ -146,6 +150,7 @@ pub async fn startup() {
         }
     }
     tokio::spawn(edge::health_loop());
+    tokio::spawn(guard::log_trim_loop());
     tracing::info!("DockPanel Plus {VERSION} ready");
 }
 

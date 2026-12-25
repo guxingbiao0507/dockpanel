@@ -52,6 +52,9 @@ check panel/backend/src/main.rs 'plus::init(&db).await;'
 check panel/backend/src/services/notifications.rs 'crate::plus::notify::reshape(url, payload)'
 check panel/frontend/src/main.tsx 'import "./plus/i18n";'
 check panel/frontend/src/main.tsx '{plusRoutes}'
+check tests/site-disabled-stays-offline-pin-e2e.sh "-not -path '*/plus/*'"
+check tests/docs-claims-pin-e2e.sh "-not -path '*/plus/*'"
+check tests/published-docs-truth-pin-e2e.sh "grep -v '/plus/'"
 check panel/frontend/src/data/navItems.ts 'plusNavGroup,'
 [ "$missing" = 0 ] || { echo "请按 docs/plus/UPSTREAM-SYNC.md 把钩子补回去。" >&2; exit 1; }
 echo "钩子检查通过。建议接着编译并跑一遍测试，再推送。"

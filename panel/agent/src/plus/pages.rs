@@ -557,12 +557,32 @@ async fn remove(Path(id): Path<String>) -> Result<Json<serde_json::Value>, ApiEr
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+/// Publish the live deployment to a Cloudflare Pages project of the same account.
+async fn cf_deploy(Path(id): Path<String>, Json(b): Json<super::workers::CfBody>) -> Result<Json<serde_json::Value>, ApiErr> {
+    let p = need(&id)?;
+    super::workers::cf_creds(&b).map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
+    let n = current(&p.id).filter(|n| *n > 0).ok_or_else(|| err(StatusCode::CONFLICT, "这个项目还没有发布过"))?;
+    let project = b.project.trim().to_ascii_lowercase();
+    if !(1..=58).contains(&project.len()) || !project.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') || project.starts_with('-') || project.ends_with('-') {
+        return Err(err(StatusCode::BAD_REQUEST, "Cloudflare Pages 项目名只能用小写字母、数字和连字符"));
+    }
+    let branch = if b.branch.trim().is_empty() { "main".to_string() } else { b.branch.trim().to_string() };
+    if !branch.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-')) || branch.starts_with('-') {
+        return Err(err(StatusCode::BAD_REQUEST, "分支名不合法"));
+    }
+    let spec = serde_json::json!({ "project": project, "dir": "/data/src", "branch": branch, "create_if_missing": true });
+    let mount = format!("{}/deployments/{n}", dir(&p.id));
+    let out = super::workers::cf_run("pages", &spec, &mount, &b).await.map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
+    Ok(Json(out))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/plus/pages", get(list))
         .route("/plus/pages/{id}", put(upsert).delete(remove))
         .route("/plus/pages/{id}/deploy", post(deploy).layer(DefaultBodyLimit::max(MAX_ZIP * 4 / 3 + 1024 * 1024)))
         .route("/plus/pages/{id}/rollback/{n}", post(rollback))
+        .route("/plus/pages/{id}/cloudflare", post(cf_deploy))
 }
 
 #[cfg(test)]

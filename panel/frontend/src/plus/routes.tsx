@@ -8,6 +8,8 @@ const PlusPhp = lazy(() => import("./pages/PlusPhp"));
 const PlusCron = lazy(() => import("./pages/PlusCron"));
 const PlusEdge = lazy(() => import("./pages/PlusEdge"));
 const PlusPages = lazy(() => import("./pages/PlusPages"));
+const PlusGuard = lazy(() => import("./pages/PlusGuard"));
+const PlusWorkers = lazy(() => import("./pages/PlusWorkers"));
 const PlusPlugins = lazy(() => import("./pages/PlusPlugins"));
 
 /** Rendered inside upstream's `<Route element={<LayoutShell />}>`. */
@@ -19,6 +21,8 @@ export const plusRoutes = (
     <Route path="/plus/cron" element={<PlusCron />} />
     <Route path="/plus/edge" element={<PlusEdge />} />
     <Route path="/plus/pages" element={<PlusPages />} />
+    <Route path="/plus/guard" element={<PlusGuard />} />
+    <Route path="/plus/workers" element={<PlusWorkers />} />
     <Route path="/plus/plugins" element={<PlusPlugins />} />
   </>
 );

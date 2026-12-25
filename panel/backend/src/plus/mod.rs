@@ -280,6 +280,104 @@ async fn pages_rollback(State(state): State<AppState>, AdminUser(claims): AdminU
     Ok(Json(out))
 }
 
+// ── Process guard ───────────────────────────────────────────────────────────
+
+async fn guard_list(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope) -> R {
+    agent.get("/plus/guard").await.map(Json).map_err(|e| pass("Guard", e))
+}
+
+async fn guard_save(state: &AppState, claims: &Claims, agent: &AgentHandle, id: &str, body: Value) -> R {
+    let name = body.get("name").and_then(|n| n.as_str()).unwrap_or(id).to_string();
+    let out = agent.put(&format!("/plus/guard/{id}"), body).await.map_err(|e| pass("Guard", e))?;
+    audit(state, claims, "plus.guard.save", "guard", &name).await;
+    Ok(Json(out))
+}
+
+async fn guard_create(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Json(body): Json<Value>) -> R {
+    let id = Uuid::new_v4().simple().to_string()[..16].to_string();
+    guard_save(&state, &claims, &agent, &id, body).await
+}
+
+async fn guard_update(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
+    guard_save(&state, &claims, &agent, seg(&id)?, body).await
+}
+
+async fn guard_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>) -> R {
+    let id = seg(&id)?;
+    let out = agent.delete(&format!("/plus/guard/{id}")).await.map_err(|e| pass("Guard", e))?;
+    audit(&state, &claims, "plus.guard.remove", "guard", id).await;
+    Ok(Json(out))
+}
+
+async fn guard_log(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>) -> R {
+    agent.get(&format!("/plus/guard/{}/log", seg(&id)?)).await.map(Json).map_err(|e| pass("Guard", e))
+}
+
+async fn guard_action(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path((id, action)): Path<(String, String)>) -> R {
+    let (id, action) = (seg(&id)?, seg(&action)?);
+    let out = agent.post(&format!("/plus/guard/{id}/{action}"), None).await.map_err(|e| pass("Guard", e))?;
+    audit(&state, &claims, &format!("plus.guard.{action}"), "guard", id).await;
+    Ok(Json(out))
+}
+
+// ── Workers ─────────────────────────────────────────────────────────────────
+
+async fn workers_list(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope) -> R {
+    agent.get("/plus/workers").await.map(Json).map_err(|e| pass("Workers", e))
+}
+
+/// Builds an image on first use, which can take many minutes.
+async fn workers_runtime_install(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope) -> R {
+    let out = agent.post_long("/plus/workers-runtime/install", None, 3300).await.map_err(|e| pass("Workers", e))?;
+    audit(&state, &claims, "plus.workers.runtime", "workers", "runtime").await;
+    Ok(Json(out))
+}
+
+async fn workers_save(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(name): Path<String>, Json(body): Json<Value>) -> R {
+    let name = seg(&name)?;
+    let out = agent.put_long(&format!("/plus/workers/{name}"), body, 300).await.map_err(|e| pass("Workers", e))?;
+    audit(&state, &claims, "plus.workers.deploy", "workers", name).await;
+    Ok(Json(out))
+}
+
+async fn workers_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(name): Path<String>) -> R {
+    let name = seg(&name)?;
+    let out = agent.delete(&format!("/plus/workers/{name}")).await.map_err(|e| pass("Workers", e))?;
+    audit(&state, &claims, "plus.workers.remove", "workers", name).await;
+    Ok(Json(out))
+}
+
+async fn workers_logs(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope, Path(name): Path<String>) -> R {
+    agent.get(&format!("/plus/workers/{}/logs?tail=300", seg(&name)?)).await.map(Json).map_err(|e| pass("Workers", e))
+}
+
+async fn workers_trigger(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope, Path(name): Path<String>, Json(body): Json<Value>) -> R {
+    agent.post_long(&format!("/plus/workers/{}/trigger", seg(&name)?), Some(body), 180).await.map(Json).map_err(|e| pass("Workers", e))
+}
+
+async fn workers_rollback(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path((name, n)): Path<(String, u64)>) -> R {
+    let name = seg(&name)?;
+    let out = agent.post_long(&format!("/plus/workers/{name}/rollback/{n}"), None, 300).await.map_err(|e| pass("Workers", e))?;
+    audit(&state, &claims, "plus.workers.rollback", "workers", name).await;
+    Ok(Json(out))
+}
+
+/// The Cloudflare token in the body is forwarded to the node for this one
+/// deploy and is neither stored nor logged here.
+async fn workers_cloudflare(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(name): Path<String>, Json(body): Json<Value>) -> R {
+    let name = seg(&name)?;
+    let out = agent.post_long(&format!("/plus/workers/{name}/cloudflare"), Some(body), 1000).await.map_err(|e| pass("Cloudflare", e))?;
+    audit(&state, &claims, "plus.workers.cloudflare", "workers", name).await;
+    Ok(Json(out))
+}
+
+async fn pages_cloudflare(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
+    let id = seg(&id)?;
+    let out = agent.post_long(&format!("/plus/pages/{id}/cloudflare"), Some(body), 1000).await.map_err(|e| pass("Cloudflare", e))?;
+    audit(&state, &claims, "plus.pages.cloudflare", "pages", id).await;
+    Ok(Json(out))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/plus/info", get(info))
@@ -299,6 +397,18 @@ pub fn router() -> Router<AppState> {
         .route("/api/plus/cron/{id}/run", post(cron_run))
         .route("/api/plus/cron/{id}/history", get(cron_history))
         .route("/api/plus/cron/{id}/log", get(cron_log))
+        .route("/api/plus/guard", get(guard_list).post(guard_create))
+        .route("/api/plus/guard/{id}", put(guard_update).delete(guard_remove))
+        .route("/api/plus/guard/{id}/log", get(guard_log))
+        .route("/api/plus/guard/{id}/{action}", post(guard_action))
+        .route("/api/plus/workers", get(workers_list))
+        .route("/api/plus/workers-runtime/install", post(workers_runtime_install))
+        .route("/api/plus/workers/{name}", put(workers_save).delete(workers_remove).layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024)))
+        .route("/api/plus/workers/{name}/logs", get(workers_logs))
+        .route("/api/plus/workers/{name}/trigger", post(workers_trigger))
+        .route("/api/plus/workers/{name}/cloudflare", post(workers_cloudflare))
+        .route("/api/plus/workers/{name}/rollback/{n}", post(workers_rollback))
+        .route("/api/plus/pages/{id}/cloudflare", post(pages_cloudflare))
         .route("/api/plus/pages", get(pages_list).post(pages_create))
         .route("/api/plus/pages/{id}", put(pages_update).delete(pages_remove))
         .route("/api/plus/pages/{id}/deploy", post(pages_deploy).layer(axum::extract::DefaultBodyLimit::max(140 * 1024 * 1024)))

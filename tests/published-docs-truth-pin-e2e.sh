@@ -68,7 +68,7 @@ echo "── 1. every documented API row names a route the panel registers ─�
 # would silently narrow to whatever mod.rs still held, so measure it: `grep -r`
 # (NOT `git grep`, which enumerates nothing outside a checkout) over the backend
 # for any OTHER registrar.
-STRAY=$(grep -rl --include=*.rs '\.route(' panel/backend/src | grep -v 'routes/mod\.rs$' | wc -l)
+STRAY=$(grep -rl --include=*.rs '\.route(' panel/backend/src | grep -v 'routes/mod\.rs$' | grep -v '/plus/' | wc -l)
 if [ "$STRAY" -eq 0 ]; then
   ok "routes/mod.rs is the only file registering routes, so parsing it is complete"
 else

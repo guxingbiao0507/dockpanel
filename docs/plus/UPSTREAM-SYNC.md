@@ -40,6 +40,7 @@
 | `panel/backend/src/services/notifications.rs` | `crate::plus::notify::reshape(url, payload)` | 飞书 / 钉钉 / 企业微信机器人的消息格式 |
 | `panel/frontend/src/main.tsx` | `import "./plus/i18n";`、`import { plusRoutes } …`、`{plusRoutes}` | 中文界面与页面路由 |
 | `panel/frontend/src/data/navItems.ts` | `import { plusNavGroup } …`、`plusNavGroup,` | 侧边栏菜单 |
+| `tests/{site-disabled-stays-offline,docs-claims,published-docs-truth}-pin-e2e.sh` | 枚举源文件时排除 `plus/` 目录 | 原版的三项自检统计路由数与配置写入点；Plus 的代码不计入原版对外公布的数字 |
 
 `scripts/plus/sync-upstream.sh` 合并后会自动检查这些钩子是否都还在。
 

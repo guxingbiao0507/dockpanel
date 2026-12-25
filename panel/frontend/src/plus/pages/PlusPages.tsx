@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { api } from "../../api";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { useServer } from "../../context/ServerContext";
+import CfDialog from "../CfDialog";
 import { Badge, Btn, Card, Field, Notice, Page, Toggle, errText, inputCls, monoCls, toLines, useLoad } from "../ui";
 
 interface Project { id: string; name: string; domains: string[]; spa: boolean; ssl_cert: string; ssl_key: string; force_https: boolean; git_url: string; git_branch: string; build_command: string; output_dir: string; node_image: string }
@@ -30,6 +31,7 @@ export default function PlusPages() {
   const [busy, setBusy] = useState("");
   const [removing, setRemoving] = useState<Project | null>(null);
   const [open, setOpen] = useState<string | null>(null);
+  const [cf, setCf] = useState<Project | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploadFor, setUploadFor] = useState<string>("");
 
@@ -79,6 +81,7 @@ export default function PlusPages() {
           actions={<>
             <Btn kind="ghost" disabled={!!busy} onClick={() => { setUploadFor(p.id); setTimeout(() => fileRef.current?.click(), 0); }}>{busy === "deploy" + p.id ? "发布中…" : "上传 zip 发布"}</Btn>
             {p.git_url && <Btn disabled={!!busy} onClick={() => act("git" + p.id, () => api.post(`/plus/pages/${p.id}/deploy`, {}), "已从仓库发布并上线。")}>{busy === "git" + p.id ? "构建中…" : "从 Git 发布"}</Btn>}
+            {!!current && <Btn kind="ghost" onClick={() => setCf(p)}>发布到 Cloudflare</Btn>}
             <Btn kind="ghost" onClick={() => { setEdit(p); setMsg(""); }}>设置</Btn>
             <Btn kind="danger" onClick={() => setRemoving(p)}>删除</Btn>
           </>}>
@@ -101,6 +104,7 @@ export default function PlusPages() {
         </Card>
       ))}
       {list.data?.projects.length === 0 && !edit && <Card><p className="text-dark-300 text-sm text-center py-4">还没有项目。点右上角「新建项目」开始。</p></Card>}
+      {cf && <CfDialog kind="pages" target={cf.id} title={cf.name} onClose={() => setCf(null)} />}
       {removing && <ConfirmDialog label={`删除项目「${removing.name}」？它的所有发布版本都会被删除。`} confirmLabel="删除" onCancel={() => setRemoving(null)}
         onConfirm={() => { const p = removing; setRemoving(null); void act("rm", () => api.delete(`/plus/pages/${p.id}`), "项目已删除。"); }} />}
     </Page>

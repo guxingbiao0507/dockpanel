@@ -108,7 +108,7 @@ files_matching() {
   printf '%s' "$out"
 }
 
-AGENT_RS=$(find panel/agent/src -name '*.rs' | sort)
+AGENT_RS=$(find panel/agent/src -name '*.rs' -not -path '*/plus/*' | sort)
 # An arm that ENUMERATES its own subjects must assert the enumeration first:
 # `find` outside a checkout returns nothing, and a census over zero files is
 # green by construction.
