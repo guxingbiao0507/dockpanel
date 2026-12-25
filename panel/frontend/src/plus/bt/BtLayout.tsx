@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, NavLink, Outlet, useLocation } from "react-router-dom";
 import CommandPalette from "../../components/CommandPalette";
 import { useBranding } from "../../context/BrandingContext";
@@ -10,6 +10,13 @@ import { badgeCount, useLayoutState } from "../../hooks/useLayoutState";
 import { getLang, LANG_EVENT, type Lang } from "../i18n";
 import { btFeatured, btMain, type BtEntry } from "./menu";
 import { setUiMode } from "./mode";
+
+// 这些路径在宝塔风格下换成宝塔式的页面；地址带 ?view=orig 时照旧显示原版页面。
+const BT_PAGES: Record<string, ReturnType<typeof lazy>> = {
+  "/": lazy(() => import("./pages/BtHome")),
+  "/sites": lazy(() => import("./pages/BtSites")),
+  "/databases": lazy(() => import("./pages/BtDatabases")),
+};
 
 const COLLAPSE_KEY = "dpplus-bt-collapsed";
 const MORE_KEY = "dpplus-bt-more";
@@ -136,6 +143,9 @@ export default function BtLayout() {
     );
   }
   if (!state.user.email) return <Navigate to="/login" replace />;
+
+  const isOrigView = new URLSearchParams(location.search).get("view") === "orig" && !!BT_PAGES[location.pathname];
+  const BtPageFor = isOrigView ? null : BT_PAGES[location.pathname] || null;
 
   const title = branding.hideBranding ? "" : activeServer?.name || branding.panelName;
   const narrow = collapsed && !state.sidebarOpen;
@@ -286,7 +296,21 @@ export default function BtLayout() {
         )}
 
         <main id="main-content" className="flex-1 overflow-y-auto">
-          <Outlet />
+          {BtPageFor ? (
+            <Suspense fallback={<div className="p-10 text-center text-dark-400">…</div>}>
+              <BtPageFor />
+            </Suspense>
+          ) : (
+            <>
+              {isOrigView && (
+                <div className="mx-3 mt-3 px-4 py-2 rounded-lg bg-dark-950 text-sm text-dark-300 flex items-center gap-3" data-no-i18n>
+                  <span>{zh ? "这是原版页面。" : "This is the original page."}</span>
+                  <Link className="bt-link" to={location.pathname}>{zh ? "返回宝塔式页面" : "Back to the BaoTa-style page"}</Link>
+                </div>
+              )}
+              <Outlet />
+            </>
+          )}
         </main>
       </div>
     </div>
