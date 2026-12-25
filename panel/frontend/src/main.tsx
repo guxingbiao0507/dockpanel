@@ -4,7 +4,7 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider } from "./context/AuthContext";
 import { ServerProvider } from "./context/ServerContext";
 import { BrandingProvider } from "./context/BrandingContext";
-import LayoutShell from "./components/LayoutShell";
+import LayoutShell from "./plus/bt/Shell";
 import Login from "./pages/Login";
 import Setup from "./pages/Setup";
 import Dashboard from "./pages/Dashboard";

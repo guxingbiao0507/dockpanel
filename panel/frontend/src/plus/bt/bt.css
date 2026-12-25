@@ -1,0 +1,197 @@
+/* 宝塔风格界面的配色。它是一套独立的主题（<html data-theme="bt">），不借用原版任何主题的规则，
+   所以原版主题怎么改都不会影响这里。灰阶是“反过来”的：950 最浅、50 最深，和原版的浅色主题一致。 */
+[data-theme="bt"] {
+  --color-dark-950: #ffffff;
+  --color-dark-900: #f5f6f8;
+  --color-dark-800: #ffffff;
+  --color-dark-700: #e6e8ec;
+  --color-dark-600: #d5d8de;
+  --color-dark-500: #8f96a1;
+  --color-dark-400: #5f6673;
+  --color-dark-300: #474e5a;
+  --color-dark-200: #363c46;
+  --color-dark-100: #23272e;
+  --color-dark-50: #14171b;
+
+  /* 绿色主色。白字压在 500 上、300/400 当浅底上的文字，对比度都不低于 4.5 */
+  --color-rust-50: #effaf1;
+  --color-rust-100: #dbf3df;
+  --color-rust-200: #b6e6bf;
+  --color-rust-300: #0f5f27;
+  --color-rust-400: #147a34;
+  --color-rust-500: #17863a;
+  --color-rust-600: #137330;
+  --color-rust-700: #0f5f27;
+  --color-rust-800: #0d4f21;
+  --color-rust-900: #0a3d1a;
+
+  --color-accent-50: #effaf1;
+  --color-accent-100: #dbf3df;
+  --color-accent-200: #b6e6bf;
+  --color-accent-300: #0f5f27;
+  --color-accent-400: #147a34;
+  --color-accent-500: #17863a;
+  --color-accent-600: #137330;
+  --color-accent-700: #0f5f27;
+  --color-accent-800: #0d4f21;
+  --color-accent-900: #0a3d1a;
+
+  /* 浅底上的状态色 */
+  --color-warn-400: #a14a08;
+  --color-warn-500: #b45309;
+  --color-warn-600: #92400e;
+  --color-danger-300: #7f1d1d;
+  --color-danger-400: #a81919;
+  --color-danger-500: #c62828;
+  --color-danger-600: #991b1b;
+  --color-danger-700: #661414;
+
+  --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius: 6px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --radius-2xl: 12px;
+  --radius-3xl: 16px;
+}
+
+[data-theme="bt"] body {
+  background-image: none;
+}
+[data-theme="bt"] .logo-glow {
+  text-shadow: none;
+}
+[data-theme="bt"] .logo-icon-glow {
+  box-shadow: none;
+}
+/* 深一点的底色上，主色文字换成更深的一级 */
+[data-theme="bt"] [class*="bg-rust-500/20"] [class*="text-rust-"],
+[data-theme="bt"] [class*="bg-rust-500/25"] [class*="text-rust-"],
+[data-theme="bt"] [class*="bg-rust-500/30"] [class*="text-rust-"] {
+  color: var(--color-rust-300);
+}
+/* 卡片和分隔线用浅灰细线；输入框的边框稍深一些，保证看得清 */
+[data-theme="bt"] main [class*="border-dark-"] {
+  border-color: #e1e4e9;
+}
+[data-theme="bt"] main input[class*="border-dark-"],
+[data-theme="bt"] main select[class*="border-dark-"],
+[data-theme="bt"] main textarea[class*="border-dark-"] {
+  border-color: #b9bec7;
+}
+[data-theme="bt"] main input:focus,
+[data-theme="bt"] main select:focus,
+[data-theme="bt"] main textarea:focus {
+  border-color: var(--color-rust-500);
+}
+/* 表头用一条浅灰底，行与行之间用细线分开 */
+[data-theme="bt"] main thead {
+  background: #f3f4f6;
+}
+[data-theme="bt"] main thead th {
+  color: #4b5260;
+  font-weight: 500;
+}
+[data-theme="bt"] main tbody tr:hover {
+  background: #f7faf7;
+}
+
+/* 侧栏：固定的深色，不跟随上面的浅色灰阶 */
+.bt-side {
+  background: #343b45;
+  color: #c9ced6;
+}
+.bt-side-head {
+  color: #ffffff;
+}
+.bt-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 2px 10px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  border-left: 3px solid transparent;
+  font-size: 14px;
+  line-height: 20px;
+  color: #c9ced6;
+  white-space: nowrap;
+  transition: background-color 0.12s, color 0.12s;
+}
+.bt-nav-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+.bt-nav-item.active {
+  background: #2a3038;
+  border-left-color: #2fb651;
+  color: #ffffff;
+  font-weight: 600;
+}
+.bt-nav-item.active svg {
+  color: #3fc963;
+}
+.bt-nav-item:focus-visible,
+.bt-side button:focus-visible {
+  outline: 2px solid #3fc963;
+  outline-offset: -2px;
+}
+.bt-nav-title {
+  margin: 14px 22px 4px;
+  font-size: 12px;
+  color: #8b93a0;
+  letter-spacing: 0.04em;
+}
+.bt-side-collapsed .bt-nav-item {
+  justify-content: center;
+  margin: 2px 8px;
+  padding: 9px 0;
+  gap: 0;
+}
+.bt-side-collapsed .bt-nav-label,
+.bt-side-collapsed .bt-nav-title {
+  display: none;
+}
+.bt-side ::-webkit-scrollbar {
+  width: 6px;
+}
+.bt-side ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 3px;
+}
+.bt-side ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 顶栏：一张白色圆角卡片 */
+.bt-top {
+  background: #ffffff;
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+}
+.bt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: #eef0f3;
+  color: #3a404b;
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+  transition: background-color 0.12s;
+}
+.bt-chip:hover {
+  background: #e2e5ea;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bt-nav-item,
+  .bt-chip {
+    transition: none;
+  }
+}

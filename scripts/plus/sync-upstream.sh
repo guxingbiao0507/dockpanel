@@ -30,6 +30,7 @@ hooks() {
   check panel/backend/src/services/notifications.rs 'crate::plus::notify::reshape(url, payload)'
   check panel/frontend/src/main.tsx 'import "./plus/i18n";'
   check panel/frontend/src/main.tsx '{plusRoutes}'
+  check panel/frontend/src/main.tsx 'import LayoutShell from "./plus/bt/Shell";'
   check tests/site-disabled-stays-offline-pin-e2e.sh "-not -path '*/plus/*'"
   check tests/docs-claims-pin-e2e.sh "-not -path '*/plus/*'"
   check tests/published-docs-truth-pin-e2e.sh "grep -v '/plus/'"
