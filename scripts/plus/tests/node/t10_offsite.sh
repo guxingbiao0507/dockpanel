@@ -76,6 +76,20 @@ one "OSS(S3)" "{\"name\":\"t-oss\",\"kind\":\"oss\",\"enabled\":false,\"region\"
 one "NAS目录" "{\"name\":\"t-nas\",\"kind\":\"dir\",\"enabled\":false,\"path\":\"dpplus-test\",\"require_mount\":true}" "$NAS"
 
 echo "[出错时说清原因]"
+# FTP 账号没有删除权限：过期清理必须报错，不能当成已经删掉
+o=$(ag PUT /plus/offsite/new "{\"name\":\"t-nodel\",\"kind\":\"ftp\",\"enabled\":false,\"host\":\"127.0.0.1\",\"port\":18921,\"user\":\"dpnodel\",\"password\":\"$SECRET\",\"path\":\"nodel\",\"keep_days\":1}"); id=$(echo "$o" | head -1 | idof)
+ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
+[ -f "$R/ftp/nodel/$REL" ] && ok "只读删除权限：已上传" || bad "只读删除权限：已上传" "$(ag GET /plus/offsite | head -1 | field $id 'd["state"]')"
+python3 - "$id" <<'PY'
+import json, sys, time
+p = '/var/lib/dockpanel/plus/offsite/%s.json' % sys.argv[1]; s = json.load(open(p))
+for f in s['files'].values(): f['uploaded_at'] = int(time.time()) - 3 * 86400
+json.dump(s, open(p, 'w'))
+PY
+ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
+has "只读删除权限：清理报错而不是当成已删" "$(ag GET /plus/offsite | head -1 | field $id 'd["state"]["last_error"]')" '拒绝删除'
+[ -f "$R/ftp/nodel/$REL" ] && ok "只读删除权限：远端文件确实还在" || bad "只读删除权限：远端文件确实还在"
+ag DELETE /plus/offsite/$id >/dev/null
 o=$(ag PUT /plus/offsite/new "{\"name\":\"bad-ftp\",\"kind\":\"ftp\",\"host\":\"127.0.0.1\",\"port\":18921,\"user\":\"dptest\",\"password\":\"wrong-password\"}"); id=$(echo "$o" | head -1 | idof)
 has "FTP 密码错误" "$(TMO=60 ag POST /plus/offsite/$id/test)" 'FTP 上传失败'; ag DELETE /plus/offsite/$id >/dev/null
 o=$(ag PUT /plus/offsite/new "{\"name\":\"bad-oss\",\"kind\":\"oss\",\"region\":\"cn-test\",\"bucket\":\"dp-test-bucket\",\"endpoint\":\"http://s3.localhost:18990\",\"access_key\":\"DPTESTAK\",\"secret_key\":\"wrong-secret\"}"); id=$(echo "$o" | head -1 | idof)

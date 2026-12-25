@@ -125,6 +125,7 @@ def ftp():
     from pyftpdlib.servers import FTPServer
     import logging; logging.getLogger('pyftpdlib').setLevel(logging.ERROR)
     a = DummyAuthorizer(); a.add_user('dptest', SECRET, os.path.join(ROOT, 'ftp'), perm='elradfmw')
+    a.add_user('dpnodel', SECRET, os.path.join(ROOT, 'ftp'), perm='elrmw')  # 能传不能删
     FTPHandler.authorizer = a; FTPHandler.passive_ports = range(18930, 18940)
     FTPServer(('127.0.0.1', 18921), FTPHandler).serve_forever()
 

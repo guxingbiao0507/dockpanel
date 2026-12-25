@@ -377,7 +377,16 @@ async fn del(d: &Dest, rel: &str) -> Result<(), String> {
             a.extend(["--list-only".into(), "-Q".into(), format!("DELE {}", join(&d.path, rel)), format!("ftp://{}:{}/", d.host, d.port)]);
             match curl(a, 120).await {
                 Ok(_) => Ok(()),
-                Err(e) if e.contains("550") => Ok(()),
+                // 550 answers both "no such file" and "you may not": ask whether it is still there.
+                Err(e) if e.contains("550") => {
+                    let mut h = ftp_args(d, &cred);
+                    h.extend(["--head".into(), ftp_url(d, rel)]);
+                    match curl(h, 60).await {
+                        Ok(_) => Err(format!("FTP 服务器拒绝删除（这个账号没有删除权限？）：{e}")),
+                        Err(g) if g.contains("550") || g.contains("(78)") || g.contains("(19)") => Ok(()),
+                        Err(g) => Err(format!("FTP 删除失败：{e}；确认文件是否还在时又出错：{g}")),
+                    }
+                }
                 Err(e) => Err(format!("FTP 删除失败：{e}")),
             }
         }

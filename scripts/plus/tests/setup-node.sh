@@ -35,15 +35,15 @@ touch /etc/dockpanel/plus/test-node
 
 echo "[3] 测试站点"
 site() { # 域名 请求体
-  if ag GET "/nginx/sites/$1" | grep -q '"config_exists":true'; then echo "  $1 已存在"; return; fi
+  if ag GET "/nginx/sites/$1" | grep -q '"config_exists":true' || false; then echo "  $1 已存在"; return; fi
   R=$(ag PUT "/nginx/sites/$1?new_site=true" "$2"); echo "  $1 → $(printf '%s' "$R" | tail -1)"
-  printf '%s' "$R" | tail -1 | grep -q '^20' || { printf '%s\n' "$R" | head -c 800; exit 1; }
+  printf '%s' "$R" | tail -1 | grep -q '^20' || { printf '%s\n' "$R" | head -c 800; journalctl -u dockpanel-agent --no-pager | tail -20; exit 1; }
 }
 site lab.dockpanel.test '{"runtime":"static"}'
 site php83.dockpanel.test '{"runtime":"php","php_socket":"unix:/run/php/php8.3-fpm.sock"}'
 mkdir -p /var/www/lab.dockpanel.test/public /var/www/php83.dockpanel.test/public
 [ -s /var/www/lab.dockpanel.test/public/index.html ] || echo "lab static site" > /var/www/lab.dockpanel.test/public/index.html
-IP=$(grep -rhoP 'listen \K[0-9.]+(?=:80;)' /etc/nginx/sites-enabled/ | head -1); IP=${IP:-127.0.0.1}
+IP=$(grep -rhoP 'listen \K[0-9.]+(?=:80;)' /etc/nginx/sites-enabled/ 2>/dev/null | head -1 || true); IP=${IP:-127.0.0.1}
 echo "  站点监听地址：$IP"
 curl -s -m 10 -o /dev/null -w '  lab.dockpanel.test → HTTP %{http_code}\n' -H 'Host: lab.dockpanel.test' "http://$IP/"
 echo "准备完成。运行测试：bash $HERE/run-node.sh"
