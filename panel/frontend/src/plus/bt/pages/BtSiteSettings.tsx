@@ -1,10 +1,13 @@
 // 「网站 → 设置」弹窗：左侧一列页签，常用的站点设置都在弹窗里改完，不用跳页。
 // 域名/重定向/密码访问/日志/备份走原版的 /api/sites 接口；伪静态、反向代理、
 // 防火墙、运行目录、自定义配置走 Plus 的 /api/plus/sites/{id}/vhost（保存前 nginx -t）。
+// 其余页签在 BtSiteMore。同一份内容也用在 /sites/{id} 整页上（inline）。
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../../api";
-import { BtBtn, BtDialog, BtNotice, BtRow, BtState, errText, localTime, useT } from "../kit";
+import { useAuth } from "../../../context/AuthContext";
+import { BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtRow, BtState, errText, localTime, useT } from "../kit";
+import { MORE_TABS, SiteMore } from "./BtSiteMore";
 
 export interface Site {
   id: string;
@@ -72,8 +75,9 @@ function Tips({ items }: { items: string[] }) {
   return <ul className="bt-tips">{items.map((x) => <li key={x}>{x}</li>)}</ul>;
 }
 
-export function SiteSettings({ site, onClose, onChanged }: { site: Site; onClose: () => void; onChanged: () => void }) {
+export function SiteSettings({ site, onClose, onChanged, inline }: { site: Site; onClose: () => void; onChanged: () => void; inline?: boolean }) {
   const t = useT();
+  const isClient = useAuth().user?.role === "client";
   const id = site.id;
   const [tab, setTab] = useState("domain");
   const [busy, setBusy] = useState("");
@@ -85,12 +89,13 @@ export function SiteSettings({ site, onClose, onChanged }: { site: Site; onClose
   const [backups, setBackups] = useState<Backup[] | null>(null);
   const [aliases, setAliases] = useState<string[] | null>(null);
   const [alias, setAlias] = useState("");
+  const [dropAlias, setDropAlias] = useState("");
   const [rename, setRename] = useState("");
   const [redirects, setRedirects] = useState<Redirect[] | null>(null);
   const [rd, setRd] = useState({ source: "", target: "", type: "301" });
   const [prot, setProt] = useState<{ paths: string[]; users: string[] } | null>(null);
   const [pp, setPp] = useState({ path: "/", username: "", password: "" });
-  const [logKind, setLogKind] = useState<"access" | "error">("access");
+  const [logKind, setLogKind] = useState<"access" | "error" | "php">("access");
   const [logText, setLogText] = useState<string | null>(null);
 
   // Plus 的站点配置：一份草稿，各页签改各自的部分，保存时整份提交
@@ -117,13 +122,17 @@ export function SiteSettings({ site, onClose, onChanged }: { site: Site; onClose
     }
   };
 
-  const loadBackups = useCallback(() => { api.get<Backup[]>(`/sites/${id}/backups`).then(setBackups).catch(() => setBackups([])); }, [id]);
-  const loadAliases = useCallback(() => { api.get<{ aliases: string[] }>(`/sites/${id}/aliases`).then((d) => setAliases(d.aliases || [])).catch(() => setAliases([])); }, [id]);
-  const loadRedirects = useCallback(() => { api.get<{ redirects: Redirect[] }>(`/sites/${id}/redirects`).then((d) => setRedirects(d.redirects || [])).catch(() => setRedirects([])); }, [id]);
-  const loadProt = useCallback(() => { api.get<{ paths: string[]; users: string[] }>(`/sites/${id}/password-protect`).then((d) => setProt({ paths: d.paths || [], users: d.users || [] })).catch(() => setProt({ paths: [], users: [] })); }, [id]);
-  const loadLog = useCallback((kind: "access" | "error") => {
+  // 读取失败要说出来，不能看起来像「没有数据」
+  const oops = (clear: () => void) => (e: unknown) => { clear(); setNote({ kind: "error", text: t(`读取失败：${errText(e)}`, `Could not load: ${errText(e)}`) }); };
+  /* eslint-disable react-hooks/exhaustive-deps */
+  const loadBackups = useCallback(() => { api.get<Backup[]>(`/sites/${id}/backups`).then(setBackups).catch(oops(() => setBackups([]))); }, [id]);
+  const loadAliases = useCallback(() => { api.get<{ aliases: string[] }>(`/sites/${id}/aliases`).then((d) => setAliases(d.aliases || [])).catch(oops(() => setAliases([]))); }, [id]);
+  const loadRedirects = useCallback(() => { api.get<{ redirects: Redirect[] }>(`/sites/${id}/redirects`).then((d) => setRedirects(d.redirects || [])).catch(oops(() => setRedirects([]))); }, [id]);
+  const loadProt = useCallback(() => { api.get<{ paths: string[]; users: string[] }>(`/sites/${id}/password-protect`).then((d) => setProt({ paths: d.paths || [], users: d.users || [] })).catch(oops(() => setProt({ paths: [], users: [] }))); }, [id]);
+  /* eslint-enable react-hooks/exhaustive-deps */
+  const loadLog = useCallback((kind: "access" | "error" | "php") => {
     setLogText(null);
-    api.get<{ logs: string }>(`/sites/${id}/access-logs?type=${kind}&lines=200`).then((d) => setLogText(d.logs || "")).catch((e) => setLogText(errText(e)));
+    api.get<{ logs: string }>(kind === "php" ? `/sites/${id}/php-errors` : `/sites/${id}/access-logs?type=${kind}&lines=200`).then((d) => setLogText(d.logs || "")).catch((e) => setLogText(errText(e)));
   }, [id]);
   const loadVhost = useCallback(() => api.get<Vhost>(`/plus/sites/${id}/vhost`).then((d) => { setVhost(d); setCfg(d.config); setVhostErr(""); }).catch((e) => setVhostErr(errText(e))), [id]);
 
@@ -166,7 +175,15 @@ export function SiteSettings({ site, onClose, onChanged }: { site: Site; onClose
     ["conf", t("配置文件", "Config file")],
     ["backup", t("备份", "Backups")],
     ["log", t("网站日志", "Logs")],
-    ["other", t("其他设置", "Other")],
+    ["limits", t("流量限制", "Limits")],
+    ...(site.runtime === "php" ? ([["ext", t("PHP 扩展", "Extensions")], ["cache", t("缓存加速", "Cache")]] as [string, string][]) : []),
+    ...(site.runtime === "node" || site.runtime === "python" ? ([["app", t("启动设置", "App")]] as [string, string][]) : []),
+    ["guard", t("WAF/响应头", "WAF & headers")],
+    ["sftp", t("SFTP/隔离", "SFTP")],
+    ["env", t("环境变量", "Environment")],
+    ["staging", t("预发布", "Staging")],
+    ["stats", t("统计与体检", "Stats")],
+    ["manage", t("其他设置", "Other")],
   ];
   const jump = (to: string, text: string) => <Link className="bt-btn bt-btn-default" to={to} onClick={onClose}>{text}</Link>;
   const vhostGate = (body: () => ReactNode) =>
@@ -178,8 +195,7 @@ export function SiteSettings({ site, onClose, onChanged }: { site: Site; onClose
     );
   const empty = (cols: number, loading: boolean, text: string) => <tr><td colSpan={cols}><div className="bt-empty">{loading ? t("加载中…", "Loading…") : text}</div></td></tr>;
 
-  return (
-    <BtDialog title={t(`站点修改[${site.domain}] -- 添加时间[${day(site.created_at)}]`, `Site settings [${site.domain}] — added ${day(site.created_at)}`)} onClose={onClose} width={920}>
+  const body = (
       <div className="bt-side-tabs">
         <nav aria-label={t("设置分类", "Sections")}>
           {tabs.map(([k, label]) => <button key={k} type="button" className={tab === k ? "active" : ""} onClick={() => { setTab(k); setNote(null); }}>{label}</button>)}
@@ -189,17 +205,17 @@ export function SiteSettings({ site, onClose, onChanged }: { site: Site; onClose
 
           {tab === "domain" && (
             <div className="space-y-3">
-              <div className="flex flex-wrap gap-2">
+              {!isClient && <div className="flex flex-wrap gap-2">
                 <input className="bt-input" style={{ width: 300 }} value={alias} onChange={(e) => setAlias(e.target.value)} placeholder={t("要绑定的域名，例如 example.com", "Domain to add, e.g. example.com")} aria-label={t("要绑定的域名", "Domain to add")} />
                 <BtBtn kind="primary" disabled={!alias.trim() || busy === "alias"} onClick={() => run("alias", () => api.post(`/sites/${id}/aliases`, { alias: alias.trim() }), t(`已添加域名 ${alias.trim()}`, `Added ${alias.trim()}`), () => { setAlias(""); loadAliases(); })}>{t("添加", "Add")}</BtBtn>
-              </div>
+              </div>}
               <table className="bt-table">
                 <thead><tr><th>{t("域名", "Domain")}</th><th>{t("端口", "Port")}</th><th style={{ textAlign: "right" }}>{t("操作", "Actions")}</th></tr></thead>
                 <tbody>
                   <tr><td><a className="bt-link" href={`http://${site.domain}`} target="_blank" rel="noreferrer">{site.domain}</a></td><td>{site.ssl_enabled ? "80 / 443" : "80"}</td><td style={{ textAlign: "right" }} className="text-dark-400">{t("主域名", "Primary")}</td></tr>
                   {(aliases || []).map((a) => (
                     <tr key={a}><td>{a.includes("*") ? a : <a className="bt-link" href={`http://${a}`} target="_blank" rel="noreferrer">{a}</a>}</td><td>{site.ssl_enabled ? "80 / 443" : "80"}</td>
-                      <td style={{ textAlign: "right" }}><button type="button" className="bt-link bt-link-danger" disabled={busy === "alias"} onClick={() => run("alias", () => api.post(`/sites/${id}/aliases/remove`, { alias: a }), t(`已移除域名 ${a}`, `Removed ${a}`), loadAliases)}>{t("删除", "Delete")}</button></td></tr>
+                      <td style={{ textAlign: "right" }}><button type="button" className="bt-link bt-link-danger" disabled={busy === "alias"} onClick={() => setDropAlias(a)}>{t("删除", "Delete")}</button></td></tr>
                   ))}
                 </tbody>
               </table>
@@ -310,18 +326,7 @@ export function SiteSettings({ site, onClose, onChanged }: { site: Site; onClose
             </div>
           )}
 
-          {tab === "ssl" && (
-            <div className="space-y-4">
-              <BtNotice kind={site.ssl_enabled ? "ok" : "info"}>{site.ssl_enabled ? t("这个站点已经部署了证书。", "A certificate is deployed.") : t("这个站点还没有部署证书。", "No certificate deployed yet.")}</BtNotice>
-              <div className="flex flex-wrap gap-2">
-                <BtBtn kind="primary" disabled={busy === "ssl"} onClick={() => run("ssl", () => api.post(`/sites/${id}/ssl`), t("证书已签发并部署", "Certificate issued"), onChanged)}>
-                  {busy === "ssl" ? t("申请中…", "Requesting…") : site.ssl_enabled ? t("重新申请", "Request again") : t("申请 Let's Encrypt 证书", "Request Let's Encrypt")}
-                </BtBtn>
-                {jump(`/sites/${id}?view=orig`, t("DNS 验证、通配符、上传证书", "DNS-01, wildcard, upload"))}
-              </div>
-              <Tips items={[t("申请前域名必须已经解析到本机，并且 80 端口能从公网访问。", "The domain must resolve here and port 80 must be reachable from the internet."), t("证书到期前面板会自动续签。", "The panel renews certificates before they expire.")]} />
-            </div>
-          )}
+          {MORE_TABS.includes(tab) && <SiteMore id={id} tab={tab} onChanged={onChanged} onLeave={onClose} />}
 
           {tab === "redirect" && (
             <div className="space-y-3">
@@ -435,7 +440,7 @@ export function SiteSettings({ site, onClose, onChanged }: { site: Site; onClose
                   </>
                 )}
                 <BtRow label="">
-                  <span className="flex flex-wrap gap-2">{saveBtn}{jump(`/sites/${id}?view=orig`, t("ModSecurity、安全响应头", "ModSecurity, headers"))}</span>
+                  <span className="flex flex-wrap gap-2">{saveBtn}{<BtBtn onClick={() => setTab("guard")}>{t("ModSecurity、响应头", "ModSecurity, headers")}</BtBtn>}</span>
                 </BtRow>
               </div>
             );
@@ -484,6 +489,7 @@ export function SiteSettings({ site, onClose, onChanged }: { site: Site; onClose
               <div className="flex flex-wrap items-center gap-2">
                 <BtBtn kind={logKind === "access" ? "primary" : "default"} onClick={() => setLogKind("access")}>{t("响应日志", "Access log")}</BtBtn>
                 <BtBtn kind={logKind === "error" ? "primary" : "default"} onClick={() => setLogKind("error")}>{t("错误日志", "Error log")}</BtBtn>
+                {site.runtime === "php" && <BtBtn kind={logKind === "php" ? "primary" : "default"} onClick={() => setLogKind("php")}>{t("PHP 错误", "PHP errors")}</BtBtn>}
                 <BtBtn onClick={() => loadLog(logKind)}>{t("刷新", "Refresh")}</BtBtn>
                 <span className="text-dark-300">{t("最近 200 行", "Last 200 lines")}</span>
               </div>
@@ -491,28 +497,22 @@ export function SiteSettings({ site, onClose, onChanged }: { site: Site; onClose
             </div>
           )}
 
-          {tab === "other" && (
-            <div>
-              <BtRow label={t("运行状态", "Status")}>
-                <span className="flex items-center gap-3">
-                  <BtState on={site.enabled} onText={t("运行中", "Running")} offText={t("已停止", "Stopped")} />
-                  <BtBtn disabled={busy === "toggle"} onClick={() => run("toggle", () => api.put(`/sites/${id}/toggle`, { enabled: !site.enabled }), site.enabled ? t("站点已停止", "Site stopped") : t("站点已启动", "Site started"), onChanged)}>
-                    {site.enabled ? t("停止站点", "Stop") : t("启动站点", "Start")}
-                  </BtBtn>
-                </span>
-              </BtRow>
-              <BtRow label={t("项目类型", "Type")}><span className="pt-1.5">{runtimeName(t, site.runtime)}</span></BtRow>
-              <BtRow label={t("更多", "More")} hint={t("环境变量、SFTP 账号、预发布环境、流量统计、转移归属等在完整设置里。", "Environment variables, SFTP, staging, traffic stats and ownership transfer are in the full settings.")}>
-                <span className="flex flex-wrap gap-2">
-                  {jump(`/sites/${id}/crons`, t("计划任务", "Cron"))}
-                  {jump(`/sites/${id}/deploy`, t("Git 部署", "Git deploy"))}
-                  {jump(`/sites/${id}?view=orig`, t("完整设置", "Full settings"))}
-                </span>
-              </BtRow>
-            </div>
-          )}
         </section>
       </div>
-    </BtDialog>
+  );
+  const confirm = dropAlias && (
+    <BtConfirm title={t("删除域名", "Remove domain")} danger busy={busy === "alias"} okText={t("删除", "Delete")} onCancel={() => setDropAlias("")}
+      onOk={async () => {
+        await run("alias", () => api.post(`/sites/${id}/aliases/remove`, { alias: dropAlias }), t(`已移除域名 ${dropAlias}`, `Removed ${dropAlias}`), loadAliases);
+        setDropAlias("");
+      }}>
+      {t(`确定删除域名 ${dropAlias} 吗？删除后用它打不开这个站点，站点文件不受影响。`, `Remove ${dropAlias}? The site stops answering on it; files are kept.`)}
+    </BtConfirm>
+  );
+  if (inline) return <><BtCard>{body}</BtCard>{confirm}</>;
+  return (
+    <><BtDialog title={t(`站点修改[${site.domain}] -- 添加时间[${day(site.created_at)}]`, `Site settings [${site.domain}] — added ${day(site.created_at)}`)} onClose={onClose} width={920}>
+      {body}
+    </BtDialog>{confirm}</>
   );
 }

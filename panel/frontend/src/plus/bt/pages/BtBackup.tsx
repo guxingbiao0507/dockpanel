@@ -2,8 +2,9 @@
 // 数据和操作走原版的 /api/backup-orchestrator、/api/sites/{id}/backups、/api/backup-destinations；
 // 备份校验、恢复演练、合规报告、添加 S3/SFTP 存储留在原版页面。
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, Navigate } from "react-router-dom";
 import { api } from "../../../api";
+import { useAuth } from "../../../context/AuthContext";
 import {
   BtActions, BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtPage, BtRow, BtSearch, BtState, BtTable, BtTabs, BtToolbar,
   errText, localTime as when, useT, type BtColumn,
@@ -33,7 +34,7 @@ function Check({ checked, onChange, children }: { checked: boolean; onChange: (v
   );
 }
 
-export default function BtBackup() {
+function BackupPage() {
   const t = useT();
   const [tab, setTab] = useState("list");
   const [rows, setRows] = useState<Row[] | null>(null);
@@ -352,4 +353,10 @@ export default function BtBackup() {
       )}
     </BtPage>
   );
+}
+
+export default function BtBackup() {
+  const { user } = useAuth();
+  if (user && user.role !== "admin") return <Navigate to="/" replace />;
+  return <BackupPage />;
 }

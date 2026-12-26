@@ -11,6 +11,8 @@ import { getLang, LANG_EVENT, type Lang } from "../i18n";
 import { btFeatured, btMain, type BtEntry } from "./menu";
 import { setUiMode } from "./mode";
 
+const BtReseller = lazy(() => import("./pages/BtReseller"));
+
 // 这些路径在宝塔风格下换成宝塔式的页面；地址带 ?view=orig 时照旧显示原版页面。
 const BT_PAGES: Record<string, ReturnType<typeof lazy>> = {
   "/": lazy(() => import("./pages/BtHome")),
@@ -25,6 +27,28 @@ const BT_PAGES: Record<string, ReturnType<typeof lazy>> = {
   "/plus/files": lazy(() => import("./pages/BtFiles")),
   "/servers": lazy(() => import("./pages/BtServers")),
   "/terminal": lazy(() => import("./pages/BtTerminal")),
+  "/sites/:id": lazy(() => import("./pages/BtSiteDetail")),
+  "/sites/:id/backups": lazy(() => import("./pages/BtSiteBackups")),
+  "/sites/:id/crons": lazy(() => import("./pages/BtSiteCrons")),
+  "/sites/:id/deploy": lazy(() => import("./pages/BtSiteDeploy")),
+  "/sites/:id/wordpress": lazy(() => import("./pages/BtSiteWordPress")),
+  "/wordpress-toolkit": lazy(() => import("./pages/BtWpToolkit")),
+  "/dns": lazy(() => import("./pages/BtDns")),
+  "/cdn": lazy(() => import("./pages/BtCdn")),
+  "/notifications": lazy(() => import("./pages/BtNotifications")),
+  "/mail": lazy(() => import("./pages/BtMail")),
+  "/git-deploys": lazy(() => import("./pages/BtGitDeploys")),
+  "/users": lazy(() => import("./pages/BtUsers")),
+  "/resellers": lazy(() => import("./pages/BtResellers")),
+  "/reseller": BtReseller,
+  "/reseller/users": BtReseller,
+  "/container-policies": lazy(() => import("./pages/BtContainerPolicies")),
+  "/secrets": lazy(() => import("./pages/BtSecrets")),
+  "/account": lazy(() => import("./pages/BtAccount")),
+  "/integrations": lazy(() => import("./pages/BtIntegrations")),
+  "/system": lazy(() => import("./pages/BtSystem")),
+  "/telemetry": lazy(() => import("./pages/BtTelemetry")),
+  "/migration": lazy(() => import("./pages/BtMigration")),
 };
 
 // 宝塔式页面自己认得的 ?tab=。别处的链接带着其他页签名（例如 /security?tab=diagnostics、
@@ -32,11 +56,16 @@ const BT_PAGES: Record<string, ReturnType<typeof lazy>> = {
 const BT_TABS: Record<string, string[]> = {
   "/monitoring": ["resource", "monitors", "alerts"],
   "/logs": ["audit", "system"],
+  "/integrations": ["webhooks", "extensions", "whmcs", "migrations"],
+  "/system": ["updates", "health", "gpu"],
+  "/telemetry": ["updates", "snapshots", "fleet", "drift", "events", "config"],
 };
 
 /** 地址对应 BT_PAGES 的哪一项。站点的文件页带站点 id，和「文件」菜单是同一个页面。 */
 function pageKey(pathname: string): string {
-  return /^\/sites\/[^/]+\/files\/?$/.test(pathname) ? "/plus/files" : pathname;
+  const path = pathname.replace(/(.)\/+$/, "$1");
+  if (/^\/sites\/[^/]+\/files$/.test(path)) return "/plus/files";
+  return path.replace(/^\/sites\/[^/]+/, "/sites/:id");
 }
 
 const COLLAPSE_KEY = "dpplus-bt-collapsed";

@@ -74,9 +74,9 @@ function AddSite({ onClose, onDone }: { onClose: () => void; onDone: () => void 
 
   if (created) {
     return (
-      <BtDialog title={t(`正在创建站点 ${created.domain}`, `Creating ${created.domain}`)} onClose={onClose} footer={<BtBtn kind="primary" onClick={onClose}>{t("完成", "Done")}</BtBtn>}>
+      <BtDialog live title={t(`正在创建站点 ${created.domain}`, `Creating ${created.domain}`)} onClose={onClose} footer={<BtBtn kind="primary" onClick={onClose}>{t("完成", "Done")}</BtBtn>}>
         {dbNote && <div className="mb-4"><BtNotice kind="info">{dbNote}</BtNotice></div>}
-        <div data-no-i18n={undefined}><ProvisionLog siteId={created.id} onComplete={onDone} /></div>
+        <ProvisionLog siteId={created.id} onComplete={onDone} />
       </BtDialog>
     );
   }
@@ -164,6 +164,7 @@ export default function BtSites() {
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Site[] | null>(null);
+  const [stopping, setStopping] = useState<Site[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [backupCount, setBackupCount] = useState<Record<string, number>>({});
 
@@ -228,7 +229,7 @@ export default function BtSites() {
       render: (s) => s.status && s.status !== "active" && s.status !== "disabled"
         ? <span className="text-warn-500">{s.status === "provisioning" ? t("创建中…", "Provisioning…") : s.status}</span>
         : <BtState on={s.enabled} onText={t("运行中", "Running")} offText={t("已停止", "Stopped")} title={s.enabled ? t("点击停止站点", "Click to stop") : t("点击启动站点", "Click to start")}
-            onClick={() => act(() => api.put(`/sites/${s.id}/toggle`, { enabled: !s.enabled }), s.enabled ? t(`${s.domain} 已停止`, `${s.domain} stopped`) : t(`${s.domain} 已启动`, `${s.domain} started`))} />,
+            onClick={() => { if (s.enabled) setStopping([s]); else void act(() => api.put(`/sites/${s.id}/toggle`, { enabled: true }), t(`${s.domain} 已启动`, `${s.domain} started`)); }} />,
     },
     {
       key: "backup", title: t("备份", "Backups"),
@@ -281,7 +282,7 @@ export default function BtSites() {
           empty={q ? t("没有匹配的站点", "No matching sites") : t("还没有站点，点「添加站点」创建第一个", "No sites yet")}
           batch={[
             { key: "start", label: t("启动站点", "Start"), run: (list) => act(() => each(list.filter((s) => !s.enabled), (s) => api.put(`/sites/${s.id}/toggle`, { enabled: true }), "启动"), t("已启动所选站点", "Started")) },
-            { key: "stop", label: t("停止站点", "Stop"), run: (list) => act(() => each(list.filter((s) => s.enabled), (s) => api.put(`/sites/${s.id}/toggle`, { enabled: false }), "停止"), t("已停止所选站点", "Stopped")) },
+            { key: "stop", label: t("停止站点", "Stop"), run: (list) => { const on = list.filter((s) => s.enabled); if (on.length) setStopping(on); } },
             { key: "backup", label: t("备份站点", "Back up"), run: (list) => act(() => each(list, (s) => api.post(`/sites/${s.id}/backups`), "备份"), t("已开始备份所选站点", "Backups started")) },
             { key: "delete", label: t("删除站点", "Delete"), run: (list) => setRemoving(list) },
           ]}
@@ -290,6 +291,18 @@ export default function BtSites() {
 
       {adding && <AddSite onClose={() => setAdding(false)} onDone={load} />}
       {editingSite && <SiteSettings site={editingSite} onClose={() => setEditing(null)} onChanged={load} />}
+      {stopping && (
+        <BtConfirm title={t("停止站点", "Stop site")} danger busy={busy} okText={t("停止", "Stop")} onCancel={() => setStopping(null)}
+          onOk={async () => {
+            const list = stopping;
+            await act(() => each(list, (s) => api.put(`/sites/${s.id}/toggle`, { enabled: false }), "停止"), t(`已停止 ${list.length} 个站点`, `Stopped ${list.length} site(s)`));
+            setStopping(null);
+          }}
+        >
+          <p>{t("停止后下面的站点立即不能访问，文件和数据库不受影响，随时可以再启动。确定停止吗？", "These sites go offline at once. Files and databases are kept and you can start them again.")}</p>
+          <ul className="mt-2 font-mono text-dark-200">{stopping.map((s) => <li key={s.id}>{s.domain}</li>)}</ul>
+        </BtConfirm>
+      )}
       {removing && (
         <BtConfirm
           title={t("删除站点", "Delete site")}

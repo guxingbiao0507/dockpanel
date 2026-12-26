@@ -1,6 +1,7 @@
 // 宝塔式页面的通用零件：页签、卡片、工具栏按钮、带勾选的表格、行内文字操作、
 // 底部的批量操作和分页、弹窗、圆环仪表。样式在 bt.css 的「页面零件」一节。
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { getLang, LANG_EVENT, type Lang } from "../i18n";
 
@@ -354,12 +355,15 @@ export function BtDialog({
   children,
   footer,
   width = 720,
+  live,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
   width?: number;
+  /** 里面有原版的英文组件（进度框）时打开：挂到 body 下面，让翻译层能处理到。 */
+  live?: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
   // onClose 几乎每次渲染都是新函数：放进 ref，下面的 effect 才只在打开和关闭时各跑一次。
@@ -384,8 +388,8 @@ export function BtDialog({
       before?.focus?.();
     };
   }, [before]);
-  return (
-    <div className="bt-mask" data-no-i18n>
+  const node = (
+    <div className="bt-mask" {...(live ? {} : { "data-no-i18n": "" })}>
       <div ref={box} className="bt-dialog" style={{ maxWidth: width }} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
         <div className="bt-dialog-head">
           <span className="truncate">{title}</span>
@@ -396,6 +400,7 @@ export function BtDialog({
       </div>
     </div>
   );
+  return live ? createPortal(node, document.body) : node;
 }
 
 /** 弹窗里的一行表单：左边是右对齐的标签。用 div 而不是 label：行里常有按钮，

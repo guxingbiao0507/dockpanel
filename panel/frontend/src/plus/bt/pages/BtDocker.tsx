@@ -56,7 +56,7 @@ function Install({ tmpl, onClose, onDone }: { tmpl: Template; onClose: () => voi
 
   if (deployId || finished) {
     return (
-      <BtDialog title={t(`正在安装 ${tmpl.name}`, `Installing ${tmpl.name}`)} onClose={onClose} footer={<BtBtn kind="primary" onClick={onClose}>{t("完成", "Done")}</BtBtn>}>
+      <BtDialog live title={t(`正在安装 ${tmpl.name}`, `Installing ${tmpl.name}`)} onClose={onClose} footer={<BtBtn kind="primary" onClick={onClose}>{t("完成", "Done")}</BtBtn>}>
         {deployId ? <ProvisionLog sseUrl={`/api/apps/deploy/${deployId}/log`} onComplete={onDone} /> : <BtNotice kind="ok">{t(`${tmpl.name} 已安装。`, `${tmpl.name} installed.`)}</BtNotice>}
       </BtDialog>
     );
