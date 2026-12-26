@@ -17,8 +17,15 @@ echo "[1] PostgreSQL"
 PG=$(head -c 18 /dev/urandom | od -An -tx1 | tr -d ' \n')
 docker run -d --name dpplus-test-postgres -e POSTGRES_USER=dockpanel -e POSTGRES_PASSWORD="$PG" -e POSTGRES_DB=dockpanel \
   -p 127.0.0.1:5450:5432 postgres:16-alpine >/dev/null
-for i in $(seq 1 60); do docker exec dpplus-test-postgres pg_isready -U dockpanel -q 2>/dev/null && break; sleep 1; done
-docker exec dpplus-test-postgres pg_isready -U dockpanel -q || { echo "PostgreSQL 没有起来"; docker logs dpplus-test-postgres 2>&1 | tail -20; exit 1; }
+# 镜像初始化时会先起一个只听本地套接字的临时实例、建完库再关掉重启：走套接字检查会撞上
+# 这个临时实例。所以走 TCP 检查（临时实例不听 TCP），并且要连续两次成功才算起来。
+pg_ok() { docker exec dpplus-test-postgres pg_isready -h 127.0.0.1 -U dockpanel -q 2>/dev/null; }
+ready=0
+for i in $(seq 1 60); do
+  if pg_ok; then ready=$((ready + 1)); [ "$ready" -ge 2 ] && break; else ready=0; fi
+  sleep 1
+done
+[ "$ready" -ge 2 ] || { echo "PostgreSQL 没有起来"; docker logs dpplus-test-postgres 2>&1 | tail -20; exit 1; }
 
 echo "[2] 面板后端"
 [ -n "$TOKEN" ] || { echo "读不到代理程序的令牌"; exit 1; }
