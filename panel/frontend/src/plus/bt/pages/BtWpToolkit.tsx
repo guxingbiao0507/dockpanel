@@ -161,7 +161,7 @@ function Toolkit() {
   const askFix = (s: WpSite, list: Check[]) => setAsk({
     title: t("修复安全项", "Apply fixes"), ok: t("修复", "Fix"),
     text: t(
-      `确定在「${s.domain}」上修复：${list.map(checkName).join("、")}？会直接改动网站的 wp-config.php 或 uploads/.htaccess，不会先做备份，面板里也没有一键还原。${list.some((c) => c.name === "force-ssl") ? "注意：网站没有可用的 HTTPS 证书时，强制 HTTPS 会让你登录不了 WordPress 后台。" : ""}${list.some((c) => c.name === "block-php-uploads") ? "禁止上传目录运行 PHP 会在网站的 nginx 配置里加一条规则，已有的 uploads/.htaccess 会被替换；要取消，到网站设置的「访问限制」里关闭。" : ""}`,
+      `确定在「${s.domain}」上修复：${list.map(checkName).join("、")}？会直接改动网站的 wp-config.php 或 uploads/.htaccess，不会先做备份，面板里也没有一键还原。${list.some((c) => c.name === "force-ssl") ? "注意：网站没有可用的 HTTPS 证书时，强制 HTTPS 会让你登录不了 WordPress 后台。" : ""}${list.some((c) => c.name === "block-php-uploads") ? "禁止上传目录运行 PHP 会在网站的 nginx 配置里加一条规则，已有的 uploads/.htaccess 会被替换；要取消，到网站设置的「防火墙/防盗链」里关闭。" : ""}`,
       `Apply on ${s.domain}: ${list.map(checkName).join(", ")}? This edits wp-config.php or uploads/.htaccess directly; no backup is made and there is no one-click undo.${list.some((c) => c.name === "force-ssl") ? " Without a working HTTPS certificate, forcing SSL locks you out of the WordPress admin." : ""}${list.some((c) => c.name === "block-php-uploads") ? " Blocking PHP in uploads adds a rule to the site's nginx configuration and replaces an existing uploads/.htaccess; turn it off again in the site's firewall settings." : ""}`),
     run: () => act("ask", async () => {
       const r = await api.post<HardenResult[]>(`/sites/${s.site_id}/wordpress/harden`, { fixes: list.map((c) => c.name) });
