@@ -130,7 +130,12 @@ pub struct VhostPlus {
     pub index: String,
     pub proxies: Vec<ProxyRule>,
     pub waf: Waf,
+    /// No PHP under wp-content/uploads. Apart from `waf`, so that it works with
+    /// the site firewall off.
+    pub uploads_no_php: bool,
 }
+
+const UPLOADS_RULE: &str = "location ~* ^/wp-content/uploads/.*\\.(?:php\\d?|phtml|pht|phar)(?:/|$) { return 403; }";
 
 impl VhostPlus {
     pub fn is_noop(&self) -> bool {
@@ -143,6 +148,7 @@ impl VhostPlus {
             && self.index.is_empty()
             && !self.proxies.iter().any(|p| p.enabled)
             && !self.waf.enabled
+            && !self.uploads_no_php
     }
 }
 
@@ -480,7 +486,7 @@ fn render_waf(domain: &str, w: &Waf, has_limit_req_status: bool, p: &mut Parts) 
     p.head.push(format!("    access_log /var/log/nginx/dpplus-waf.log dpp_waf_{s} if=$dpp_log_{s};"));
     if !w.no_php_dirs.is_empty() {
         p.head.push(format!(
-            "    location ~* ^/(?:{})/.*\\.(?:php\\d?|phtml|pht|phar)$ {{ set $dpp_reason \"php-dir\"; return 403; }}",
+            "    location ~* ^/(?:{})/.*\\.(?:php\\d?|phtml|pht|phar)(?:/|$) {{ set $dpp_reason \"php-dir\"; return 403; }}",
             quote_list(&w.no_php_dirs)
         ));
     }
@@ -747,6 +753,9 @@ pub fn apply_to_text(domain: &str, text: &str, cfg: &VhostPlus) -> Result<String
         indent(a, &mut parts.head);
     }
     render_waf(domain, &cfg.waf, has_limit_req_status, &mut parts);
+    if cfg.uploads_no_php {
+        parts.head.push(format!("    {UPLOADS_RULE}"));
+    }
     if !cfg.rewrite.trim().is_empty() {
         indent(&cfg.rewrite, &mut parts.head);
     }
@@ -872,6 +881,29 @@ pub async fn apply(domain: &str, cfg: &VhostPlus) -> Result<(), String> {
         return Err(msg);
     }
     Ok(())
+}
+
+/// Whether nginx refuses PHP under wp-content/uploads on this site, by the rule
+/// of its own or by the firewall's list of directories.
+pub fn uploads_locked(domain: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(upstream::vhost_target(domain).path()) else { return false };
+    if text.contains(UPLOADS_RULE) {
+        return true;
+    }
+    let covers = |d: &String| matches!(d.trim_matches('/'), "wp-content" | "wp-content/uploads");
+    load(domain).is_some_and(|c| c.waf.enabled && c.waf.no_php_dirs.iter().any(covers)) && text.contains("set $dpp_reason \"php-dir\"")
+}
+
+/// Turn that rule on, leaving every other setting of the site as it is.
+pub async fn lock_uploads(domain: &str) -> Result<(), String> {
+    let mut cfg = match load(domain) {
+        Some(c) => c,
+        None if std::path::Path::new(&cfg_path(domain)).exists() => return Err("站点的 Plus 设置文件损坏，没有做任何改动".into()),
+        None => VhostPlus::default(),
+    };
+    cfg.uploads_no_php = true;
+    apply(domain, &cfg).await?;
+    save(domain, &cfg)
 }
 
 // ── Lifecycle hooks called from upstream code ───────────────────────────────
@@ -1118,6 +1150,7 @@ mod tests {
             hotlink_allow_empty: true,
             ..Default::default()
         };
+        full.uploads_no_php = true;
         full.proxies = vec![ProxyRule { path: "/api/".into(), target: "https://backend.example.net:8443".into(), cache_minutes: 5, ..Default::default() }];
         for (name, text) in all_sites() {
             let php = name.starts_with("php");

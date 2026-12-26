@@ -1619,19 +1619,13 @@ async fn run_retention_cleanup(pool: &PgPool) {
     let schedules: Vec<(uuid::Uuid, uuid::Uuid, i32, String, uuid::Uuid)> = sqlx::query_as(
         "SELECT bs.id, bs.site_id, bs.retention_count, s.domain, s.server_id \
          FROM backup_schedules bs JOIN sites s ON s.id = bs.site_id \
-         WHERE bs.retention_count > 0"
+         WHERE bs.enabled AND bs.retention_count > 0"
     ).fetch_all(pool).await.unwrap_or_default();
 
     let mut total_pruned = 0u64;
     for (_schedule_id, site_id, retention_count, domain, server_id) in &schedules {
         // Find backups exceeding retention_count (ordered newest first, skip retention_count)
-        let excess: Vec<(uuid::Uuid, String)> = sqlx::query_as(
-            "SELECT id, filename FROM backups WHERE site_id = $1 \
-             ORDER BY created_at DESC OFFSET $2"
-        )
-        .bind(site_id)
-        .bind(*retention_count)
-        .fetch_all(pool).await.unwrap_or_default();
+        let excess = crate::plus::retention::schedule_excess(pool, *site_id, *retention_count).await;
 
         for (backup_id, filename) in &excess {
             let filepath = format!("/var/backups/dockpanel/{domain}/{filename}");
@@ -1647,6 +1641,12 @@ async fn run_retention_cleanup(pool: &PgPool) {
             {
                 total_pruned += 1;
             }
+        }
+    }
+    for (id, filename, domain, server_id) in &crate::plus::retention::policy_excess(pool).await {
+        let filepath = format!("/var/backups/dockpanel/{domain}/{filename}");
+        if prune_policy_backup(pool, "backups", *id, &filepath, Some(*server_id), local_server_id).await {
+            total_pruned += 1;
         }
     }
     if total_pruned > 0 {

@@ -22,6 +22,8 @@ fn err(status: StatusCode, msg: &str) -> ApiErr {
 struct SiteDbBody {
     #[serde(default)]
     databases: Vec<backups::DbSpec>,
+    #[serde(default)]
+    reason: String,
 }
 
 /// POST /backups/{domain}/create — Create a backup.
@@ -33,11 +35,12 @@ async fn create(
         return Err(err(StatusCode::BAD_REQUEST, "Invalid domain format"));
     }
 
-    let databases = body.map(|Json(b)| b.databases).unwrap_or_default();
+    let SiteDbBody { databases, reason } = body.map(|Json(b)| b).unwrap_or_default();
 
     let info = backups::create_backup(&domain, &databases)
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+    crate::plus::predeploy::on_created(&domain, &reason, &info.filename);
     Ok(Json(info))
 }
 

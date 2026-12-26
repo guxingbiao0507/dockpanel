@@ -15,8 +15,10 @@ pub mod offsite;
 pub mod ngx;
 pub mod pages;
 pub mod php;
+pub mod predeploy;
 pub mod vhost;
 pub mod workers;
+pub mod wp;
 
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;

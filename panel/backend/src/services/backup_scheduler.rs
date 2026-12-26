@@ -463,6 +463,7 @@ async fn run_scheduled_backup(
     .await {
         return Err(format!("Backup created but could not be recorded: {e}"));
     }
+    crate::plus::retention::record(db, row.site_id, filename, None).await;
 
     if let Some(why) = upload_failed {
         return Err(format!(

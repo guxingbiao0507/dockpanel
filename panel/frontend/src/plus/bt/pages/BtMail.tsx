@@ -747,7 +747,7 @@ export default function BtMail() {
           {formError}
           <BtRow label={t("域名", "Domain")} required hint={t("邮箱 @ 后面的部分，例如 example.com。", "The part after @, e.g. example.com.")}><input className="bt-input" autoFocus value={adding} onChange={(e) => setAdding(e.target.value)} placeholder="example.com" /></BtRow>
           <ul className="bt-tips">
-            <li>{t("会自动生成 DKIM 密钥；域名的 DNS 由面板管理时，MX、SPF、DKIM、DMARC 等记录也会自动添加。", "A DKIM key is generated; MX, SPF, DKIM and DMARC records are created too if the panel manages the zone.")}</li>
+            <li>{t("会自动生成 DKIM 密钥；域名的 DNS 由面板管理时，MX、SPF、DKIM、DMARC 等记录也会自动添加；已经有的 A、MX、SPF、DMARC 记录不会被覆盖，需要改的话到「DNS 记录」里对照着改。", "A DKIM key is generated; MX, SPF, DKIM and DMARC records are created too if the panel manages the zone. Existing A, MX, SPF and DMARC records are never overwritten; compare them on the DNS tab.")}</li>
             <li>{t("如果当前节点上有同名网站，网站所属的账号会得到这个域名下所有邮箱的管理权。", "If a site with the same domain exists on this node, its owner gains control of every mailbox here.")}</li>
           </ul>
         </BtDialog>

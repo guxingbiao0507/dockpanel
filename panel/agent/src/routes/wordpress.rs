@@ -281,7 +281,7 @@ async fn security_check(
     validate_domain(&domain)?;
     crate::services::wp_vulnerability::check_security(&domain)
         .await
-        .map(|checks| Json(serde_json::to_value(checks).unwrap_or_default()))
+        .map(|checks| Json(serde_json::to_value(crate::plus::wp::check(&domain, checks)).unwrap_or_default()))
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -306,15 +306,16 @@ async fn harden(
             Json(serde_json::json!({"error": "No fixes specified"})),
         ));
     }
-    crate::services::wp_vulnerability::apply_hardening(&domain, &fixes)
+    let results = crate::services::wp_vulnerability::apply_hardening(&domain, &fixes)
         .await
-        .map(|results| Json(serde_json::to_value(results).unwrap_or_default()))
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({"error": e})),
             )
-        })
+        })?;
+    let results = crate::plus::wp::harden(&domain, results).await;
+    Ok(Json(serde_json::to_value(results).unwrap_or_default()))
 }
 
 /// POST /wordpress/{domain}/update-with-rollback — Update WP with snapshot + auto-rollback.

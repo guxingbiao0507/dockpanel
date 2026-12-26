@@ -520,7 +520,10 @@ async fn execute_policy(db: &PgPool, agents: &AgentRegistry, policy: &PolicyRow,
                     .bind(if sha256_hash.is_empty() { None } else { Some(&sha256_hash) })
                     .bind(previous_hash.as_deref())
                     .execute(db).await {
-                        Ok(_) => successes += 1,
+                        Ok(_) => {
+                            crate::plus::retention::record(db, *site_id, filename, Some(policy.id)).await;
+                            successes += 1
+                        }
                         Err(e) => {
                             tracing::error!("Policy '{}': site backup for {domain} was created but could not be recorded: {e}", policy.name);
                             failures += 1;

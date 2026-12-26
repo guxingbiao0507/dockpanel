@@ -6,7 +6,7 @@ import { Btn, Card, Field, Notice, Page, Toggle, errText, fromLines, inputCls, m
 interface PhpOpts { memory_limit: string; upload_max_mb: number; max_execution_time: number; max_children: number; open_basedir: boolean; display_errors: boolean; disable_functions: string | null }
 interface ProxyRule { name: string; path: string; target: string; host: string; websocket: boolean; sni: boolean; cache_minutes: number; sub_filters: [string, string][]; connect_timeout: number; read_timeout: number; extra: string; enabled: boolean }
 interface Waf { enabled: boolean; cc_rate: number; cc_burst: number; ip_white: string[]; ip_black: string[]; ua_black: string[]; uri_black: string[]; no_php_dirs: string[]; hotlink_exts: string[]; hotlink_allow: string[]; hotlink_allow_empty: boolean }
-interface VhostPlus { rewrite: string; rewrite_preset: string; http_snippet: string; server_tail: string; pathinfo: boolean; php_version: string; php: PhpOpts; root: string; index: string; proxies: ProxyRule[]; waf: Waf }
+interface VhostPlus { rewrite: string; rewrite_preset: string; http_snippet: string; server_tail: string; pathinfo: boolean; php_version: string; php: PhpOpts; root: string; index: string; proxies: ProxyRule[]; waf: Waf; uploads_no_php: boolean }
 interface Loaded { domain: string; config: VhostPlus; live: boolean; conf: string; template: { ssl: boolean; root: string; index: string; php_socket: string | null } }
 interface Preset { key: string; name: string; pathinfo: boolean; rules: string }
 
@@ -150,6 +150,7 @@ export default function SitePlus() {
 
       {tab === "waf" && (
         <Card title="站点防火墙" hint="基于 nginx 的轻量防护：访问频率限制、IP 黑白名单、UA 与 URL 规则、上传目录禁止执行 PHP、防盗链。白名单 IP 不受其它规则限制。">
+          <Toggle checked={cfg.uploads_no_php} onChange={(v) => set({ uploads_no_php: v })} label="禁止运行 WordPress 上传目录（wp-content/uploads）里的 PHP，不用启用防火墙" />
           <Toggle checked={cfg.waf.enabled} onChange={(v) => setWaf({ enabled: v })} label="启用防火墙" />
           {cfg.waf.enabled && <>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

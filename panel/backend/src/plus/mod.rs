@@ -6,10 +6,12 @@
 //! configuration and root shell tasks, every route is administrator-only.
 
 mod btimport;
+pub mod dns;
 mod edge;
 mod offsite;
 pub mod notify;
 mod presets;
+pub mod retention;
 pub mod safety;
 
 use axum::{
@@ -429,7 +431,7 @@ pub fn router() -> Router<AppState> {
 /// Tables the fork owns. Created here, idempotently, so that upstream's
 /// migration directory (and its pinned count) stays untouched.
 pub async fn init(db: &sqlx::PgPool) {
-    for ddl in [edge::DDL, btimport::DDL] {
+    for ddl in [edge::DDL, btimport::DDL, retention::DDL] {
         if let Err(e) = sqlx::query(ddl).execute(db).await {
             tracing::error!("plus: could not prepare a table: {e}");
         }

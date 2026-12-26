@@ -35,7 +35,7 @@ export interface Backup {
 interface PhpOpts { memory_limit: string; upload_max_mb: number; max_execution_time: number; max_children: number; open_basedir: boolean; display_errors: boolean; disable_functions: string | null }
 interface ProxyRule { name: string; path: string; target: string; host: string; websocket: boolean; sni: boolean; cache_minutes: number; sub_filters: [string, string][]; connect_timeout: number; read_timeout: number; extra: string; enabled: boolean }
 interface Waf { enabled: boolean; cc_rate: number; cc_burst: number; ip_white: string[]; ip_black: string[]; ua_black: string[]; uri_black: string[]; no_php_dirs: string[]; hotlink_exts: string[]; hotlink_allow: string[]; hotlink_allow_empty: boolean }
-interface VhostPlus { rewrite: string; rewrite_preset: string; http_snippet: string; server_tail: string; pathinfo: boolean; php_version: string; php: PhpOpts; root: string; index: string; proxies: ProxyRule[]; waf: Waf }
+interface VhostPlus { rewrite: string; rewrite_preset: string; http_snippet: string; server_tail: string; pathinfo: boolean; php_version: string; php: PhpOpts; root: string; index: string; proxies: ProxyRule[]; waf: Waf; uploads_no_php: boolean }
 interface Vhost { domain: string; config: VhostPlus; live: boolean; conf: string; template: { ssl: boolean; root: string; index: string; php_socket: string | null } }
 interface Preset { key: string; name: string; pathinfo: boolean; rules: string }
 interface Redirect { source: string; target: string; type: string }
@@ -415,6 +415,7 @@ export function SiteSettings({ site, onClose, onChanged, inline }: { site: Site;
             );
             return (
               <div>
+                <BtRow label={t("上传目录", "Uploads")} hint={t("只对 WordPress 的 wp-content/uploads 生效，不用启用下面的防火墙", "Covers WordPress's wp-content/uploads; works with the firewall off")}><span className="pt-1.5"><Check checked={cfg!.uploads_no_php} onChange={(v) => setCfg({ ...cfg!, uploads_no_php: v })}>{t("禁止运行上传目录里的 PHP", "Block PHP in uploads")}</Check></span></BtRow>
                 <BtRow label={t("防火墙", "Firewall")}><span className="pt-1.5"><Check checked={w.enabled} onChange={(v) => setWaf({ enabled: v })}>{t("启用站点防火墙", "Enable the site firewall")}</Check></span></BtRow>
                 {w.enabled && (
                   <>

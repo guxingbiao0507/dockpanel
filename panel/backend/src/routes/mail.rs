@@ -1488,6 +1488,7 @@ async fn auto_create_mail_dns(
         let headers = cf_headers(&token, cf_api_email.as_deref());
         let cf_url = format!("https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records");
 
+        let records = crate::plus::dns::cf_mail_publish(&client, &headers, &zone_id, domain, &records).await?;
         for record in &records {
             // MX priority is a separate field in the Cloudflare API, not part of
             // the content string.
@@ -1562,6 +1563,7 @@ async fn auto_create_mail_dns(
                 })
             })
             .collect();
+        let rrsets = crate::plus::dns::pdns_mail_publish(&url, &key, &zone_fqdn, domain, rrsets).await?;
 
         let result = client
             .patch(&format!("{url}/api/v1/servers/localhost/zones/{zone_fqdn}"))

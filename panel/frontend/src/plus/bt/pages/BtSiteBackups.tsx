@@ -154,7 +154,7 @@ function SiteBackups({ id }: { id: string }) {
     if (!s.enabled) return void go();
     setAsk({
       title: t("暂停定时备份", "Pause schedule"), ok: t("暂停", "Pause"), run: go,
-      text: t("确定暂停吗？暂停后不再自动备份，设置会保留。注意：暂停期间超出保留份数的旧备份仍然会被自动清理。", "Pause it? No more automatic backups; settings are kept. Backups beyond the retention count are still pruned while paused."),
+      text: t("确定暂停吗？暂停后不再自动备份，设置和已有的备份都会保留，暂停期间也不自动清理。", "Pause it? No more automatic backups; settings and existing backups are kept, and nothing is pruned while paused."),
     });
   };
   const askRemove = () => setAsk({
@@ -216,7 +216,7 @@ function SiteBackups({ id }: { id: string }) {
                 batch={[{ key: "delete", label: t("删除备份", "Delete"), run: (rows) => { if (!busy && !running) askDelete(rows); } }]} />
               <ul className="bt-tips mt-3">
                 <li>{t("备份包含网站文件和绑定到这个网站的数据库。每份实际有什么看「备份内容」一列，旧版本做的备份可能只有文件。", "A backup holds the site's files and its databases; the Contains column shows what each one really has.")}</li>
-                {schedule && <li>{t(`这个网站设了定时备份，只保留最近 ${schedule.retention_count} 份：手动做的备份也算在内，超出的会被自动清理。`, `This site has a schedule keeping ${schedule.retention_count} backups. Manual ones count too; older ones are pruned.`)}</li>}
+                {schedule && <li>{t(`定时备份只保留最近 ${schedule.retention_count} 份，超出的自动清理；手动做的备份不计入，也不会被自动删除。`, `The schedule keeps its latest ${schedule.retention_count} backups. Manual ones do not count and are never pruned.`)}</li>}
                 {backups !== null && backups.length >= LIMIT && <li>{t(`只列出最近的 ${LIMIT} 份。`, `Only the latest ${LIMIT} are listed.`)}</li>}
               </ul>
             </>
@@ -243,7 +243,7 @@ function SiteBackups({ id }: { id: string }) {
               ) : !schedErr && <div className="bt-empty">{schedule === undefined ? t("加载中…", "Loading…") : t("还没有设置定时备份", "No schedule yet")}</div>}
               <ul className="bt-tips mt-3">
                 <li>{t("时间按 UTC 计算，不是服务器或浏览器的时区。", "Times are in UTC, not the server's or your browser's time zone.")}</li>
-                <li>{t("保留份数对这个网站的全部备份生效，手动备份也算在内；即使暂停了定时备份，超出的旧备份仍会被清理。网站在其他节点上时，那台服务器上的旧备份不会自动清理。", "The retention count covers every backup of this site, manual ones included, and keeps pruning even while paused. Archives on other nodes are not pruned.")}</li>
+                <li>{t("保留份数只管定时产生的备份，手动备份要自己删；暂停期间不清理。升级到这一版之前的备份分不清来源，也不会自动删。网站在其他节点上时，那台服务器上的旧备份不会自动清理。", "The retention count covers scheduled backups only; delete manual ones yourself. Nothing is pruned while paused. Backups from before this version have no known origin and are left alone. Archives on other nodes are not pruned.")}</li>
                 <li>{t("备份会先存在本机，再上传到存储位置。磁盘使用超过 90% 时会跳过备份并发出告警。", "Backups are made locally, then uploaded. They are skipped with an alert when the disk is over 90% full.")}</li>
               </ul>
             </>
@@ -266,7 +266,7 @@ function SiteBackups({ id }: { id: string }) {
                 {(dests || []).map((d) => <option key={d.id} value={d.id}>{d.name} ({d.dtype})</option>)}
               </select>
             </BtRow>
-            <BtRow label={t("保留份数", "Keep")} hint={t("1–365。保存后，这个网站超出份数的旧备份（包括手动备份）会被自动删除，不能恢复。", "1–365. Older backups of this site beyond this count, manual ones included, are deleted automatically.")}>
+            <BtRow label={t("保留份数", "Keep")} hint={t("1–365。保存后，超出份数的旧定时备份会被自动删除，不能恢复；手动备份不受影响。", "1–365. Older scheduled backups beyond this count are deleted automatically; manual ones are not.")}>
               <input className="bt-input" style={{ width: 120 }} type="number" min={1} max={365} value={form.keep} onChange={(e) => setForm({ ...form, keep: e.target.value })} />
             </BtRow>
             <BtRow label={t("启用", "Enabled")}><label className="inline-flex items-center gap-2 pt-1.5 cursor-pointer"><input type="checkbox" checked={form.enabled} style={{ accentColor: "#17863a" }} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />{t("按周期自动备份", "Back up on schedule")}</label></BtRow>

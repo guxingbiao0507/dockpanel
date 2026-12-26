@@ -628,8 +628,8 @@ pub async fn create_record(
                 .map_err(|e| upstream_error("PowerDNS API", e))?;
 
             let mut existing_records: Vec<serde_json::Value> = Vec::new();
-            if get_resp.status().is_success() {
-                let zone_data: serde_json::Value = get_resp.json().await.unwrap_or_default();
+            {
+                let zone_data = crate::plus::dns::read_zone(get_resp).await?;
                 if let Some(rrsets) = zone_data.get("rrsets").and_then(|v| v.as_array()) {
                     for rrset in rrsets {
                         let rr_name = rrset.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -794,7 +794,7 @@ pub async fn update_record(
                 .await
                 .map_err(|e| upstream_error("PowerDNS API", e))?;
 
-            let zone_data: serde_json::Value = get_resp.json().await.unwrap_or_default();
+            let zone_data = crate::plus::dns::read_zone(get_resp).await?;
             let rrsets = zone_data.get("rrsets").and_then(|v| v.as_array()).cloned().unwrap_or_default();
 
             let mut patch_rrsets: Vec<serde_json::Value> = Vec::new();
@@ -993,7 +993,7 @@ pub async fn delete_record(
                 .await
                 .map_err(|e| upstream_error("PowerDNS API", e))?;
 
-            let zone_data: serde_json::Value = get_resp.json().await.unwrap_or_default();
+            let zone_data = crate::plus::dns::read_zone(get_resp).await?;
             let rrsets = zone_data.get("rrsets").and_then(|v| v.as_array()).cloned().unwrap_or_default();
 
             let mut remaining: Vec<serde_json::Value> = Vec::new();

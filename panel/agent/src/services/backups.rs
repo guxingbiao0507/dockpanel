@@ -1539,7 +1539,11 @@ pub async fn create_backup(domain: &str, databases: &[DbSpec]) -> Result<BackupI
         }
 
         let output = tar_result
-            .map_err(|_| "Backup timed out (5 minutes)".to_string())?
+            .map_err(|_| {
+                // Half an archive nobody lists would stay on the disk for good.
+                std::fs::remove_file(&filepath).ok();
+                "Backup timed out (5 minutes)".to_string()
+            })?
             .map_err(|e| format!("Failed to run tar: {e}"))?;
 
         let stderr = String::from_utf8_lossy(&output.stderr);
