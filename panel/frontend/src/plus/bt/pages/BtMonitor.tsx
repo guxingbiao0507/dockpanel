@@ -7,7 +7,7 @@ import { api } from "../../../api";
 import { useAuth } from "../../../context/AuthContext";
 import {
   BtActions, BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtPage, BtRow, BtSearch, BtState, BtTable, BtTabs, BtToolbar,
-  errText, useT, type BtColumn,
+  errText, localTime as when, useT, type BtColumn,
 } from "../kit";
 
 interface Point { cpu: number; mem: number; disk: number; time: string }
@@ -15,7 +15,6 @@ interface SystemInfo { cpu_usage: number; cpu_count: number; load_avg_1: number;
 interface Monitor { id: string; url: string; name: string; check_interval: number; status: string; last_checked_at: string | null; last_response_time: number | null; last_status_code: number | null; enabled: boolean; monitor_type: string }
 interface Alert { id: string; alert_type: string; severity: string; title: string; message: string; status: string; created_at: string; resolved_at: string | null; acknowledged_by_email: string | null }
 
-const when = (iso: string | null) => (iso ? iso.replace("T", " ").slice(0, 19) : "-");
 
 /* ── 一张 0–100% 的折线图 ─────────────────────────────── */
 
@@ -68,6 +67,15 @@ function Chart({ title, color, points, pick }: { title: string; color: string; p
   );
 }
 
+/** 曲线上的时刻后端只给「时:分」，而且是 UTC，换成浏览器时区 */
+function localClock(hm: string): string {
+  const [h, m] = hm.split(":").map(Number);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return hm;
+  const d = new Date();
+  d.setUTCHours(h, m, 0, 0);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
 /* ── 页面 ─────────────────────────────────────────── */
 
 export default function BtMonitor() {
@@ -93,7 +101,7 @@ export default function BtMonitor() {
   const [removing, setRemoving] = useState<Monitor[] | null>(null);
 
   const loadResource = useCallback(() => {
-    api.get<{ points: Point[] }>("/dashboard/metrics-history").then((d) => setPoints(d.points || [])).catch(() => setPoints([]));
+    api.get<{ points: Point[] }>("/dashboard/metrics-history").then((d) => setPoints((d.points || []).map((x) => ({ ...x, time: localClock(x.time) })))).catch(() => setPoints([]));
     if (isAdmin) api.get<SystemInfo>("/system/info").then(setInfo).catch(() => {});
   }, [isAdmin]);
   const loadMonitors = useCallback(() => api.get<Monitor[]>("/monitors").then(setMonitors).catch((e) => { setMonitors([]); setError(errText(e)); }), []);

@@ -885,3 +885,272 @@ textarea.bt-input.bt-code {
 .bt-row-field > .bt-btn {
   align-self: flex-start;
 }
+
+/* ── 第四批：文件、节点、终端 ─────────────────────── */
+.bt-tag {
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: #e4f5e7;
+  color: #0f5f27;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.bt-path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+}
+.bt-path form {
+  min-width: 180px;
+}
+.bt-crumbs {
+  color: #5b6270;
+  word-break: break-all;
+}
+.bt-drop.on .bt-card {
+  outline: 2px dashed #1f9d3d;
+  outline-offset: -6px;
+}
+.bt-editor-tabs {
+  display: flex;
+  overflow-x: auto;
+  background: #2b2f37;
+  border-radius: 6px 6px 0 0;
+}
+.bt-editor-tab {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  color: #b9c0cb;
+  font-size: 13px;
+}
+.bt-editor-tab button {
+  padding: 8px 10px;
+}
+.bt-editor-tab button + button {
+  padding-left: 2px;
+}
+.bt-editor-tab.active {
+  background: #1d2026;
+  color: #ffffff;
+}
+.bt-editor {
+  display: flex;
+  height: calc(100vh - 270px);
+  min-height: 260px;
+  background: #1d2026;
+  border-radius: 0 0 6px 6px;
+  overflow: hidden;
+  font-family: "JetBrains Mono", ui-monospace, "Cascadia Code", Menlo, monospace;
+  font-size: 13px;
+  line-height: 20px;
+}
+.bt-editor-lines {
+  margin: 0;
+  padding: 10px 10px 40px;
+  min-width: 48px;
+  overflow: hidden;
+  text-align: right;
+  color: #8a93a3;
+  background: #252931;
+  font: inherit;
+  user-select: none;
+}
+.bt-editor textarea,
+.bt-editor textarea:focus-visible {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: #d8dce3;
+  caret-color: #3ecf63;
+  font: inherit;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 4;
+}
+.bt-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.bt-bar-track {
+  width: 56px;
+  height: 6px;
+  border-radius: 3px;
+  background: #e6e9ee;
+  overflow: hidden;
+}
+.bt-bar-track > span {
+  display: block;
+  height: 100%;
+}
+.bt-uptime {
+  display: flex;
+  gap: 1px;
+  height: 18px;
+  margin-top: 6px;
+}
+.bt-uptime > span {
+  flex: 1;
+  border-radius: 1px;
+  background: #d5d8de;
+}
+.bt-uptime > span.on {
+  background: #1f9d3d;
+}
+.bt-term {
+  display: flex;
+  gap: 12px;
+  height: calc(100vh - 92px);
+  min-height: 420px;
+}
+.bt-term-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #1d2026;
+}
+.bt-term-tabs {
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  flex-shrink: 0;
+  background: #2b2f37;
+  color: #b9c0cb;
+}
+.bt-term-tabs button {
+  padding: 9px 10px;
+  white-space: nowrap;
+}
+.bt-term-tabs button:hover:not(:disabled) {
+  color: #ffffff;
+}
+.bt-term-tabs button:disabled {
+  opacity: 0.45;
+}
+.bt-term-tab {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.bt-term-tab.active {
+  background: #1d2026;
+  color: #ffffff;
+}
+.bt-term-tab button + button {
+  padding-left: 0;
+}
+.bt-term-new {
+  font-size: 18px;
+  line-height: 1;
+}
+.bt-term-note {
+  padding: 0 8px;
+  color: #7fd88f;
+  white-space: nowrap;
+}
+.bt-term-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: #f2c46d;
+}
+.bt-term-dot.on {
+  background: #3ecf63;
+}
+.bt-term-dot.off {
+  background: #f07178;
+}
+.bt-term-find {
+  display: flex;
+  gap: 8px;
+  padding: 8px;
+  background: #252931;
+}
+.bt-term-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.bt-term-pane {
+  height: 100%;
+  padding: 8px 4px 4px 10px;
+}
+.bt-term-empty {
+  padding: 60px 20px;
+  text-align: center;
+  color: #b9c0cb;
+}
+.bt-term-side {
+  width: 230px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.bt-term-side-tabs {
+  display: flex;
+  border-bottom: 1px solid #e6e9ee;
+}
+.bt-term-side-tabs button {
+  flex: 1;
+  padding: 11px 0;
+  border-bottom: 2px solid transparent;
+}
+.bt-term-side-tabs button.active {
+  border-color: #1f9d3d;
+  color: #147a34;
+  font-weight: 600;
+}
+.bt-term-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+}
+.bt-term-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 6px;
+}
+.bt-term-item:hover {
+  background: #f1f8f2;
+}
+.bt-term-item button:disabled {
+  opacity: 0.5;
+}
+.bt-term-side-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 16px;
+  border-top: 1px solid #e6e9ee;
+}
+@media (max-width: 860px) {
+  .bt-term {
+    flex-direction: column;
+    height: auto;
+  }
+  .bt-term-main {
+    height: 65vh;
+    flex: none;
+  }
+  .bt-term-side {
+    width: 100%;
+    max-height: 320px;
+  }
+}

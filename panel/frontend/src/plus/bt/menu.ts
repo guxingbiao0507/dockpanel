@@ -14,6 +14,7 @@ export const btMain: BtEntry[] = [
   { to: "/apps", zh: "Docker 应用", en: "Docker Apps" },
   { to: "/monitoring", zh: "监控", en: "Monitoring" },
   { to: "/security", zh: "安全", en: "Security" },
+  { to: "/plus/files", zh: "文件", en: "Files" },
   { to: "/logs", zh: "日志", en: "Logs" },
   { to: "/terminal", zh: "终端", en: "Terminal" },
   { to: "/servers", zh: "节点管理", en: "Nodes" },

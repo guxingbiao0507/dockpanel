@@ -2,23 +2,24 @@
 // 数据走原版的 /api/activity、/api/system-logs、/api/logs；实时跟踪、正则搜索、
 // 访问统计、Docker 容器日志留在原版页面。
 import { useCallback, useEffect, useState } from "react";
-import { Link, Navigate } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
 import { useAuth } from "../../../context/AuthContext";
-import { BtBtn, BtCard, BtConfirm, BtNotice, BtPage, BtSearch, BtTable, BtTabs, BtToolbar, errText, useT, type BtColumn } from "../kit";
+import { BtBtn, BtCard, BtConfirm, BtNotice, BtPage, BtSearch, BtTable, BtTabs, BtToolbar, errText, localTime as when, useT, type BtColumn } from "../kit";
 
 interface Activity { id: string; user_email: string; action: string; target_type: string | null; target_name: string | null; details: unknown; ip_address: string | null; created_at: string; server_name: string | null }
 interface SysLog { id: string; level: string; source: string; message: string; details: string | null; created_at: string }
 interface LogFile { label: string; path: string; size: number; size_mb: number }
 interface Sizes { files: LogFile[]; logrotate: boolean; total_mb: number }
 
-const when = (iso: string) => iso.replace("T", " ").slice(0, 19);
 const SERVICES = ["dockpanel-agent", "dockpanel-api", "nginx", "docker", "fail2ban", "postfix", "dovecot", "redis-server"];
 
 export default function BtLogs() {
   const t = useT();
   const { user } = useAuth();
-  const [tab, setTab] = useState("activity");
+  // 旧地址 /activity、/system-logs 会带着原版的页签名跳过来
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState(params.get("tab") === "system" ? "system" : "activity");
   const [error, setError] = useState("");
   const [ok, setOk] = useState("");
   const [search, setSearch] = useState("");

@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../../api";
-import { BtBtn, BtDialog, BtNotice, BtRow, BtState, errText, useT } from "../kit";
+import { BtBtn, BtDialog, BtNotice, BtRow, BtState, errText, localTime, useT } from "../kit";
 
 export interface Site {
   id: string;
@@ -50,7 +50,7 @@ export function runtimeName(t: T, r: string): string {
   }
 }
 export const rootOf = (s: Site) => `/var/www/${s.domain}/public`;
-export const day = (iso: string) => iso.slice(0, 10);
+export const day = (iso: string) => localTime(iso).slice(0, 10);
 export const size = (n: number) => (n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 const LEGACY = ["5.6", "7.0", "7.1", "7.2", "7.3", "7.4", "8.0"];
@@ -472,7 +472,7 @@ export function SiteSettings({ site, onClose, onChanged }: { site: Site; onClose
               <table className="bt-table">
                 <thead><tr><th>{t("文件名", "File")}</th><th>{t("大小", "Size")}</th><th>{t("备份时间", "Created")}</th></tr></thead>
                 <tbody>
-                  {(backups || []).map((b) => <tr key={b.id}><td className="font-mono">{b.filename}</td><td>{size(b.size_bytes)}</td><td>{b.created_at.replace("T", " ").slice(0, 19)}</td></tr>)}
+                  {(backups || []).map((b) => <tr key={b.id}><td className="font-mono">{b.filename}</td><td>{size(b.size_bytes)}</td><td>{localTime(b.created_at)}</td></tr>)}
                   {(backups || []).length === 0 && empty(3, backups === null, t("暂无备份", "No backups"))}
                 </tbody>
               </table>

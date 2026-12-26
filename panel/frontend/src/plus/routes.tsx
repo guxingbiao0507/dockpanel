@@ -1,5 +1,5 @@
 import { lazy } from "react";
-import { Route } from "react-router-dom";
+import { Navigate, Route } from "react-router-dom";
 import "./mount";
 
 const PlusSites = lazy(() => import("./pages/PlusSites"));
@@ -17,6 +17,8 @@ const PlusPlugins = lazy(() => import("./pages/PlusPlugins"));
 /** Rendered inside upstream's `<Route element={<LayoutShell />}>`. */
 export const plusRoutes = (
   <>
+    {/* 宝塔风格的「文件」页由 BtLayout 接管；原版界面下文件管理在各站点里 */}
+    <Route path="/plus/files" element={<Navigate to="/sites" replace />} />
     <Route path="/plus/sites" element={<PlusSites />} />
     <Route path="/plus/sites/:id" element={<SitePlus />} />
     <Route path="/plus/php" element={<PlusPhp />} />

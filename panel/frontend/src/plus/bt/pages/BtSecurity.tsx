@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
 import { api } from "../../../api";
 import { useAuth } from "../../../context/AuthContext";
-import { BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtPage, BtRow, BtState, BtTabs, BtToolbar, errText, useT } from "../kit";
+import { BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtPage, BtRow, BtState, BtTabs, BtToolbar, errText, localTime, useT } from "../kit";
 
 interface Overview { firewall_active: boolean; firewall_rules_count: number; fail2ban_running: boolean; fail2ban_banned_total: number; ssh_port: number; ssh_password_auth: boolean; ssh_root_login: boolean; ssl_certs_count: number }
 interface Rule { number: number; to: string; action: string; from: string }
@@ -235,7 +235,7 @@ export default function BtSecurity() {
                 <thead><tr><th>{t("时间", "Time")}</th><th>{t("账号", "Account")}</th><th>IP</th><th>{t("操作", "Action")}</th><th>{t("结果", "Result")}</th></tr></thead>
                 <tbody>
                   {(audit?.panel || []).slice(0, 50).map((r, i) => (
-                    <tr key={i}><td>{r.time.replace("T", " ").slice(0, 19)}</td><td>{r.user}</td><td className="font-mono">{r.ip || "-"}</td><td>{r.action}</td><td className={r.success ? "text-rust-400" : "text-danger-500"}>{r.success ? t("成功", "OK") : t("失败", "Failed")}</td></tr>
+                    <tr key={i}><td>{localTime(r.time)}</td><td>{r.user}</td><td className="font-mono">{r.ip || "-"}</td><td>{r.action}</td><td className={r.success ? "text-rust-400" : "text-danger-500"}>{r.success ? t("成功", "OK") : t("失败", "Failed")}</td></tr>
                   ))}
                   {(audit?.panel || []).length === 0 && empty(5, audit === null, t("没有记录", "No records"))}
                 </tbody>

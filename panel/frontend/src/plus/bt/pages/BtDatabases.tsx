@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../../api";
 import {
   BtActions, BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtPage, BtRow, BtSearch, BtTable, BtTabs, BtToolbar,
-  errText, useT, type BtColumn,
+  errText, localTime, useT, type BtColumn,
 } from "../kit";
 
 interface Database {
@@ -35,7 +35,7 @@ interface Site {
 }
 
 const ENGINE: Record<string, string> = { mysql: "MySQL", mariadb: "MariaDB", postgres: "PgSQL" };
-const day = (iso: string) => iso.slice(0, 10);
+const day = (iso: string) => localTime(iso).slice(0, 10);
 
 function AddDatabase({ sites, onClose, onDone }: { sites: Site[]; onClose: () => void; onDone: (name: string) => void }) {
   const t = useT();

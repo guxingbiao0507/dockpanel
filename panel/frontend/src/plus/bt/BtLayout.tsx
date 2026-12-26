@@ -22,7 +22,22 @@ const BT_PAGES: Record<string, ReturnType<typeof lazy>> = {
   "/logs": lazy(() => import("./pages/BtLogs")),
   "/backup-orchestrator": lazy(() => import("./pages/BtBackup")),
   "/settings": lazy(() => import("./pages/BtSettings")),
+  "/plus/files": lazy(() => import("./pages/BtFiles")),
+  "/servers": lazy(() => import("./pages/BtServers")),
+  "/terminal": lazy(() => import("./pages/BtTerminal")),
 };
+
+// 宝塔式页面自己认得的 ?tab=。别处的链接带着其他页签名（例如 /security?tab=diagnostics、
+// /monitoring?tab=statuspage）时，那个页签只有原版有，直接显示原版页面。
+const BT_TABS: Record<string, string[]> = {
+  "/monitoring": ["resource", "monitors", "alerts"],
+  "/logs": ["audit", "system"],
+};
+
+/** 地址对应 BT_PAGES 的哪一项。站点的文件页带站点 id，和「文件」菜单是同一个页面。 */
+function pageKey(pathname: string): string {
+  return /^\/sites\/[^/]+\/files\/?$/.test(pathname) ? "/plus/files" : pathname;
+}
 
 const COLLAPSE_KEY = "dpplus-bt-collapsed";
 const MORE_KEY = "dpplus-bt-more";
@@ -115,6 +130,8 @@ export default function BtLayout() {
   const { main, featured, more } = useMemo(() => {
     const visible = new Map<string, NavItem>();
     for (const g of state.visibleGroups) for (const item of g.items) visible.set(item.to, item);
+    // 原版没有单独的「文件」菜单（文件管理挂在每个站点下面）：看得到网站的账号就看得到它
+    if (visible.has("/sites")) visible.set("/plus/files", { to: "/plus/files", label: "Files", iconName: "files" });
     const take = (list: BtEntry[]) =>
       list.filter((e) => visible.has(e.to)).map((e) => ({ ...e, icon: visible.get(e.to)!.iconName }));
     const used = new Set([...btMain, ...btFeatured].map((e) => e.to));
@@ -150,8 +167,11 @@ export default function BtLayout() {
   }
   if (!state.user.email) return <Navigate to="/login" replace />;
 
-  const isOrigView = new URLSearchParams(location.search).get("view") === "orig" && !!BT_PAGES[location.pathname];
-  const BtPageFor = isOrigView ? null : BT_PAGES[location.pathname] || null;
+  const query = new URLSearchParams(location.search);
+  const here = pageKey(location.pathname);
+  const askedTab = query.get("tab");
+  const isOrigView = !!BT_PAGES[here] && (query.get("view") === "orig" || (askedTab !== null && !(BT_TABS[here] || []).includes(askedTab)));
+  const BtPageFor = isOrigView ? null : BT_PAGES[here] || null;
 
   const title = branding.hideBranding ? "" : activeServer?.name || branding.panelName;
   const narrow = collapsed && !state.sidebarOpen;
@@ -161,7 +181,7 @@ export default function BtLayout() {
       to={to}
       end={to === "/"}
       title={narrow ? label : undefined}
-      className={({ isActive }) => `bt-nav-item${isActive ? " active" : ""}`}
+      className={({ isActive }) => `bt-nav-item${(here === "/plus/files" ? to === here : isActive) ? " active" : ""}`}
     >
       <Icon name={icon} className="w-5 h-5 shrink-0" />
       {/* 自己按语言给出叫法的项不交给页面翻译层；原版的英文标签则让它翻 */}

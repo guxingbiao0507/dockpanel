@@ -24,6 +24,22 @@ export function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** 后端给的是 UTC 时间，换成浏览器所在时区的「年-月-日 时:分:秒」。认不出的原样返回。
+ *  没写时区的字符串，只有在 `utc` 为真时才当成 UTC。 */
+export function localTime(value: string | null | undefined, utc = false): string {
+  if (!value) return "-";
+  let iso = value.replace(" ", "T");
+  const zoned = /(Z|[+-]\d{2}:?\d{2})$/.test(iso);
+  if (!zoned) {
+    if (!utc) return value.replace("T", " ").slice(0, 19);
+    iso += "Z";
+  }
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return value;
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
 /* ── 页面骨架 ─────────────────────────────────────────── */
 
 export function BtPage({ children }: { children: ReactNode }) {
@@ -346,18 +362,28 @@ export function BtDialog({
   width?: number;
 }) {
   const box = useRef<HTMLDivElement>(null);
+  // onClose 几乎每次渲染都是新函数：放进 ref，下面的 effect 才只在打开和关闭时各跑一次。
+  // 否则每敲一个字都会重跑，焦点被抢回弹窗，输入框打不了第二个字。
+  const close = useRef(onClose);
   useEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
-    box.current?.focus();
+    close.current = onClose;
+  });
+  const [before] = useState(() => document.activeElement as HTMLElement | null);
+  useEffect(() => {
+    const el = box.current;
+    if (el && !el.contains(document.activeElement)) el.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      // 弹窗叠着弹窗时，Esc 只关最上面那个
+      const all = document.querySelectorAll(".bt-dialog");
+      if (all[all.length - 1] === el) close.current();
     };
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
       before?.focus?.();
     };
-  }, [onClose]);
+  }, [before]);
   return (
     <div className="bt-mask" data-no-i18n>
       <div ref={box} className="bt-dialog" style={{ maxWidth: width }} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>

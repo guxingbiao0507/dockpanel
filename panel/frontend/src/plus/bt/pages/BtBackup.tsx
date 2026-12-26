@@ -6,7 +6,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../../api";
 import {
   BtActions, BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtPage, BtRow, BtSearch, BtState, BtTable, BtTabs, BtToolbar,
-  errText, useT, type BtColumn,
+  errText, localTime as when, useT, type BtColumn,
 } from "../kit";
 
 interface Row { id: string; kind: "site" | "database" | "volume"; resource_id: string | null; resource_name: string; filename: string; size_bytes: number; created_at: string; server_name: string; encrypted: boolean; uploaded: boolean }
@@ -22,7 +22,6 @@ const formOf = (p: Policy): PolicyForm => ({ name: p.name, schedule: p.schedule,
 const bodyOf = (f: PolicyForm) => ({ ...f, name: f.name.trim(), destination_id: f.destination_id || null });
 
 const LIMIT = 300;
-const when = (iso: string | null) => (iso ? iso.replace("T", " ").slice(0, 19) : "-");
 const size = (n: number) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(2)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 function Check({ checked, onChange, children }: { checked: boolean; onChange: (v: boolean) => void; children: ReactNode }) {
