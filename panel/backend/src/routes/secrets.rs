@@ -591,7 +591,7 @@ pub async fn inject_to_site(
 
     // Write to site via agent
     let body = serde_json::json!({ "vars": env_pairs });
-    agent.put(&format!("/nginx/env/{}", domain), body).await
+    crate::plus::safety::put_env(&agent, &format!("/nginx/env/{}", domain), body).await
         .map_err(|e| agent_error("Inject secrets", e))?;
 
     let ip = crate::routes::client_ip(&headers);

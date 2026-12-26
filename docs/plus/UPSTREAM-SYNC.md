@@ -38,6 +38,9 @@
 | `panel/backend/src/main.rs` | `mod plus;` 与 `.merge(plus::router())` | 注册 `/api/plus/...` |
 | `panel/backend/src/main.rs` | `plus::init(&db).await;` | 启动时创建 Plus 自己的数据表（不动原版的迁移目录） |
 | `panel/backend/src/services/notifications.rs` | `crate::plus::notify::reshape(url, payload)` | 飞书 / 钉钉 / 企业微信机器人的消息格式 |
+| `panel/backend/src/routes/deploy.rs` | 部署前备份的结果存进 `pre_deploy`；失败恢复处用 `crate::plus::safety::pre_deploy_backup(&pre_deploy)` 代替查备份表 | 部署失败只恢复到这次部署之前，不用旧备份 |
+| `panel/backend/src/routes/{deploy,secrets}.rs` | 写入密钥处用 `crate::plus::safety::put_env(…)` 代替 `agent.put(…)` | 密钥合并进 `.env`，不整个替换 |
+| `panel/backend/src/routes/mail.rs` | `auto_delete_mail_dns` 里的 `is_cf_mail_record`、`pdns_mail_cleanup` | 删除邮件域名时只删面板发布的邮件记录 |
 | `panel/frontend/src/main.tsx` | `import "./plus/i18n";`、`import { plusRoutes } …`、`{plusRoutes}` | 中文界面与页面路由 |
 | `panel/frontend/src/main.tsx` | `import LayoutShell from "./plus/bt/Shell";` | 宝塔风格界面（外壳入口；非宝塔风格时原样交给原版的 `LayoutShell`） |
 | `panel/frontend/src/data/navItems.ts` | `import { plusNavGroup } …`、`plusNavGroup,` | 侧边栏菜单 |

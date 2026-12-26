@@ -10,6 +10,7 @@ mod edge;
 mod offsite;
 pub mod notify;
 mod presets;
+pub mod safety;
 
 use axum::{
     extract::{Path, Query, State},

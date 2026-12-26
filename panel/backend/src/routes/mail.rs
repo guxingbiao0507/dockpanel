@@ -1642,6 +1642,7 @@ async fn auto_delete_mail_dns(
                 if let Ok(data) = resp.json::<serde_json::Value>().await {
                     if let Some(records) = data.get("result").and_then(|r| r.as_array()) {
                         for record in records {
+                            if !crate::plus::safety::is_cf_mail_record(record, domain) { continue; }
                             if let Some(rid) = record.get("id").and_then(|v| v.as_str()) {
                                 let del_url = format!(
                                     "https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records/{rid}"
@@ -1665,19 +1666,7 @@ async fn auto_delete_mail_dns(
         if let (Some(url), Some(key_enc)) = (pdns_url, pdns_key_enc) {
             let key = crate::services::secrets_crypto::decrypt_credential_from_env(&key_enc);
             let zone_fqdn = if parent.ends_with('.') { parent.clone() } else { format!("{parent}.") };
-            let domain_fqdn = format!("{domain}.");
-            let dmarc_fqdn = format!("_dmarc.{domain}.");
-            let dkim_fqdn = format!("{dkim_selector}._domainkey.{domain}.");
-
-            let rrsets = serde_json::json!({
-                "rrsets": [
-                    { "name": &domain_fqdn, "type": "A", "changetype": "DELETE" },
-                    { "name": &domain_fqdn, "type": "MX", "changetype": "DELETE" },
-                    { "name": &domain_fqdn, "type": "TXT", "changetype": "DELETE" },
-                    { "name": &dmarc_fqdn, "type": "TXT", "changetype": "DELETE" },
-                    { "name": &dkim_fqdn, "type": "TXT", "changetype": "DELETE" },
-                ]
-            });
+            let rrsets = crate::plus::safety::pdns_mail_cleanup(&url, &key, &zone_fqdn, domain, dkim_selector).await?;
 
             let _ = reqwest::Client::new()
                 .patch(&format!("{url}/api/v1/servers/localhost/zones/{zone_fqdn}"))

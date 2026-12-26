@@ -512,7 +512,7 @@ async fn execute_deploy(
     triggered_by: &str,
 ) -> Result<DeployLog, ApiError> {
     // Pre-deploy backup: snapshot before deploying (best-effort, don't block deploy on failure)
-    let _ = agent.post_long(
+    let pre_deploy = agent.post_long(
         &format!("/backups/{}/create", domain),
         Some(serde_json::json!({"reason": "pre-deploy"})),
         crate::services::agent::BACKUP_OP_TIMEOUT_SECS,
@@ -580,14 +580,7 @@ async fn execute_deploy(
 
     // GAP 26: Auto-rollback on failed deploy — restore from most recent pre-deploy backup
     if !success {
-        let latest_backup: Option<(String,)> = sqlx::query_as(
-            "SELECT filename FROM backups WHERE site_id = $1 ORDER BY created_at DESC LIMIT 1"
-        )
-        .bind(site_id)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten();
+        let latest_backup = crate::plus::safety::pre_deploy_backup(&pre_deploy);
 
         if let Some((filename,)) = latest_backup {
             // Validate filename has no path separators or traversal
@@ -734,7 +727,7 @@ async fn execute_deploy(
                 }
                 if !env_pairs.is_empty() {
                     let body = serde_json::json!({ "vars": env_pairs });
-                    match agent.put(&format!("/nginx/env/{domain}"), body).await {
+                    match crate::plus::safety::put_env(agent, &format!("/nginx/env/{domain}"), body).await {
                         Ok(_) => tracing::info!(
                             "Auto-injected {} secrets into {domain} after deploy", env_pairs.len()
                         ),

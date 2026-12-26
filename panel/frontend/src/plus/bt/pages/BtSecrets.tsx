@@ -157,8 +157,8 @@ export default function BtSecrets() {
     if (done) setSecretForm(null);
   };
 
-  // 部署成功后，后端把关联到这个网站的所有「自动写入」密钥拼成一份新的 .env，整个替换原文件
-  const injectWarn = t("注意：每次部署成功后，网站的 .env 会被整个替换成只含这些密钥的内容，原来手动写在 .env 里的其他变量会丢失。请把需要的变量都放进密钥库。", "Careful: after each successful deploy the site's .env is replaced as a whole by these secrets. Other variables written there by hand are lost, so keep every needed variable in the vault.");
+  // 后端把「自动写入」的密钥合并进 .env：只改同名变量，其余内容不动（plus/safety.rs）
+  const injectWarn = t("写入时只改 .env 里同名的变量，没有的加在末尾，手动写的其他变量和注释不动。同名变量以密钥库里的值为准。", "Only variables of the same name change in the .env and new ones are added at the end; other variables and comments stay. For a shared name the vault's value wins.");
   const askInject = (s: Secret) => {
     if (!open) return;
     const v = open;
@@ -167,7 +167,7 @@ export default function BtSecrets() {
       title: next ? t("开启自动写入", "Enable auto-inject") : t("关闭自动写入", "Disable auto-inject"), ok: next ? t("开启", "Enable") : t("关闭", "Disable"),
       text: next
         ? [v.site_id ? t(`开启后，「${siteName(v.site_id)}」每次部署成功都会把 ${s.key} 写进 .env。`, `${s.key} will be written into the .env of ${siteName(v.site_id)} after each successful deploy.`) : t("这个密钥库没有关联网站，开启后也不会写到任何地方，关联网站后才生效。", "This vault is not linked to a site, so nothing is written until you link one."), injectWarn]
-        : [t(`关闭后，下次部署写入的 .env 里不再有 ${s.key}；如果没有其他自动写入的密钥，.env 就不再改动。现在的 .env 不变。`, `The next deploy leaves ${s.key} out of the .env; with no other auto-inject secret the file is left alone. The current .env does not change.`)],
+        : [t(`关闭后，以后的部署不再更新 .env 里的 ${s.key}。已经写进去的那一行会留着，不需要时请自己删掉。`, `Later deploys no longer update ${s.key} in the .env. The line already written stays; remove it yourself if it is not needed.`)],
       run: async () => {
         await api.put(`/secrets/vaults/${v.id}/secrets/${s.id}`, { auto_inject: next });
         await loadSecrets(v.id);
@@ -192,7 +192,7 @@ export default function BtSecrets() {
     const v = open;
     setAsk({
       title: t("删除密钥", "Delete secret"), ok: t("删除", "Delete"),
-      text: [t(`确定删除 ${list.map((s) => s.key).join("、")} 吗？密钥和修改记录都会删除，不能恢复。已经写进网站 .env 的内容暂时不变，下次部署会按剩下的密钥重写。`, `Delete ${list.map((s) => s.key).join(", ")}? The value and its history are gone for good. A site's current .env stays until the next deploy rewrites it from the remaining secrets.`)],
+      text: [t(`确定删除 ${list.map((s) => s.key).join("、")} 吗？密钥和修改记录都会删除，不能恢复。已经写进网站 .env 的内容会留着，不需要时请自己删掉。`, `Delete ${list.map((s) => s.key).join(", ")}? The value and its history are gone for good. Values already written to a site's .env stay; remove them yourself if not needed.`)],
       run: async () => {
         const failed: string[] = [];
         for (const s of list) await api.delete(`/secrets/vaults/${v.id}/secrets/${s.id}`).catch((e) => failed.push(`${s.key}: ${errText(e)}`));

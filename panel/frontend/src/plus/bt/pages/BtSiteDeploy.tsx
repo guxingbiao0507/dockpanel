@@ -102,8 +102,8 @@ function SiteDeploy({ id }: { id: string }) {
   const askDeploy = (c: Config) => setAsk({
     title: t("立即部署", "Deploy now"), ok: t("部署", "Deploy"),
     text: t(
-      `从 ${hideAuth(c.repo_url)} 的 ${c.branch} 分支部署到「${domain || "这个网站"}」？${c.atomic_deploy ? "会先建好新版本再切换，现在的版本保留，可以回滚。" : "仓库里的文件会覆盖网站目录中的同名文件，在服务器上直接改过的内容会丢失。"}部署失败时，面板会用「备份」页里最新的一份备份覆盖网站文件（数据库不动），如果那份备份比较旧，请先去做一次备份。`,
-      `Deploy branch ${c.branch} of ${hideAuth(c.repo_url)} to ${domain || "this site"}? ${c.atomic_deploy ? "A new release is built, then switched to; the current one is kept for rollback." : "Files from the repository overwrite those in the site folder, including edits made on the server."} If the deploy fails, the panel unpacks the newest backup listed on the Backups page over the site's files (not its database), so make a fresh backup first if that one is old.`),
+      `从 ${hideAuth(c.repo_url)} 的 ${c.branch} 分支部署到「${domain || "这个网站"}」？${c.atomic_deploy ? "会先建好新版本再切换，现在的版本保留，可以回滚。" : "仓库里的文件会覆盖网站目录中的同名文件，在服务器上直接改过的内容会丢失。"}部署前会自动备份一次网站文件，部署失败时用它恢复（数据库不动）；如果这次备份没做成，失败后就不恢复。`,
+      `Deploy branch ${c.branch} of ${hideAuth(c.repo_url)} to ${domain || "this site"}? ${c.atomic_deploy ? "A new release is built, then switched to; the current one is kept for rollback." : "Files from the repository overwrite those in the site folder, including edits made on the server."} The site's files are backed up first and put back if the deploy fails (the database is not touched). If that backup could not be made, nothing is put back.`),
     run: () => act("ask", async () => {
       const r = await api.post<{ deploy_id?: string }>(`/sites/${id}/deploy/trigger`);
       if (r.deploy_id) {

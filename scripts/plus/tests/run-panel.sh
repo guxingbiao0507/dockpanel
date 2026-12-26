@@ -4,7 +4,7 @@
 # 每套输出一行结果，任何一套失败则整体失败；完整输出保存在 $DPPLUS_WORK（默认 /root/.dpplus-tests）下的 <套件名>.log。
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib.sh"
-ALL="p1_api p2_btimport p3_dbconf p4_btapi p5_offsite p6_access"
+ALL="p1_api p2_btimport p3_dbconf p4_btapi p5_offsite p6_access p7_safety"
 rc=0
 for t in ${@:-$ALL}; do
   [ -f "$HERE/panel/$t.py" ] || { echo "$t: 没有这个套件"; rc=1; continue; }

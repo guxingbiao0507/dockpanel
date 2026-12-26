@@ -346,7 +346,7 @@ export default function BtMail() {
         // 域名由管理员给、由管理员收；站点所有者只管域名下面的邮箱
         ...(isAdmin ? [{ label: t("删除", "Delete"), danger: true, onClick: () => setAsk({
           title: t("删除域名", "Delete domain"), ok: t("删除", "Delete"), done: t(`域名 ${d.domain} 已删除`, `${d.domain} deleted`),
-          text: t(`确定删除邮件域名「${d.domain}」吗？它下面的邮箱账号、别名和 DKIM 密钥会一起删除，不能恢复；服务器上已经收到的邮件文件不会删。注意：如果这个域名的 DNS 由面板管理，${d.domain} 本身的解析记录（包括网站用的 A 记录和其他 TXT 记录）也会被一起删掉，同名网站可能因此打不开，删除前请先记下来。`, `Delete ${d.domain}? Its mailboxes, aliases and DKIM key are removed for good; stored mail files stay on the server. Warning: if the panel manages this domain's DNS, the records at ${d.domain} itself, including the website's A record and other TXT records, are deleted too, which can take a site of the same name offline. Write them down first.`),
+          text: t(`确定删除邮件域名「${d.domain}」吗？它下面的邮箱账号、别名和 DKIM 密钥会一起删除，不能恢复；服务器上已经收到的邮件文件不会删。如果这个域名的 DNS 由面板管理，面板自动添加的 MX、SPF、DMARC、DKIM 记录会一起删掉；A 记录和其他记录保留，不影响网站。`, `Delete ${d.domain}? Its mailboxes, aliases and DKIM key are removed for good; stored mail files stay on the server. If the panel manages this domain's DNS, the MX, SPF, DMARC and DKIM records it added are deleted too; the A record and all others stay, so the website is not affected.`),
           run: () => api.delete(`/mail/domains/${d.id}`), reload: loadDomains,
         }) }] : []),
       ]} />,
