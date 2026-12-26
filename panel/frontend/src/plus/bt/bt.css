@@ -864,3 +864,24 @@ textarea.bt-input.bt-code {
   font-weight: 600;
   color: #2b313b;
 }
+
+/* ── 第三批：监控曲线 ─────────────────────────────── */
+.bt-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 14px;
+}
+.bt-chart {
+  padding: 14px 16px 8px;
+  border: 1px solid #e6e9ee;
+  border-radius: 8px;
+  background: #ffffff;
+}
+.bt-chart svg {
+  display: block;
+  cursor: crosshair;
+}
+
+.bt-row-field > .bt-btn {
+  align-self: flex-start;
+}
