@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { BtDialog, BtRow } from "./bt/kit";
+
+/** 宝塔风格下，这些零件换成宝塔式的样子：标题条 + 一张白卡片（顶上是工具栏）、
+ *  编辑表单变成弹窗、说明列在卡片底部。页面本身不用分两套写。 */
+const isBt = () => document.documentElement.getAttribute("data-ui") === "bt";
+const InDialog = createContext(false);
 
 export const inputCls =
   "w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-dark-50 text-sm focus:border-rust-500 focus:outline-none";
@@ -10,6 +16,18 @@ export function errText(e: unknown): string {
 }
 
 export function Page({ title, subtitle, actions, children }: { title: string; subtitle?: string; actions?: ReactNode; children: ReactNode }) {
+  if (isBt()) {
+    return (
+      <div className="bt-page bt-plus">
+        <div className="bt-card bt-tabs"><h1 className="bt-tab active">{title}</h1></div>
+        <div className="bt-card bt-card-body space-y-4">
+          {actions && <div className="bt-toolbar">{actions}</div>}
+          {children}
+          {subtitle && <ul className="bt-tips"><li>{subtitle}</li></ul>}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="p-6 space-y-6">
       <div className="page-header flex items-start justify-between gap-4">
@@ -24,7 +42,37 @@ export function Page({ title, subtitle, actions, children }: { title: string; su
   );
 }
 
-export function Card({ title, hint, actions, children }: { title?: string; hint?: string; actions?: ReactNode; children: ReactNode }) {
+export function Card({ title, hint, actions, children, dialog }: {
+  title?: string; hint?: string; actions?: ReactNode; children: ReactNode;
+  /** 给了关闭函数：宝塔风格下这张卡片以弹窗出现（添加、编辑、看日志这类） */
+  dialog?: () => void;
+}) {
+  if (isBt() && dialog) {
+    return (
+      <BtDialog title={title || ""} onClose={dialog} footer={actions} width={780}>
+        <InDialog.Provider value={true}>
+          <div className="bt-form bt-plus space-y-4">
+            {hint && <p className="text-dark-300 leading-6">{hint}</p>}
+            {children}
+          </div>
+        </InDialog.Provider>
+      </BtDialog>
+    );
+  }
+  if (isBt()) {
+    return (
+      <section className="bt-section space-y-3 min-w-0">
+        {(title || actions) && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {title && <h2 className="bt-section-title">{title}</h2>}
+            {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+          </div>
+        )}
+        {hint && <p className="text-dark-300 leading-6">{hint}</p>}
+        <div className="space-y-4 min-w-0 overflow-x-auto">{children}</div>
+      </section>
+    );
+  }
   return (
     <div className="bg-dark-800 border border-dark-600 rounded-lg p-5 space-y-4 min-w-0 overflow-x-auto">
       {(title || actions) && (
@@ -44,6 +92,9 @@ export function Card({ title, hint, actions, children }: { title?: string; hint?
 export function Btn({
   children, onClick, kind = "primary", disabled, type = "button",
 }: { children: ReactNode; onClick?: () => void; kind?: "primary" | "ghost" | "danger"; disabled?: boolean; type?: "button" | "submit" }) {
+  if (isBt()) {
+    return <button type={type} onClick={onClick} disabled={disabled} className={`bt-btn bt-btn-${kind === "ghost" ? "default" : kind}`}>{children}</button>;
+  }
   const cls =
     kind === "primary"
       ? "bg-rust-500 text-dark-950 font-bold hover:bg-rust-400"
@@ -58,6 +109,8 @@ export function Btn({
 }
 
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  const inDialog = useContext(InDialog);
+  if (inDialog) return <BtRow label={label} hint={hint}>{children}</BtRow>;
   return (
     <label className="block space-y-1">
       <span className="text-dark-100 text-sm">{label}</span>
@@ -76,7 +129,23 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
   );
 }
 
+/** 宝塔风格下，页面上的成功/失败提示浮在最上面（弹窗开着也看得见），可以点 × 收起；
+ *  内容变了会重新出现。弹窗里的提示和说明性的提示留在原位。 */
+function BtNoticeBox({ kind, children }: { kind: "error" | "ok" | "info"; children: ReactNode }) {
+  const inDialog = useContext(InDialog);
+  const [hidden, setHidden] = useState<ReactNode>(null);
+  const float = !inDialog && kind !== "info";
+  if (float && hidden === children) return null;
+  return (
+    <div role={kind === "error" ? "alert" : "status"} className={`bt-notice bt-notice-${kind} whitespace-pre-wrap${float ? " bt-toast" : ""}`}>
+      <div className="flex-1 min-w-0">{children}</div>
+      {float && <button type="button" className="bt-link shrink-0" onClick={() => setHidden(children)} aria-label="关闭提示">×</button>}
+    </div>
+  );
+}
+
 export function Notice({ kind, children }: { kind: "error" | "ok" | "info"; children: ReactNode }) {
+  if (isBt()) return <BtNoticeBox kind={kind}>{children}</BtNoticeBox>;
   const cls =
     kind === "error" ? "border-danger-500/40 bg-danger-500/10 text-danger-400" : kind === "ok" ? "border-rust-500/40 bg-rust-500/10 text-rust-400" : "border-dark-600 bg-dark-900 text-dark-200";
   return <div role={kind === "error" ? "alert" : "status"} className={`border rounded-lg px-4 py-3 text-sm whitespace-pre-wrap ${cls}`}>{children}</div>;

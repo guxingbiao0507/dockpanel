@@ -63,7 +63,7 @@ export default function PlusCron() {
       {msg && <Notice kind="ok">{msg}</Notice>}
 
       {edit && (
-        <Card title={edit.id ? "编辑任务" : "添加任务"} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn><Btn onClick={save}>保存</Btn></>}>
+        <Card dialog={() => setEdit(null)} title={edit.id ? "编辑任务" : "添加任务"} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn><Btn onClick={save}>保存</Btn></>}>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <Field label="任务名称"><input className={inputCls} value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></Field>
             <Field label="任务类型">
@@ -113,7 +113,7 @@ export default function PlusCron() {
       </Card>
 
       {hist && (
-        <Card title={`执行记录 · ${hist.job.name}`} actions={<Btn kind="ghost" onClick={() => setHist(null)}>关闭</Btn>}>
+        <Card dialog={() => setHist(null)} title={`执行记录 · ${hist.job.name}`} actions={<Btn kind="ghost" onClick={() => setHist(null)}>关闭</Btn>}>
           {hist.runs.length === 0 && <p className="text-dark-300 text-sm">还没有执行记录。</p>}
           <div className="flex flex-wrap gap-2">
             {hist.runs.map((r) => (

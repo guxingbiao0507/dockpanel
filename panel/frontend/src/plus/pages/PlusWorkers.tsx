@@ -72,7 +72,7 @@ export default function PlusWorkers() {
       )}
 
       {edit && (
-        <Card title={edit.isNew ? "新建 Worker" : `编辑 · ${edit.w.name}`} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn><Btn onClick={save} disabled={busy === "save"}>{busy === "save" ? "部署中…" : "保存并部署"}</Btn></>}>
+        <Card dialog={() => setEdit(null)} title={edit.isNew ? "新建 Worker" : `编辑 · ${edit.w.name}`} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn><Btn onClick={save} disabled={busy === "save"}>{busy === "save" ? "部署中…" : "保存并部署"}</Btn></>}>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <Field label="名称" hint="小写字母、数字、连字符；创建后不能改"><input className={monoCls} disabled={!edit.isNew} value={edit.w.name} onChange={(e) => set({ name: e.target.value.trim().toLowerCase() })} /></Field>
             <Field label="绑定域名" hint="每行一个；只做定时任务可以留空"><textarea className={monoCls} rows={2} value={edit.w.domains.join("\n")} onChange={(e) => set({ domains: toLines(e.target.value) })} /></Field>
@@ -130,7 +130,7 @@ export default function PlusWorkers() {
       )}
 
       {cf && <CfDialog kind="workers" target={cf.name} title={cf.name} onClose={() => setCf(null)} />}
-      {logs && <Card title={`日志 · ${logs.name === "_runtime" ? "运行时" : logs.name}`} actions={<><Btn kind="ghost" onClick={() => void showLogs(logs.name)}>刷新</Btn><Btn kind="ghost" onClick={() => setLogs(null)}>关闭</Btn></>}>
+      {logs && <Card dialog={() => setLogs(null)} title={`日志 · ${logs.name === "_runtime" ? "运行时" : logs.name}`} actions={<><Btn kind="ghost" onClick={() => void showLogs(logs.name)}>刷新</Btn><Btn kind="ghost" onClick={() => setLogs(null)}>关闭</Btn></>}>
         <pre className="bg-dark-900 border border-dark-600 rounded-lg p-3 text-xs text-dark-100 font-mono max-h-96 overflow-auto whitespace-pre-wrap" data-no-i18n>
           {logs.lines.length ? logs.lines.map((l) => `${l.ts} [${l.level}] ${l.msg}`).join("\n") : "（暂无日志）"}</pre>
       </Card>}

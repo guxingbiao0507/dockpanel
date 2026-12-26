@@ -16,6 +16,8 @@ const BT_PAGES: Record<string, ReturnType<typeof lazy>> = {
   "/": lazy(() => import("./pages/BtHome")),
   "/sites": lazy(() => import("./pages/BtSites")),
   "/databases": lazy(() => import("./pages/BtDatabases")),
+  "/apps": lazy(() => import("./pages/BtDocker")),
+  "/security": lazy(() => import("./pages/BtSecurity")),
 };
 
 const COLLAPSE_KEY = "dpplus-bt-collapsed";

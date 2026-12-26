@@ -702,3 +702,165 @@ a.bt-stat:hover .bt-stat-num {
 .bt-table th.bt-sticky {
   background: #f3f4f6;
 }
+
+/* ── 第二批：说明列表、代码框、Plus 各页、应用商店 ─────────────── */
+.bt-tips {
+  margin-top: 4px;
+  padding: 10px 14px 10px 30px;
+  list-style: disc;
+  border-radius: 6px;
+  background: #f7f8fa;
+  color: #6b7280;
+  font-size: 12px;
+  line-height: 22px;
+}
+.bt-pre {
+  overflow: auto;
+  padding: 12px 14px;
+  border-radius: 6px;
+  background: #23272e;
+  color: #d7dbe2;
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+textarea.bt-input.bt-code {
+  height: auto;
+  padding: 8px 10px;
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  resize: vertical;
+}
+.bt-section + .bt-section {
+  padding-top: 16px;
+  border-top: 1px solid #eef0f3;
+}
+.bt-section-title {
+  padding-left: 10px;
+  border-left: 3px solid #17863a;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 18px;
+  color: #2b313b;
+}
+/* Plus 各页手写的表格：宝塔式的灰表头、行分隔线、用竖线隔开的文字操作 */
+.bt-plus table {
+  width: 100%;
+  font-size: 13px;
+}
+.bt-plus thead tr {
+  border: 0 !important;
+  background: #f6f7f9;
+}
+.bt-plus th {
+  padding: 10px 12px !important;
+  font-weight: 500;
+  color: #4b5260 !important;
+  white-space: nowrap;
+}
+.bt-plus td {
+  padding: 10px 12px !important;
+}
+.bt-plus tbody tr {
+  border-bottom: 1px solid #eef0f3 !important;
+}
+.bt-plus tbody tr:hover {
+  background: #f6faf7;
+}
+.bt-plus td[class*="space-x-"] > * {
+  margin-inline: 0 !important;
+}
+.bt-plus td[class*="space-x-"] > * + *::before {
+  content: "|";
+  display: inline-block;
+  margin: 0 8px;
+  color: #d5d9df;
+  text-decoration: none;
+}
+.bt-plus input:not([type="checkbox"]):not([type="radio"]),
+.bt-plus select,
+.bt-plus textarea {
+  padding: 6px 10px;
+  border: 1px solid #d5d9df;
+  border-radius: 4px;
+  background: #ffffff;
+  font-size: 13px;
+}
+.bt-plus input:focus,
+.bt-plus select:focus,
+.bt-plus textarea:focus {
+  border-color: #17863a;
+}
+.bt-plus pre {
+  border: 0;
+  border-radius: 6px;
+  background: #23272e;
+  color: #d7dbe2;
+}
+/* 弹窗里的表单：一行一项，标签在左 */
+.bt-form .grid {
+  display: block;
+}
+.bt-form .bt-row-label {
+  width: 132px;
+}
+.bt-toast {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  z-index: 1200;
+  width: max-content;
+  max-width: min(720px, calc(100vw - 32px));
+  transform: translateX(-50%);
+  box-shadow: 0 6px 24px rgba(16, 24, 40, 0.18);
+}
+/* 应用商店：一行一个应用，右边是「安装」 */
+.bt-apps {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+.bt-app {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid #e6e9ee;
+  border-radius: 8px;
+  background: #ffffff;
+}
+.bt-app:hover {
+  border-color: #17863a;
+}
+.bt-app-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  background: #e9f6ec;
+  color: #17863a;
+  font-size: 18px;
+  font-weight: 700;
+}
+.bt-kv {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+}
+.bt-kv > div {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #f7f8fa;
+}
+.bt-kv dt {
+  font-size: 12px;
+  color: #6b7280;
+}
+.bt-kv dd {
+  margin-top: 2px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #2b313b;
+}

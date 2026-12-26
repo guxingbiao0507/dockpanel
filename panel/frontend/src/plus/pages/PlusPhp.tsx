@@ -64,12 +64,12 @@ export default function PlusPhp() {
       </Card>
 
       {mods && (
-        <Card title={`PHP ${mods.ver} 已加载的扩展（${mods.version}）`} actions={<Btn kind="ghost" onClick={() => setMods(null)}>关闭</Btn>}>
+        <Card dialog={() => setMods(null)} title={`PHP ${mods.ver} 已加载的扩展（${mods.version}）`} actions={<Btn kind="ghost" onClick={() => setMods(null)}>关闭</Btn>}>
           <div className="flex flex-wrap gap-1" data-no-i18n>{mods.modules.map((m, i) => <span key={i} className="px-2 py-0.5 rounded bg-dark-700 text-dark-100 text-xs font-mono">{m}</span>)}</div>
         </Card>
       )}
       {ini && (
-        <Card title={`PHP ${ini.ver} 的公共 php.ini 设置`} hint="对该版本的所有站点生效。站点自己的内存、上传上限等在「站点增强 → PHP」里设置，优先级更高。写错会被拒绝并恢复原内容。"
+        <Card dialog={() => setIni(null)} title={`PHP ${ini.ver} 的公共 php.ini 设置`} hint="对该版本的所有站点生效。站点自己的内存、上传上限等在「站点增强 → PHP」里设置，优先级更高。写错会被拒绝并恢复原内容。"
           actions={<><Btn kind="ghost" onClick={() => setIni(null)}>取消</Btn><Btn onClick={() => act(() => api.put(`/plus/php/${ini.ver}/ini`, { ini: ini.text }), "已保存并重载。").then(() => setIni(null))}>保存</Btn></>}>
           <textarea className={monoCls} rows={14} spellCheck={false} value={ini.text} onChange={(e) => setIni({ ...ini, text: e.target.value })} />
         </Card>

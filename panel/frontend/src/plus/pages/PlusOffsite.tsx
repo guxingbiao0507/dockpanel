@@ -61,7 +61,7 @@ export default function PlusOffsite() {
       {msg && <Notice kind="ok">{msg}</Notice>}
 
       {edit && (
-        <Card title={`${edit.id ? "修改" : "添加"}：${KIND[edit.kind]}`} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn><Btn onClick={save} disabled={busy === "save"}>{busy === "save" ? "保存中…" : "保存"}</Btn></>}>
+        <Card dialog={() => setEdit(null)} title={`${edit.id ? "修改" : "添加"}：${KIND[edit.kind]}`} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn><Btn onClick={save} disabled={busy === "save"}>{busy === "save" ? "保存中…" : "保存"}</Btn></>}>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <Field label="名称"><input className={inputCls} value={edit.name} onChange={(e) => set({ name: e.target.value })} placeholder="例如：公司 NAS" /></Field>
             {edit.kind === "ftp" && <>
@@ -142,7 +142,7 @@ mount -t nfs 192.168.1.10:/volume1/backup ${nas}/${edit.path || "synology"}`}</p
       </Card>
 
       {files && (
-        <Card title={`「${files.dest.name}」上已有的备份`} hint={`共 ${files.total} 条记录，显示最近 ${files.rows.length} 条。本机文件丢失时，可以从远端取回到原位置。`} actions={<Btn kind="ghost" onClick={() => setFiles(null)}>关闭</Btn>}>
+        <Card dialog={() => setFiles(null)} title={`「${files.dest.name}」上已有的备份`} hint={`共 ${files.total} 条记录，显示最近 ${files.rows.length} 条。本机文件丢失时，可以从远端取回到原位置。`} actions={<Btn kind="ghost" onClick={() => setFiles(null)}>关闭</Btn>}>
           <table className="w-full text-xs"><tbody>
             {files.rows.map((f) => (
               <tr key={f.path} className="border-b border-dark-700">

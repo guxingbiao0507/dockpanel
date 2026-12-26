@@ -9,46 +9,9 @@ import {
   BtActions, BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtPage, BtRow, BtSearch, BtState, BtTable, BtTabs, BtToolbar,
   errText, useT, type BtColumn,
 } from "../kit";
-
-interface Site {
-  id: string;
-  domain: string;
-  runtime: string;
-  status: string;
-  ssl_enabled: boolean;
-  enabled: boolean;
-  php_version?: string | null;
-  created_at: string;
-  owner_email?: string | null;
-}
-interface PhpVersion {
-  version: string;
-  installed: boolean;
-  fpm_running: boolean;
-}
-interface Backup {
-  id: string;
-  filename: string;
-  size_bytes: number;
-  created_at: string;
-}
+import { SiteSettings, day, rootOf, runtimeName, type Backup, type PhpVersion, type Site } from "./BtSiteSettings";
 
 const RUNTIMES = ["php", "static", "node", "python", "proxy"] as const;
-
-function runtimeName(t: (zh: string, en: string) => string, r: string): string {
-  switch (r) {
-    case "php": return t("PHP 项目", "PHP");
-    case "static": return t("HTML 项目", "Static");
-    case "node": return t("Node 项目", "Node.js");
-    case "python": return t("Python 项目", "Python");
-    case "proxy": return t("反向代理", "Reverse proxy");
-    default: return r;
-  }
-}
-
-const rootOf = (s: Site) => `/var/www/${s.domain}/public`;
-const day = (iso: string) => iso.slice(0, 10);
-const size = (n: number) => (n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 /* ── 添加站点 ─────────────────────────────────────────── */
 
@@ -185,179 +148,6 @@ function AddSite({ onClose, onDone }: { onClose: () => void; onDone: () => void 
   );
 }
 
-/* ── 站点设置（左侧页签） ─────────────────────────────── */
-
-function SiteSettings({ site, onClose, onChanged }: { site: Site; onClose: () => void; onChanged: () => void }) {
-  const t = useT();
-  const [tab, setTab] = useState("domain");
-  const [versions, setVersions] = useState<PhpVersion[]>([]);
-  const [php, setPhp] = useState(site.php_version || "");
-  const [backups, setBackups] = useState<Backup[] | null>(null);
-  const [busy, setBusy] = useState("");
-  const [note, setNote] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
-
-  useEffect(() => {
-    if (site.runtime === "php") api.get<{ versions: PhpVersion[] }>("/php/versions").then((d) => setVersions(d.versions.filter((v) => v.installed))).catch(() => {});
-  }, [site.runtime]);
-  const loadBackups = useCallback(() => {
-    api.get<Backup[]>(`/sites/${site.id}/backups`).then(setBackups).catch(() => setBackups([]));
-  }, [site.id]);
-  useEffect(() => {
-    if (tab === "backup" && backups === null) loadBackups();
-  }, [tab, backups, loadBackups]);
-
-  const run = async (key: string, fn: () => Promise<unknown>, ok: string) => {
-    setBusy(key);
-    setNote(null);
-    try {
-      await fn();
-      setNote({ kind: "ok", text: ok });
-      onChanged();
-    } catch (err) {
-      setNote({ kind: "error", text: errText(err) });
-    } finally {
-      setBusy("");
-    }
-  };
-
-  const tabs: [string, string][] = [
-    ["domain", t("域名管理", "Domain")],
-    ["dir", t("网站目录", "Directory")],
-    ...(site.runtime === "php" ? ([["php", t("PHP 版本", "PHP version")]] as [string, string][]) : []),
-    ["ssl", "SSL"],
-    ["rewrite", t("伪静态", "Rewrite")],
-    ["limit", t("访问限制", "Access")],
-    ["backup", t("备份", "Backups")],
-    ["log", t("网站日志", "Logs")],
-    ["other", t("其他设置", "Other")],
-  ];
-  const jump = (to: string, text: string) => <Link className="bt-btn bt-btn-default" to={to} onClick={onClose}>{text}</Link>;
-
-  return (
-    <BtDialog title={t(`站点修改[${site.domain}] -- 添加时间[${day(site.created_at)}]`, `Site settings [${site.domain}] — added ${day(site.created_at)}`)} onClose={onClose} width={860}>
-      <div className="bt-side-tabs">
-        <nav aria-label={t("设置分类", "Sections")}>
-          {tabs.map(([k, label]) => <button key={k} type="button" className={tab === k ? "active" : ""} onClick={() => { setTab(k); setNote(null); }}>{label}</button>)}
-        </nav>
-        <section>
-          {note && <div className="mb-4"><BtNotice kind={note.kind} onClose={() => setNote(null)}>{note.text}</BtNotice></div>}
-
-          {tab === "domain" && (
-            <div className="space-y-4">
-              <table className="bt-table">
-                <thead><tr><th>{t("域名", "Domain")}</th><th>{t("端口", "Port")}</th><th style={{ textAlign: "right" }}>{t("操作", "Actions")}</th></tr></thead>
-                <tbody><tr><td><a className="bt-link" href={`http://${site.domain}`} target="_blank" rel="noreferrer">{site.domain}</a></td><td>{site.ssl_enabled ? "80 / 443" : "80"}</td><td style={{ textAlign: "right" }} className="text-dark-400">{t("主域名", "Primary")}</td></tr></tbody>
-              </table>
-              <p className="text-dark-300 leading-6">{t("改主域名、添加别名域名在完整设置里操作。", "Renaming and aliases live in the full settings.")}</p>
-              {jump(`/sites/${site.id}?view=orig`, t("打开完整设置", "Open full settings"))}
-            </div>
-          )}
-
-          {tab === "dir" && (
-            <div className="space-y-4">
-              <BtRow label={t("网站目录", "Root")}><input className="bt-input font-mono" value={rootOf(site)} readOnly /></BtRow>
-              <BtRow label={t("项目类型", "Type")}><input className="bt-input" value={runtimeName(t, site.runtime)} readOnly /></BtRow>
-              {jump(`/sites/${site.id}/files`, t("打开文件管理", "Open file manager"))}
-            </div>
-          )}
-
-          {tab === "php" && (
-            <div className="space-y-4">
-              <BtRow label={t("PHP 版本", "PHP version")} hint={<>{t("列表里只有已安装的版本，", "Only installed versions are listed. ")}<Link className="bt-link" to="/plus/php" onClick={onClose}>{t("安装其他版本", "Install more")}</Link></>}>
-                <span className="flex items-center gap-2">
-                  <select className="bt-select" style={{ width: 200 }} value={php} onChange={(e) => setPhp(e.target.value)}>
-                    {!versions.some((v) => v.version === php) && <option value={php}>{php ? `PHP-${php.replace(".", "")}` : t("请选择", "Choose")}</option>}
-                    {versions.map((v) => <option key={v.version} value={v.version}>PHP-{v.version.replace(".", "")}</option>)}
-                  </select>
-                  <BtBtn kind="primary" disabled={!php || busy === "php"} onClick={() => run("php", () => api.put(`/sites/${site.id}/php`, { version: php }), t(`已切换到 PHP ${php}`, `Switched to PHP ${php}`))}>
-                    {busy === "php" ? t("切换中…", "Switching…") : t("切换", "Switch")}
-                  </BtBtn>
-                </span>
-              </BtRow>
-            </div>
-          )}
-
-          {tab === "ssl" && (
-            <div className="space-y-4">
-              <BtNotice kind={site.ssl_enabled ? "ok" : "info"}>{site.ssl_enabled ? t("这个站点已经部署了证书。", "A certificate is deployed.") : t("这个站点还没有部署证书。", "No certificate deployed yet.")}</BtNotice>
-              <p className="text-dark-300 leading-6">{t("申请 Let's Encrypt 证书前，域名必须已经解析到本机，并且 80 端口能从公网访问。", "The domain must resolve here and port 80 must be reachable before requesting a certificate.")}</p>
-              <div className="flex flex-wrap gap-2">
-                <BtBtn kind="primary" disabled={busy === "ssl"} onClick={() => run("ssl", () => api.post(`/sites/${site.id}/ssl`), t("证书已签发并部署", "Certificate issued"))}>
-                  {busy === "ssl" ? t("申请中…", "Requesting…") : site.ssl_enabled ? t("重新申请", "Request again") : t("申请 Let's Encrypt 证书", "Request Let's Encrypt")}
-                </BtBtn>
-                {jump(`/sites/${site.id}?view=orig`, t("DNS 验证、上传证书", "DNS-01, upload"))}
-              </div>
-            </div>
-          )}
-
-          {tab === "rewrite" && (
-            <div className="space-y-4">
-              <p className="text-dark-300 leading-6">{t("伪静态规则、防盗链、自定义 Nginx 片段在「站点增强」里，按站点保存，改完自动检查配置并重载。", "Rewrite rules, hotlink protection and custom Nginx snippets live in Site Tools.")}</p>
-              {jump(`/plus/sites/${site.id}`, t("打开站点增强", "Open Site Tools"))}
-            </div>
-          )}
-
-          {tab === "limit" && (
-            <div className="space-y-4">
-              <p className="text-dark-300 leading-6">{t("密码访问、IP 黑白名单、限速在「站点增强」里；WAF 和安全响应头在完整设置里。", "Password protection, IP lists and rate limits are in Site Tools; WAF and security headers are in the full settings.")}</p>
-              <div className="flex flex-wrap gap-2">
-                {jump(`/plus/sites/${site.id}`, t("打开站点增强", "Open Site Tools"))}
-                {jump(`/sites/${site.id}?view=orig`, t("WAF 与安全头", "WAF & headers"))}
-              </div>
-            </div>
-          )}
-
-          {tab === "backup" && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap gap-2">
-                <BtBtn kind="primary" disabled={busy === "backup"} onClick={() => run("backup", async () => { await api.post(`/sites/${site.id}/backups`); loadBackups(); }, t("备份已开始，稍后刷新列表。", "Backup started."))}>
-                  {busy === "backup" ? t("备份中…", "Backing up…") : t("立即备份", "Back up now")}
-                </BtBtn>
-                <BtBtn onClick={loadBackups}>{t("刷新", "Refresh")}</BtBtn>
-                {jump(`/sites/${site.id}/backups`, t("恢复、定时备份", "Restore, schedule"))}
-              </div>
-              <table className="bt-table">
-                <thead><tr><th>{t("文件名", "File")}</th><th>{t("大小", "Size")}</th><th>{t("备份时间", "Created")}</th></tr></thead>
-                <tbody>
-                  {(backups || []).map((b) => <tr key={b.id}><td className="font-mono">{b.filename}</td><td>{size(b.size_bytes)}</td><td>{b.created_at.replace("T", " ").slice(0, 19)}</td></tr>)}
-                  {(backups || []).length === 0 && <tr><td colSpan={3}><div className="bt-empty">{backups === null ? t("加载中…", "Loading…") : t("暂无备份", "No backups")}</div></td></tr>}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {tab === "log" && (
-            <div className="space-y-4">
-              <p className="text-dark-300 leading-6">{t("访问日志和错误日志可以在线查看、搜索。", "Access and error logs can be viewed and searched.")}</p>
-              {jump(`/sites/${site.id}?view=orig`, t("查看网站日志", "View logs"))}
-            </div>
-          )}
-
-          {tab === "other" && (
-            <div className="space-y-4">
-              <BtRow label={t("运行状态", "Status")}>
-                <span className="flex items-center gap-3">
-                  <BtState on={site.enabled} onText={t("运行中", "Running")} offText={t("已停止", "Stopped")} />
-                  <BtBtn disabled={busy === "toggle"} onClick={() => run("toggle", () => api.put(`/sites/${site.id}/toggle`, { enabled: !site.enabled }), site.enabled ? t("站点已停止", "Site stopped") : t("站点已启动", "Site started"))}>
-                    {site.enabled ? t("停止站点", "Stop") : t("启动站点", "Start")}
-                  </BtBtn>
-                </span>
-              </BtRow>
-              <BtRow label={t("更多", "More")}>
-                <span className="flex flex-wrap gap-2">
-                  {jump(`/sites/${site.id}/crons`, t("计划任务", "Cron"))}
-                  {jump(`/sites/${site.id}/deploy`, t("Git 部署", "Git deploy"))}
-                  {jump(`/sites/${site.id}?view=orig`, t("完整设置", "Full settings"))}
-                </span>
-              </BtRow>
-            </div>
-          )}
-        </section>
-      </div>
-    </BtDialog>
-  );
-}
-
 /* ── 列表页 ─────────────────────────────────────────── */
 
 export default function BtSites() {
@@ -456,7 +246,6 @@ export default function BtSites() {
       key: "ops", title: t("操作", "Actions"), align: "right",
       render: (s) => <BtActions actions={[
         { label: t("文件", "Files"), to: `/sites/${s.id}/files` },
-        { label: t("增强", "Tools"), to: `/plus/sites/${s.id}`, title: t("伪静态、访问限制、防盗链", "Rewrite, access, hotlink") },
         { label: t("设置", "Settings"), onClick: () => setEditing(s.id) },
         { label: t("删除", "Delete"), danger: true, onClick: () => setRemoving([s]) },
       ]} />,

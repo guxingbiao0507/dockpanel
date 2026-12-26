@@ -58,7 +58,7 @@ export default function PlusPages() {
       <input ref={fileRef} type="file" accept=".zip,application/zip" className="hidden" onChange={(e) => void onFile(e.target.files?.[0])} />
 
       {edit && (
-        <Card title={edit.id ? "编辑项目" : "新建项目"} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn><Btn onClick={save} disabled={busy === "save"}>保存</Btn></>}>
+        <Card dialog={() => setEdit(null)} title={edit.id ? "编辑项目" : "新建项目"} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn><Btn onClick={save} disabled={busy === "save"}>保存</Btn></>}>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Field label="项目名称"><input className={inputCls} value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></Field>
             <Field label="域名" hint="每行一个"><textarea className={monoCls} rows={2} value={edit.domains.join("\n")} onChange={(e) => setEdit({ ...edit, domains: toLines(e.target.value) })} /></Field>

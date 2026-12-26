@@ -359,7 +359,7 @@ export function BtDialog({
     };
   }, [onClose]);
   return (
-    <div className="bt-mask" data-no-i18n onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="bt-mask" data-no-i18n>
       <div ref={box} className="bt-dialog" style={{ maxWidth: width }} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
         <div className="bt-dialog-head">
           <span className="truncate">{title}</span>
@@ -372,16 +372,17 @@ export function BtDialog({
   );
 }
 
-/** 弹窗里的一行表单：左边是右对齐的标签 */
+/** 弹窗里的一行表单：左边是右对齐的标签。用 div 而不是 label：行里常有按钮，
+ *  label 会把点标签文字变成点按钮。 */
 export function BtRow({ label, required, hint, children }: { label: string; required?: boolean; hint?: ReactNode; children: ReactNode }) {
   return (
-    <label className="bt-row">
+    <div className="bt-row" role="group" aria-label={label || undefined}>
       <span className="bt-row-label">{required && <span className="text-danger-500 mr-1">*</span>}{label}</span>
       <span className="bt-row-field">
         {children}
         {hint && <span className="bt-row-hint">{hint}</span>}
       </span>
-    </label>
+    </div>
   );
 }
 

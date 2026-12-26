@@ -40,7 +40,7 @@ export default function PlusGuard() {
       {msg && <Notice kind="ok">{msg}</Notice>}
 
       {edit && (
-        <Card title={edit.id ? "编辑守护进程" : "添加守护进程"} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn>
+        <Card dialog={() => setEdit(null)} title={edit.id ? "编辑守护进程" : "添加守护进程"} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn>
           <Btn disabled={busy === "save"} onClick={async () => { if (await act("save", () => (edit.id ? api.put(`/plus/guard/${edit.id}`, edit) : api.post("/plus/guard", edit)), "已保存。")) setEdit(null); }}>保存</Btn></>}>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Field label="名称"><input className={inputCls} value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></Field>
@@ -84,7 +84,7 @@ export default function PlusGuard() {
           </tbody>
         </table>
       </Card>
-      {log && <Card title={`输出日志 · ${log.name}`} actions={<Btn kind="ghost" onClick={() => setLog(null)}>关闭</Btn>}>
+      {log && <Card dialog={() => setLog(null)} title={`输出日志 · ${log.name}`} actions={<Btn kind="ghost" onClick={() => setLog(null)}>关闭</Btn>}>
         <pre className="bg-dark-900 border border-dark-600 rounded-lg p-3 text-xs text-dark-100 font-mono max-h-96 overflow-auto whitespace-pre-wrap" data-no-i18n>{log.text || "（暂无输出）"}</pre>
       </Card>}
       {removing && <ConfirmDialog label={`删除守护进程「${removing.name}」？进程会被停止，日志一并删除。`} confirmLabel="删除" onCancel={() => setRemoving(null)}

@@ -66,7 +66,7 @@ export default function PlusEdge() {
       {msg && <Notice kind="ok">{msg}</Notice>}
 
       {edit && (
-        <Card title={(edit.id ? "编辑" : "添加") + (edit.cfg.kind === "cdn" ? " CDN 站点" : "负载均衡")} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn><Btn onClick={save} disabled={busy}>{busy ? "下发中…" : "保存并下发"}</Btn></>}>
+        <Card dialog={() => setEdit(null)} title={(edit.id ? "编辑" : "添加") + (edit.cfg.kind === "cdn" ? " CDN 站点" : "负载均衡")} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn><Btn onClick={save} disabled={busy}>{busy ? "下发中…" : "保存并下发"}</Btn></>}>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Field label="名称"><input className={inputCls} value={edit.cfg.name} onChange={(e) => set({ name: e.target.value })} /></Field>
             <Field label="域名" hint="每行一个，支持 *.example.com"><textarea className={monoCls} rows={2} value={edit.cfg.domains.join("\n")} onChange={(e) => set({ domains: toLines(e.target.value) })} /></Field>
@@ -175,7 +175,7 @@ export default function PlusEdge() {
       </Card>
 
       {stats && (
-        <Card title={`访问统计 · ${stats.row.name}`} hint="取自各节点最近一段访问日志。" actions={<Btn kind="ghost" onClick={() => setStats(null)}>关闭</Btn>}>
+        <Card dialog={() => setStats(null)} title={`访问统计 · ${stats.row.name}`} hint="取自各节点最近一段访问日志。" actions={<Btn kind="ghost" onClick={() => setStats(null)}>关闭</Btn>}>
           <table className="w-full min-w-[36rem] text-sm [&_th]:pr-4 [&_td]:pr-4 [&_th:last-child]:pr-0 [&_td:last-child]:pr-0"><thead><tr className="text-left text-dark-300 border-b border-dark-600"><th className="py-2">节点</th><th>请求数</th><th>流量</th><th>缓存命中率</th><th>5xx</th><th>各后端请求数</th></tr></thead>
             <tbody>{stats.nodes.map((n) => (
               <tr key={n.server_id} className="border-b border-dark-700" data-no-i18n>
@@ -189,7 +189,7 @@ export default function PlusEdge() {
         </Card>
       )}
       {purging && (
-        <Card title={`清除缓存 · ${purging.row.name}`} hint="每行一个完整 URL，也可以是 URL 前缀（例如 https://example.com/static/）。留空表示清除全部缓存。"
+        <Card dialog={() => setPurging(null)} title={`清除缓存 · ${purging.row.name}`} hint="每行一个完整 URL，也可以是 URL 前缀（例如 https://example.com/static/）。留空表示清除全部缓存。"
           actions={<><Btn kind="ghost" onClick={() => setPurging(null)}>取消</Btn><Btn onClick={async () => {
             setError("");
             try {
