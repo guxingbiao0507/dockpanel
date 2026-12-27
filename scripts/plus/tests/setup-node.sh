@@ -22,9 +22,10 @@ echo "[2] 代理程序"
 if ! curl -s -m 3 --unix-socket /run/dockpanel/agent.sock http://agent/health >/dev/null 2>&1; then
   : "${DPPLUS_AGENT_BIN:?没有运行中的代理程序，需要用 DPPLUS_AGENT_BIN 指定编译好的 dockpanel-agent}"
   install -m 755 "$DPPLUS_AGENT_BIN" /usr/local/bin/dockpanel-agent
-  # 不带安装脚本的沙箱，足够测试用
-  systemd-run --quiet --unit dockpanel-agent --property=RuntimeDirectory=dockpanel --property=RuntimeDirectoryPreserve=yes \
-    --setenv=RUST_LOG=info /usr/local/bin/dockpanel-agent
+  # 不带安装脚本的沙箱，足够测试用。要写成正式的服务文件，不能用 systemd-run：
+  # 临时单元一停就消失，p9_ops 模拟节点离线后就再也启动不了它。
+  printf '[Service]\nRuntimeDirectory=dockpanel\nRuntimeDirectoryPreserve=yes\nEnvironment=RUST_LOG=info\nExecStart=/usr/local/bin/dockpanel-agent\n' > /etc/systemd/system/dockpanel-agent.service
+  systemctl daemon-reload && systemctl start dockpanel-agent
   for i in $(seq 1 30); do [ -S /run/dockpanel/agent.sock ] && break; sleep 1; done
   [ -S /run/dockpanel/agent.sock ] || { echo "代理程序没有启动："; journalctl -u dockpanel-agent --no-pager | tail -30; exit 1; }
 fi
