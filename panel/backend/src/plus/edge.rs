@@ -30,6 +30,135 @@ pub const DDL: &str = "CREATE TABLE IF NOT EXISTS plus_edge_sites (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 )";
 
+/// Nodes that could not be reached when a site was taken off them. They still
+/// serve it, so the withdrawal is owed until it succeeds.
+pub const DDL_WITHDRAW: &str = "CREATE TABLE IF NOT EXISTS plus_edge_withdraw (
+    edge_id TEXT NOT NULL,
+    server_id UUID NOT NULL,
+    name TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (edge_id, server_id)
+)";
+
+/// One change at a time, so that the background pass cannot push a definition
+/// that a save is just replacing.
+static CHANGING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn canonical(v: &Value, out: &mut String) {
+    match v {
+        Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            out.push('{');
+            for k in keys {
+                out.push_str(&format!("{k:?}:"));
+                canonical(&m[k], out);
+                out.push(',');
+            }
+            out.push('}');
+        }
+        Value::Array(a) => {
+            out.push('[');
+            for x in a {
+                canonical(x, out);
+                out.push(',');
+            }
+            out.push(']');
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+/// Fingerprint of a definition, the same whatever order its keys come in.
+fn rev_of(config: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let mut c = config.clone();
+    if let Some(o) = c.as_object_mut() {
+        o.remove("rev");
+    }
+    let mut text = String::new();
+    canonical(&c, &mut text);
+    hex::encode(Sha256::digest(text.as_bytes()))[..16].to_string()
+}
+
+fn stamped(config: &Value) -> Value {
+    let mut c = config.clone();
+    c["rev"] = json!(rev_of(config));
+    c
+}
+
+#[derive(PartialEq, Debug)]
+enum Held {
+    Current,
+    Old,
+    Missing,
+}
+
+/// What a node's answer says about its copy of a site.
+fn held(node: &Value, id: &str, config: &Value) -> Held {
+    match node["edges"].as_array().and_then(|a| a.iter().find(|e| e["id"] == id)) {
+        None => Held::Missing,
+        // An agent from before fingerprints cannot say; do not push to it forever.
+        Some(e) if e["rev"].is_null() => Held::Current,
+        Some(e) if e["rev"] == rev_of(config).as_str() => Held::Current,
+        Some(_) => Held::Old,
+    }
+}
+
+/// Take a site off a node, or remember that it is still owed.
+async fn withdraw(state: &AppState, id: &str, name: &str, sid: Uuid) -> bool {
+    let gone = match state.agents.for_server(sid).await {
+        Ok(a) => a.delete(&format!("/plus/edge/{id}")).await.is_ok(),
+        Err(_) => false,
+    };
+    if !gone {
+        let owed = sqlx::query("INSERT INTO plus_edge_withdraw (edge_id, server_id, name) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING").bind(id).bind(sid).bind(name).execute(&state.db).await;
+        if let Err(e) = owed {
+            tracing::error!("plus: could not remember to take edge site {id} off {sid}: {e}");
+        }
+    }
+    gone
+}
+
+/// Bring nodes that were away during a change up to date.
+pub async fn reconcile(db: &sqlx::PgPool, agents: &crate::services::agent::AgentRegistry) {
+    let rows: Vec<Row> = sqlx::query_as("SELECT id, name, kind, config, server_ids FROM plus_edge_sites").fetch_all(db).await.unwrap_or_default();
+    // A node that has been removed from the panel can no longer be asked for anything.
+    let _ = sqlx::query("DELETE FROM plus_edge_withdraw w WHERE NOT EXISTS (SELECT 1 FROM servers s WHERE s.id = w.server_id)").execute(db).await;
+    let owed: Vec<(String, Uuid, String)> = sqlx::query_as("SELECT edge_id, server_id, name FROM plus_edge_withdraw").fetch_all(db).await.unwrap_or_default();
+    if rows.is_empty() && owed.is_empty() {
+        return;
+    }
+    for m in agents.online_fleet().await {
+        let mine: Vec<&Row> = rows.iter().filter(|r| r.server_ids.contains(&m.id)).collect();
+        if !mine.is_empty() {
+            let Ok(node) = m.agent.get("/plus/edge").await else { continue };
+            for r in mine.iter().filter(|r| held(&node, &r.id, &r.config) != Held::Current) {
+                let _one = CHANGING.lock().await;
+                // As it is now, not as it was when this pass began.
+                let now: Option<(Value,)> = sqlx::query_as("SELECT config FROM plus_edge_sites WHERE id = $1 AND $2 = ANY(server_ids)").bind(&r.id).bind(m.id).fetch_optional(db).await.unwrap_or(None);
+                let Some((config,)) = now else { continue };
+                match m.agent.put(&format!("/plus/edge/{}", r.id), stamped(&config)).await {
+                    Ok(_) => tracing::info!("plus: edge site {} brought up to date on {}", r.name, m.name),
+                    Err(e) => tracing::warn!("plus: edge site {} is out of date on {} and could not be pushed: {e}", r.name, m.name),
+                }
+            }
+        }
+        for (id, _, name) in owed.iter().filter(|o| o.1 == m.id) {
+            let _one = CHANGING.lock().await;
+            let wanted: Option<(String,)> = sqlx::query_as("SELECT id FROM plus_edge_sites WHERE id = $1 AND $2 = ANY(server_ids)").bind(id).bind(m.id).fetch_optional(db).await.unwrap_or(None);
+            if wanted.is_none() {
+                if let Err(e) = m.agent.delete(&format!("/plus/edge/{id}")).await {
+                    tracing::warn!("plus: edge site {name} is still on {} and could not be taken off: {e}", m.name);
+                    continue;
+                }
+                tracing::info!("plus: edge site {name} taken off {}", m.name);
+            }
+            let _ = sqlx::query("DELETE FROM plus_edge_withdraw WHERE edge_id = $1 AND server_id = $2").bind(id).bind(m.id).execute(db).await;
+        }
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct Row {
     id: String,
@@ -104,7 +233,12 @@ async fn list(State(state): State<AppState>, AdminUser(claims): AdminUser) -> R 
                 .map(|sid| match per_node.get(sid) {
                     Some(Ok(v)) => {
                         let st = v["edges"].as_array().and_then(|a| a.iter().find(|e| e["id"] == r.id.as_str())).cloned();
-                        json!({ "server_id": sid, "ok": st.is_some(), "error": if st.is_some() { Value::Null } else { json!("节点上没有这份配置，请重新保存以下发") }, "status": st })
+                        let error = match held(v, &r.id, &r.config) {
+                            Held::Current => Value::Null,
+                            Held::Old => json!("节点上还是旧配置，面板会在一两分钟内自动重新下发"),
+                            Held::Missing => json!("节点上没有这份配置，面板会在一两分钟内自动重新下发"),
+                        };
+                        json!({ "server_id": sid, "ok": error.is_null(), "error": error, "status": st })
                     }
                     Some(Err(e)) => json!({ "server_id": sid, "ok": false, "error": e }),
                     None => json!({ "server_id": sid, "ok": false, "error": "未知" }),
@@ -113,7 +247,13 @@ async fn list(State(state): State<AppState>, AdminUser(claims): AdminUser) -> R 
             json!({ "id": r.id, "name": r.name, "kind": r.kind, "config": r.config, "server_ids": r.server_ids, "nodes": nodes })
         })
         .collect();
-    Ok(Json(json!({ "edges": out })))
+    let owed: Vec<(String, String)> = sqlx::query_as("SELECT w.name, s.name FROM plus_edge_withdraw w JOIN servers s ON s.id = w.server_id WHERE s.user_id = $1 ORDER BY w.created_at")
+        .bind(claims.sub)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default();
+    let owed: Vec<Value> = owed.into_iter().map(|(name, node)| json!({ "name": name, "node": node })).collect();
+    Ok(Json(json!({ "edges": out, "withdrawing": owed })))
 }
 
 async fn save(state: &AppState, claims: &Claims, id: &str, body: SaveBody, previous: Vec<Uuid>) -> R {
@@ -130,13 +270,14 @@ async fn save(state: &AppState, claims: &Claims, id: &str, body: SaveBody, previ
         return Err(err(StatusCode::BAD_REQUEST, "请填写名称"));
     }
 
+    let _one = CHANGING.lock().await;
     // Push first: the first node's verdict on the definition decides whether it
     // is stored at all, so a definition nginx refuses never becomes a row.
     let mut results = Vec::new();
     let mut any_ok = false;
     for (i, sid) in body.server_ids.iter().enumerate() {
         let res = match state.agents.for_server(*sid).await {
-            Ok(a) => a.put(&format!("/plus/edge/{id}"), body.config.clone()).await.map_err(|e| pass("Edge", e)),
+            Ok(a) => a.put(&format!("/plus/edge/{id}"), stamped(&body.config)).await.map_err(|e| pass("Edge", e)),
             Err(e) => Err(err(StatusCode::BAD_GATEWAY, &format!("节点不可达：{e}"))),
         };
         match res {
@@ -156,9 +297,10 @@ async fn save(state: &AppState, claims: &Claims, id: &str, body: SaveBody, previ
     if !any_ok {
         return Err(err(StatusCode::BAD_GATEWAY, &format!("没有任何节点下发成功：{}", results[0]["error"].as_str().unwrap_or(""))));
     }
+    let mut left = Vec::new();
     for sid in previous.iter().filter(|s| !body.server_ids.contains(s)) {
-        if let Ok(a) = state.agents.for_server(*sid).await {
-            let _ = a.delete(&format!("/plus/edge/{id}")).await;
+        if !withdraw(state, id, &name, *sid).await {
+            left.push(*sid);
         }
     }
     sqlx::query(
@@ -174,8 +316,9 @@ async fn save(state: &AppState, claims: &Claims, id: &str, body: SaveBody, previ
     .execute(&state.db)
     .await
     .map_err(|e| internal_error("save edge site", e))?;
+    let _ = sqlx::query("DELETE FROM plus_edge_withdraw WHERE edge_id = $1 AND server_id = ANY($2)").bind(id).bind(&body.server_ids).execute(&state.db).await;
     audit(state, claims, None, "plus.edge.save", "edge", &name).await;
-    Ok(Json(json!({ "ok": true, "id": id, "nodes": results })))
+    Ok(Json(json!({ "ok": true, "id": id, "nodes": results, "unreachable": left })))
 }
 
 async fn create(State(state): State<AppState>, AdminUser(claims): AdminUser, Json(body): Json<SaveBody>) -> R {
@@ -190,13 +333,10 @@ async fn update(State(state): State<AppState>, AdminUser(claims): AdminUser, Pat
 
 async fn remove(State(state): State<AppState>, AdminUser(claims): AdminUser, Path(id): Path<String>) -> R {
     let r = row(&state, &claims, seg(&id)?).await?;
+    let _one = CHANGING.lock().await;
     let mut left = Vec::new();
     for sid in &r.server_ids {
-        let gone = match state.agents.for_server(*sid).await {
-            Ok(a) => a.delete(&format!("/plus/edge/{}", r.id)).await.is_ok(),
-            Err(_) => false,
-        };
-        if !gone {
+        if !withdraw(&state, &r.id, &r.name, *sid).await {
             left.push(*sid);
         }
     }
@@ -255,4 +395,25 @@ pub fn router() -> Router<AppState> {
         .route("/api/plus/edge/{id}", put(update).delete(remove))
         .route("/api/plus/edge/{id}/purge", post(purge))
         .route("/api/plus/edge/{id}/stats", get(stats))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_that_missed_an_update_is_noticed() {
+        let a = json!({ "name": "x", "backends": [{ "addr": "10.0.0.1:80", "weight": 1 }] });
+        let b = json!({ "backends": [{ "weight": 1, "addr": "10.0.0.1:80" }], "name": "x", "rev": "old" });
+        assert_eq!(rev_of(&a), rev_of(&b), "key order and the stamp itself do not count");
+        let c = json!({ "name": "x", "backends": [{ "addr": "10.0.0.2:80", "weight": 1 }] });
+        assert_ne!(rev_of(&a), rev_of(&c));
+
+        let node = |rev: Value| json!({ "edges": [{ "id": "e1", "rev": rev }] });
+        assert_eq!(held(&node(stamped(&a)["rev"].clone()), "e1", &b), Held::Current);
+        assert_eq!(held(&node(stamped(&a)["rev"].clone()), "e1", &c), Held::Old);
+        assert_eq!(held(&node(json!("")), "e1", &a), Held::Old);
+        assert_eq!(held(&node(Value::Null), "e1", &a), Held::Current);
+        assert_eq!(held(&node(Value::Null), "e2", &a), Held::Missing);
+    }
 }

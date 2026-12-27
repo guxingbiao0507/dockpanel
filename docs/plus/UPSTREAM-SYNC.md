@@ -37,6 +37,7 @@
 | `panel/agent/src/routes/nginx.rs` | 改名成功后：`crate::plus::vhost::on_site_renamed(&old_domain, new_domain);` | 站点改名时带走 Plus 设置 |
 | `panel/backend/src/main.rs` | `mod plus;` 与 `.merge(plus::router())` | 注册 `/api/plus/...` |
 | `panel/backend/src/main.rs` | `plus::init(&db).await;` | 启动时创建 Plus 自己的数据表（不动原版的迁移目录） |
+| 同上 | `tokio::spawn(plus::background(…));` | 后台补发节点错过的配置，检查计划任务和异地备份是否失败 |
 | `panel/backend/src/services/notifications.rs` | `crate::plus::notify::reshape(url, payload)` | 飞书 / 钉钉 / 企业微信机器人的消息格式 |
 | `panel/backend/src/routes/deploy.rs` | 部署前备份的结果存进 `pre_deploy`；失败恢复处用 `crate::plus::safety::pre_deploy_backup(&pre_deploy)` 代替查备份表 | 部署失败只恢复到这次部署之前，不用旧备份 |
 | `panel/backend/src/routes/{deploy,secrets}.rs` | 写入密钥处用 `crate::plus::safety::put_env(…)` 代替 `agent.put(…)` | 密钥合并进 `.env`，不整个替换 |
@@ -44,10 +45,14 @@
 | `panel/backend/src/routes/mail.rs` | `auto_create_mail_dns` 里的 `cf_mail_publish`、`pdns_mail_publish` | 添加邮件域名时不覆盖已有记录 |
 | `panel/backend/src/routes/dns.rs` | 增、改、删记录前读取现有记录处，三处 `crate::plus::dns::read_zone(get_resp).await?` | 读不到现有记录就不改 PowerDNS |
 | `panel/backend/src/services/{backup_scheduler,backup_policy_executor}.rs` | 写入 `backups` 成功后：`crate::plus::retention::record(…)` | 记下自动备份的来源 |
+| `panel/backend/src/services/backup_scheduler.rs` | 定时备份用 `post_long(…, BACKUP_OP_TIMEOUT_SECS)` 代替 `post` | 备份超过 60 秒的网站也能完成 |
+| `panel/backend/src/routes/sites.rs` | 删站前备份失败处：`crate::plus::safety::requires_backup(&headers)` | 页面要求“必须先备份”时，备份失败就不删 |
 | `panel/backend/src/services/auto_healer.rs` | 清理旧备份处：`WHERE bs.enabled AND …`、`retention::schedule_excess`、`retention::policy_excess` | 只清理自动产生的备份，暂停时不清理 |
 | `panel/backend/src/routes/git_deploys.rs` | 两处部署前备份用 `post_long(…, BACKUP_OP_TIMEOUT_SECS)` 代替 `post` | 大网站的备份不会做到一半被中断 |
 | `panel/agent/src/routes/backups.rs` | `SiteDbBody` 加 `reason`；`create` 里 `crate::plus::predeploy::on_created(…)` | 部署前的备份只留最近 3 份 |
 | `panel/agent/src/services/backups.rs` | `create_backup` 超时分支删掉写了一半的文件 | 不留没人认领的半份备份 |
+| `panel/agent/src/routes/files.rs` | 保存用 `crate::plus::own::write(…)`，新建后 `crate::plus::own::adopt(…)`；`services/files.rs` 里加了 `SitePath::give_to` | 在线编辑不改属主和权限，新文件归网站用户 |
+| `panel/agent/src/services/database_backup.rs` | MySQL 恢复的时限用 `crate::plus::DB_RESTORE_SECS` | 大数据库导入不会在 10 分钟时中断 |
 | `panel/agent/src/routes/wordpress.rs` | `crate::plus::wp::check(…)`、`crate::plus::wp::harden(…)` | 上传目录禁止运行 PHP 由 nginx 执行 |
 | `panel/frontend/src/main.tsx` | `import "./plus/i18n";`、`import { plusRoutes } …`、`{plusRoutes}` | 中文界面与页面路由 |
 | `panel/frontend/src/main.tsx` | `import LayoutShell from "./plus/bt/Shell";` | 宝塔风格界面（外壳入口；非宝塔风格时原样交给原版的 `LayoutShell`） |

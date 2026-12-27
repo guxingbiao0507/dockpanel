@@ -4,6 +4,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate } from "react-router-dom";
 import { api } from "../../../api";
+import { listAll } from "../../requests";
+import { JobLog } from "./BtSiteBackups";
 import { useAuth } from "../../../context/AuthContext";
 import {
   BtActions, BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtPage, BtRow, BtSearch, BtState, BtTable, BtTabs, BtToolbar,
@@ -22,7 +24,9 @@ const blankPolicy = (): PolicyForm => ({ name: "", schedule: "0 2 * * *", backup
 const formOf = (p: Policy): PolicyForm => ({ name: p.name, schedule: p.schedule, backup_sites: p.backup_sites, backup_databases: p.backup_databases, backup_volumes: p.backup_volumes, destination_id: p.destination_id || "", retention_count: p.retention_count, encrypt: p.encrypt, verify_after_backup: p.verify_after_backup, enabled: p.enabled, drill_enabled: p.drill_enabled, drill_schedule: p.drill_schedule });
 const bodyOf = (f: PolicyForm) => ({ ...f, name: f.name.trim(), destination_id: f.destination_id || null });
 
-const LIMIT = 300;
+// 接口一次最多给 200 条
+const PAGE = 200;
+const LIMIT = 1000;
 const size = (n: number) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(2)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 function Check({ checked, onChange, children }: { checked: boolean; onChange: (v: boolean) => void; children: ReactNode }) {
@@ -52,15 +56,23 @@ function BackupPage() {
   const [making, setMaking] = useState<"site" | "database" | null>(null);
   const [target, setTarget] = useState("");
   const [restoring, setRestoring] = useState<Row | null>(null);
+  const [job, setJob] = useState<{ id: string; name: string; done: boolean } | null>(null);
   const [removing, setRemoving] = useState<Row[] | null>(null);
   const [edit, setEdit] = useState<{ id: string | null; form: PolicyForm } | null>(null);
   const [removingPolicy, setRemovingPolicy] = useState<Policy | null>(null);
 
   const loadList = useCallback(async () => {
     try {
-      const d = await api.get<{ items: Row[]; total: number }>(`/backup-orchestrator/all?limit=${LIMIT}&offset=0${kind ? `&kind=${kind}` : ""}`);
-      setRows(d.items || []);
-      setTotal(d.total || 0);
+      const items: Row[] = [];
+      let count = 0;
+      for (let offset = 0; offset < LIMIT; offset += PAGE) {
+        const d = await api.get<{ items: Row[]; total: number }>(`/backup-orchestrator/all?limit=${PAGE}&offset=${offset}${kind ? `&kind=${kind}` : ""}`);
+        items.push(...(d.items || []));
+        count = d.total || 0;
+        if ((d.items || []).length < PAGE) break;
+      }
+      setRows(items);
+      setTotal(count);
     } catch (err) {
       setRows([]);
       setError(errText(err));
@@ -70,8 +82,8 @@ function BackupPage() {
   const loadPolicies = useCallback(() => api.get<Policy[]>("/backup-orchestrator/policies").then(setPolicies).catch((e) => { setPolicies([]); setError(errText(e)); }), []);
   const loadDests = useCallback(() => api.get<Destination[]>("/backup-destinations").then(setDests).catch(() => setDests([])), []);
   useEffect(() => {
-    api.get<Named[]>("/sites").then(setSites).catch(() => {});
-    api.get<Named[]>("/databases").then(setDbs).catch(() => {});
+    listAll<Named>("/sites").then(setSites).catch(() => {});
+    listAll<Named>("/databases").then(setDbs).catch(() => {});
     void loadDests();
   }, [loadDests]);
   useEffect(() => {
@@ -160,6 +172,10 @@ function BackupPage() {
         {error && <div className="mb-3"><BtNotice kind="error" onClose={() => setError("")}>{error}</BtNotice></div>}
         {ok && <div className="mb-3"><BtNotice kind="ok" onClose={() => setOk("")}>{ok}</BtNotice></div>}
 
+        {job && (
+          <div className="mb-9"><JobLog key={job.id} sseUrl={`/api/services/install/${job.id}/log`} title={job.done ? t(`恢复 ${job.name}：执行结束，结果见下方日志`, `Restoring ${job.name}: finished, see the log`) : t(`正在恢复 ${job.name}`, `Restoring ${job.name}`)}
+            onDone={() => setJob((j) => (j ? { ...j, done: true } : j))} onClose={() => setJob(null)} /></div>
+        )}
         {tab === "list" && (
           <>
             {health && (
@@ -309,8 +325,20 @@ function BackupPage() {
         <BtConfirm title={t("恢复备份", "Restore backup")} danger busy={busy} okText={t("恢复", "Restore")} onCancel={() => setRestoring(null)}
           onOk={async () => {
             const r = restoring;
-            await act(() => api.post(restoreUrl(r)), t(`${r.resource_name} 已从备份恢复`, `${r.resource_name} restored`), loadList);
-            setRestoring(null);
+            setBusy(true);
+            setError("");
+            setOk("");
+            try {
+              const d = await api.post<{ restore_id?: string }>(restoreUrl(r));
+              // 网站在后台恢复，成没成看日志；数据库和数据卷是恢复完才返回的
+              if (d.restore_id) setJob({ id: d.restore_id, name: r.resource_name, done: false });
+              else setOk(t(`${r.resource_name} 已从备份恢复`, `${r.resource_name} restored`));
+            } catch (err) {
+              setError(errText(err));
+            } finally {
+              setBusy(false);
+              setRestoring(null);
+            }
           }}>
           <p>{t(`确定用这份备份恢复${kindName(restoring.kind)}「${restoring.resource_name}」吗？它现在的内容会被备份里的内容覆盖，覆盖后不能撤销。`, `Restore ${restoring.resource_name} from this backup? Its current content is overwritten and this cannot be undone.`)}</p>
           <p className="mt-2 font-mono text-dark-200">{restoring.filename}　{when(restoring.created_at)}</p>

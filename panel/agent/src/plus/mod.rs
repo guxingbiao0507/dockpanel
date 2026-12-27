@@ -12,6 +12,7 @@ pub mod edge;
 pub mod guard;
 pub mod dbconf;
 pub mod offsite;
+pub mod own;
 pub mod ngx;
 pub mod pages;
 pub mod php;
@@ -30,6 +31,10 @@ use crate::routes::AppState;
 pub const VERSION: &str = "0.1.0";
 pub const ETC: &str = "/etc/dockpanel/plus";
 pub const VAR: &str = "/var/lib/dockpanel/plus";
+
+/// How long a MySQL dump may take to load. Upstream's ten minutes is less than a
+/// large shop needs when it is moved over.
+pub const DB_RESTORE_SECS: u64 = 3600;
 
 pub type ApiErr = (StatusCode, Json<serde_json::Value>);
 
@@ -89,6 +94,85 @@ pub fn write_if_changed(path: &str, bytes: &[u8], mode: u32) -> Result<bool, Str
         return Ok(false);
     }
     write_atomic(path, bytes, mode).map(|_| true)
+}
+
+/// A certificate and key put in place for a trial. nginx only sees them on a
+/// reload, so a change here needs one even when the config text is the same.
+pub struct CertPair {
+    files: Vec<(String, u32, Option<Vec<u8>>)>,
+    pub changed: bool,
+}
+
+impl CertPair {
+    /// Write the pair (an empty certificate leaves the files alone).
+    pub fn put(crt: &str, key: &str, cert_pem: &str, key_pem: &str) -> Result<Self, String> {
+        let mut me = Self { files: Vec::new(), changed: false };
+        if cert_pem.trim().is_empty() {
+            return Ok(me);
+        }
+        for (path, pem, mode) in [(crt, cert_pem, 0o644), (key, key_pem, 0o600)] {
+            me.files.push((path.to_string(), mode, std::fs::read(path).ok()));
+            match write_if_changed(path, format!("{}\n", pem.trim()).as_bytes(), mode) {
+                Ok(c) => me.changed |= c,
+                Err(e) => {
+                    me.undo();
+                    return Err(e);
+                }
+            }
+        }
+        Ok(me)
+    }
+
+    /// Put back what was there before.
+    pub fn undo(&self) {
+        for (path, mode, old) in &self.files {
+            match old {
+                Some(b) => {
+                    let _ = write_if_changed(path, b, *mode);
+                }
+                None => {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+    }
+}
+
+/// Put an nginx file and its certificate in place, keeping them only if nginx
+/// accepts both and reloads. The error is nginx's own, already cut to size.
+pub async fn install_nginx(conf: &str, text: &str, cert: &CertPair) -> Result<(), String> {
+    use crate::services::nginx as upstream;
+    let prev = std::fs::read_to_string(conf).ok();
+    if prev.as_deref() == Some(text) && !cert.changed {
+        return Ok(());
+    }
+    let undo = || {
+        upstream::restore_or_remove(conf, prev.as_deref());
+        cert.undo();
+    };
+    if let Err(e) = write_atomic(conf, text.as_bytes(), 0o644) {
+        undo();
+        return Err(e);
+    }
+    let refused = match upstream::test_config().await {
+        Ok(o) if o.success => None,
+        Ok(o) => {
+            let lines: Vec<&str> = o.stderr.lines().filter(|l| l.contains("[emerg]") || l.contains("[alert]")).collect();
+            let t = if lines.is_empty() { o.stderr.trim().to_string() } else { lines.join("\n") };
+            Some(format!("nginx 配置检查未通过，未做任何改动：\n{}", t.chars().take(2000).collect::<String>()))
+        }
+        Err(e) => Some(format!("无法运行 nginx -t：{e}")),
+    };
+    if let Some(why) = refused {
+        undo();
+        return Err(why);
+    }
+    if let Err(e) = upstream::reload().await {
+        undo();
+        let _ = upstream::reload().await;
+        return Err(format!("nginx 重载失败，已恢复：{e}"));
+    }
+    Ok(())
 }
 
 /// The last `max` bytes of a file as text, starting at a line boundary.
@@ -166,6 +250,7 @@ pub async fn startup() {
     }
     tokio::spawn(edge::health_loop());
     tokio::spawn(guard::log_trim_loop());
+    tokio::spawn(php::keep_running_loop());
     // Where a NAS gets mounted for off-site backups.
     let _ = std::fs::create_dir_all(offsite::NAS_ROOT);
     tokio::spawn(offsite::sync_loop());
@@ -197,6 +282,24 @@ mod tests {
         assert!(!write_if_changed(p, b"one", 0o600).unwrap());
         assert!(write_if_changed(p, b"two", 0o600).unwrap());
         assert_eq!(std::fs::read(p).unwrap(), b"two");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_certificate_counts_as_a_change_and_can_be_taken_back() {
+        let dir = std::env::temp_dir().join(format!("dpplus-cert-{}", std::process::id()));
+        let (crt, key) = (dir.join("a.crt"), dir.join("a.key"));
+        let (crt, key) = (crt.to_str().unwrap(), key.to_str().unwrap());
+        assert!(!CertPair::put(crt, key, "", "").unwrap().changed);
+        let first = CertPair::put(crt, key, "CERT A", "KEY A").unwrap();
+        assert!(first.changed);
+        assert!(!CertPair::put(crt, key, "CERT A\n", "KEY A").unwrap().changed);
+        let second = CertPair::put(crt, key, "CERT B", "KEY A").unwrap();
+        assert!(second.changed);
+        second.undo();
+        assert_eq!(std::fs::read_to_string(crt).unwrap(), "CERT A\n");
+        first.undo();
+        assert!(!std::path::Path::new(crt).exists() && !std::path::Path::new(key).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

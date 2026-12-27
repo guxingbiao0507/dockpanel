@@ -8,11 +8,13 @@
 mod btimport;
 pub mod dns;
 mod edge;
+mod jobs;
 mod offsite;
 pub mod notify;
 mod presets;
 pub mod retention;
 pub mod safety;
+mod watch;
 
 use axum::{
     extract::{Path, Query, State},
@@ -92,13 +94,16 @@ async fn vhost_get(State(state): State<AppState>, AdminUser(claims): AdminUser, 
 async fn vhost_put(State(state): State<AppState>, AdminUser(claims): AdminUser, Path(id): Path<Uuid>, Json(body): Json<Value>) -> R {
     let (domain, agent) = site_agent(&state, id, &claims).await?;
     // Switching to a legacy PHP may pull an image first.
-    let out = agent
-        .put_long(&format!("/plus/vhost/{domain}"), body, 1800)
-        .await
-        .map_err(|e| pass("Site additions", e))?;
-    let on: Option<(Uuid,)> = sqlx::query_as("SELECT server_id FROM sites WHERE id = $1").bind(id).fetch_optional(&state.db).await.unwrap_or(None);
-    audit(&state, &claims, on.map(|s| s.0), "plus.vhost.update", "site", &domain).await;
-    Ok(Json(out))
+    jobs::run(claims.sub, async move {
+        let out = agent
+            .put_long(&format!("/plus/vhost/{domain}"), body, 1800)
+            .await
+            .map_err(|e| pass("Site additions", e))?;
+        let on: Option<(Uuid,)> = sqlx::query_as("SELECT server_id FROM sites WHERE id = $1").bind(id).fetch_optional(&state.db).await.unwrap_or(None);
+        audit(&state, &claims, on.map(|s| s.0), "plus.vhost.update", "site", &domain).await;
+        Ok(Json(out))
+    })
+    .await
 }
 
 async fn vhost_preview(State(state): State<AppState>, AdminUser(claims): AdminUser, Path(id): Path<Uuid>, Json(body): Json<Value>) -> R {
@@ -274,10 +279,13 @@ async fn pages_remove(State(state): State<AppState>, AdminUser(claims): AdminUse
 
 /// A build may pull an image and run `npm install`, hence the long wait.
 async fn pages_deploy(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
-    let id = seg(&id)?;
-    let out = agent.post_long(&format!("/plus/pages/{id}/deploy"), Some(body), 2400).await.map_err(|e| pass("Pages", e))?;
-    audit(&state, &claims, Some(server_id), "plus.pages.deploy", "pages", id).await;
-    Ok(Json(out))
+    let id = seg(&id)?.to_string();
+    jobs::run(claims.sub, async move {
+        let out = agent.post_long(&format!("/plus/pages/{id}/deploy"), Some(body), 2400).await.map_err(|e| pass("Pages", e))?;
+        audit(&state, &claims, Some(server_id), "plus.pages.deploy", "pages", &id).await;
+        Ok(Json(out))
+    })
+    .await
 }
 
 async fn pages_rollback(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path((id, n)): Path<(String, u64)>) -> R {
@@ -335,16 +343,22 @@ async fn workers_list(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScop
 
 /// Builds an image on first use, which can take many minutes.
 async fn workers_runtime_install(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope) -> R {
-    let out = agent.post_long("/plus/workers-runtime/install", None, 3300).await.map_err(|e| pass("Workers", e))?;
-    audit(&state, &claims, Some(server_id), "plus.workers.runtime", "workers", "runtime").await;
-    Ok(Json(out))
+    jobs::run(claims.sub, async move {
+        let out = agent.post_long("/plus/workers-runtime/install", None, 3300).await.map_err(|e| pass("Workers", e))?;
+        audit(&state, &claims, Some(server_id), "plus.workers.runtime", "workers", "runtime").await;
+        Ok(Json(out))
+    })
+    .await
 }
 
 async fn workers_save(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(name): Path<String>, Json(body): Json<Value>) -> R {
-    let name = seg(&name)?;
-    let out = agent.put_long(&format!("/plus/workers/{name}"), body, 300).await.map_err(|e| pass("Workers", e))?;
-    audit(&state, &claims, Some(server_id), "plus.workers.deploy", "workers", name).await;
-    Ok(Json(out))
+    let name = seg(&name)?.to_string();
+    jobs::run(claims.sub, async move {
+        let out = agent.put_long(&format!("/plus/workers/{name}"), body, 300).await.map_err(|e| pass("Workers", e))?;
+        audit(&state, &claims, Some(server_id), "plus.workers.deploy", "workers", &name).await;
+        Ok(Json(out))
+    })
+    .await
 }
 
 async fn workers_remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(name): Path<String>) -> R {
@@ -366,31 +380,41 @@ async fn workers_trigger(State(state): State<AppState>, AdminUser(claims): Admin
 }
 
 async fn workers_rollback(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path((name, n)): Path<(String, u64)>) -> R {
-    let name = seg(&name)?;
-    let out = agent.post_long(&format!("/plus/workers/{name}/rollback/{n}"), None, 300).await.map_err(|e| pass("Workers", e))?;
-    audit(&state, &claims, Some(server_id), "plus.workers.rollback", "workers", name).await;
-    Ok(Json(out))
+    let name = seg(&name)?.to_string();
+    jobs::run(claims.sub, async move {
+        let out = agent.post_long(&format!("/plus/workers/{name}/rollback/{n}"), None, 300).await.map_err(|e| pass("Workers", e))?;
+        audit(&state, &claims, Some(server_id), "plus.workers.rollback", "workers", &name).await;
+        Ok(Json(out))
+    })
+    .await
 }
 
 /// The Cloudflare token in the body is forwarded to the node for this one
 /// deploy and is neither stored nor logged here.
 async fn workers_cloudflare(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(name): Path<String>, Json(body): Json<Value>) -> R {
-    let name = seg(&name)?;
-    let out = agent.post_long(&format!("/plus/workers/{name}/cloudflare"), Some(body), 1000).await.map_err(|e| pass("Cloudflare", e))?;
-    audit(&state, &claims, Some(server_id), "plus.workers.cloudflare", "workers", name).await;
-    Ok(Json(out))
+    let name = seg(&name)?.to_string();
+    jobs::run(claims.sub, async move {
+        let out = agent.post_long(&format!("/plus/workers/{name}/cloudflare"), Some(body), 1000).await.map_err(|e| pass("Cloudflare", e))?;
+        audit(&state, &claims, Some(server_id), "plus.workers.cloudflare", "workers", &name).await;
+        Ok(Json(out))
+    })
+    .await
 }
 
 async fn pages_cloudflare(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
-    let id = seg(&id)?;
-    let out = agent.post_long(&format!("/plus/pages/{id}/cloudflare"), Some(body), 1000).await.map_err(|e| pass("Cloudflare", e))?;
-    audit(&state, &claims, Some(server_id), "plus.pages.cloudflare", "pages", id).await;
-    Ok(Json(out))
+    let id = seg(&id)?.to_string();
+    jobs::run(claims.sub, async move {
+        let out = agent.post_long(&format!("/plus/pages/{id}/cloudflare"), Some(body), 1000).await.map_err(|e| pass("Cloudflare", e))?;
+        audit(&state, &claims, Some(server_id), "plus.pages.cloudflare", "pages", &id).await;
+        Ok(Json(out))
+    })
+    .await
 }
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/plus/info", get(info))
+        .route("/api/plus/jobs/{id}", get(jobs::status))
         .route("/api/plus/rewrite-presets", get(rewrite_presets))
         .route("/api/plus/vhosts", get(vhost_list))
         .route("/api/plus/sites/{id}/vhost", get(vhost_get).put(vhost_put))
@@ -431,10 +455,34 @@ pub fn router() -> Router<AppState> {
 /// Tables the fork owns. Created here, idempotently, so that upstream's
 /// migration directory (and its pinned count) stays untouched.
 pub async fn init(db: &sqlx::PgPool) {
-    for ddl in [edge::DDL, btimport::DDL, retention::DDL] {
+    for ddl in [edge::DDL, edge::DDL_WITHDRAW, btimport::DDL, retention::DDL, watch::DDL] {
         if let Err(e) = sqlx::query(ddl).execute(db).await {
             tracing::error!("plus: could not prepare a table: {e}");
         }
+    }
+}
+
+/// Work the panel does on its own: bring nodes that missed an update up to date,
+/// and report what failed on them.
+pub async fn background(db: sqlx::PgPool, agents: crate::services::agent::AgentRegistry, mut stop: tokio::sync::broadcast::Receiver<()>) {
+    let mut round = 0u32;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+            _ = stop.recv() => return,
+        }
+        // On its own task, so that a panic costs one round and not the loop.
+        let (db, agents) = (db.clone(), agents.clone());
+        let done = tokio::spawn(async move {
+            edge::reconcile(&db, &agents).await;
+            if round % 5 == 0 {
+                watch::check(&db, &agents).await;
+            }
+        });
+        if let Err(e) = done.await {
+            tracing::error!("plus: a background round failed: {e}");
+        }
+        round = round.wrapping_add(1);
     }
 }
 

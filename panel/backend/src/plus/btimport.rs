@@ -16,10 +16,14 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::{audit, pass, R};
-use crate::auth::{AdminUser, AuthUser, ServerScope};
+use crate::auth::{AdminUser, AuthUser, Claims, ServerScope};
 use crate::error::ApiError;
 use crate::routes::{databases, sites};
+use crate::services::agent::{AgentError, AgentHandle};
 use crate::AppState;
+
+/// A little more than the node allows a dump (`DB_RESTORE_SECS` there).
+const DB_LOAD_SECS: u64 = 3700;
 
 const NATIVE_PHP: &[&str] = &["8.1", "8.2", "8.3", "8.4", "8.5"];
 const LEGACY_PHP: &[&str] = &["5.6", "7.0", "7.1", "7.2", "7.3", "7.4", "8.0"];
@@ -261,13 +265,13 @@ fn db_name(orig: &str) -> String {
 
 /// POST /api/plus/bt/import-site — create one site from the bundle, with its
 /// aliases, rewrite rules, proxies, certificate, files and chosen databases.
-async fn import_site(
-    State(state): State<AppState>,
-    AdminUser(claims): AdminUser,
-    ServerScope(server_id, agent): ServerScope,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> R {
+async fn import_site(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, headers: HeaderMap, Json(body): Json<Value>) -> R {
+    // A site of some size takes far longer than one request may: files alone can
+    // be an hour, and every database comes on top.
+    super::jobs::run(claims.sub, import_site_now(state, claims, server_id, agent, headers, body)).await
+}
+
+async fn import_site_now(state: AppState, claims: Claims, server_id: Uuid, agent: AgentHandle, headers: HeaderMap, body: Value) -> R {
     let dir = dir_of(&body)?;
     let name = body["site"].as_str().unwrap_or("").to_string();
     let with_files = body["with_files"] != false;
@@ -407,10 +411,16 @@ async fn import_site(
                 continue;
             }
         };
-        let imp: databases::ImportDbRequest = match serde_json::from_value(json!({ "filename": filename })) {
-            Ok(i) => i,
-            Err(_) => continue,
+        // Straight to the node, not through the panel's import handler: that one
+        // gives up after 270 s, which a large dump outlasts.
+        let secret = match databases::credentials(State(state.clone()), AuthUser(claims.clone()), Path(db.id)).await {
+            Ok(Json(c)) => c["password"].as_str().unwrap_or("").to_string(),
+            Err(e) => {
+                steps.bad("数据库", format!("{orig}：库已创建，但读不到它的密码：{}", why(e)));
+                continue;
+            }
         };
+        let load = json!({ "container_name": format!("dockpanel-db-{target}"), "db_type": "mysql", "user": target, "password": secret });
         // A fresh MySQL container needs a moment before it accepts logins.
         let mut last = String::new();
         let mut done = false;
@@ -418,16 +428,20 @@ async fn import_site(
             if attempt > 0 {
                 tokio::time::sleep(std::time::Duration::from_secs(10)).await;
             }
-            let i = databases::ImportDbRequest { filename: imp.filename.clone() };
-            match databases::import(State(state.clone()), AuthUser(claims.clone()), Path(db.id), headers.clone(), Json(i)).await {
+            let began = std::time::Instant::now();
+            match agent.post_long(&format!("/db-backups/{target}/restore/{filename}"), Some(load.clone()), DB_LOAD_SECS).await {
                 Ok(_) => {
                     done = true;
                     break;
                 }
                 Err(e) => {
-                    let gone = e.0 == StatusCode::GATEWAY_TIMEOUT;
-                    last = why(e);
-                    if gone {
+                    last = match e {
+                        AgentError::Status(_, body) => serde_json::from_str::<Value>(&body).ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or(body),
+                        other => other.to_string(),
+                    };
+                    // Not the slow start of a new container: loading it again would
+                    // only repeat the failure, or run into a load still going on.
+                    if began.elapsed().as_secs() > 60 {
                         break;
                     }
                 }

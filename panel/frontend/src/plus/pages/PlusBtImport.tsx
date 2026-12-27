@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../../api";
+import { longJob } from "../requests";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { useServer } from "../../context/ServerContext";
 import { Badge, Btn, Card, Field, Notice, Page, Toggle, errText, monoCls, useLoad } from "../ui";
@@ -91,7 +92,7 @@ export default function PlusBtImport() {
       setBusy("site:" + s.name);
       try {
         const databases = Object.entries(dbPick).filter(([, site]) => site === s.name).map(([d]) => d);
-        const r = await api.post<Result>("/plus/bt/import-site", { dir: info.dir, site: s.name, with_files: withFiles, rewrite_db_config: rewriteDb, databases });
+        const r = await longJob(api.post<Result>("/plus/bt/import-site", { dir: info.dir, site: s.name, with_files: withFiles, rewrite_db_config: rewriteDb, databases }));
         setResults((old) => ({ ...old, [s.name]: r }));
       } catch (e) { setResults((old) => ({ ...old, [s.name]: { ok: false, steps: [{ step: "导入", ok: false, detail: errText(e) }] } })); }
     }

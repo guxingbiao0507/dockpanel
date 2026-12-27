@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { api } from "../../api";
+import { longJob } from "../requests";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { useServer } from "../../context/ServerContext";
 import CfDialog from "../CfDialog";
@@ -46,7 +47,7 @@ export default function PlusPages() {
   const onFile = async (f: File | undefined) => {
     if (!f || !uploadFor) return;
     if (f.size > 96 * 1024 * 1024) { setError("zip 超过 96MB 上限，请改用 Git 方式发布。"); return; }
-    await act("deploy" + uploadFor, async () => api.post(`/plus/pages/${uploadFor}/deploy`, { zip_b64: await toBase64(f), note: f.name }), "发布成功，已上线。");
+    await act("deploy" + uploadFor, async () => longJob(api.post(`/plus/pages/${uploadFor}/deploy`, { zip_b64: await toBase64(f), note: f.name })), "发布成功，已上线。");
     if (fileRef.current) fileRef.current.value = "";
   };
 
@@ -80,7 +81,7 @@ export default function PlusPages() {
         <Card key={p.id} title={p.name} hint={p.domains.join("　")}
           actions={<>
             <Btn kind="ghost" disabled={!!busy} onClick={() => { setUploadFor(p.id); setTimeout(() => fileRef.current?.click(), 0); }}>{busy === "deploy" + p.id ? "发布中…" : "上传 zip 发布"}</Btn>
-            {p.git_url && <Btn disabled={!!busy} onClick={() => act("git" + p.id, () => api.post(`/plus/pages/${p.id}/deploy`, {}), "已从仓库发布并上线。")}>{busy === "git" + p.id ? "构建中…" : "从 Git 发布"}</Btn>}
+            {p.git_url && <Btn disabled={!!busy} onClick={() => act("git" + p.id, () => longJob(api.post(`/plus/pages/${p.id}/deploy`, {})), "已从仓库发布并上线。")}>{busy === "git" + p.id ? "构建中…" : "从 Git 发布"}</Btn>}
             {!!current && <Btn kind="ghost" onClick={() => setCf(p)}>发布到 Cloudflare</Btn>}
             <Btn kind="ghost" onClick={() => { setEdit(p); setMsg(""); }}>设置</Btn>
             <Btn kind="danger" onClick={() => setRemoving(p)}>删除</Btn>

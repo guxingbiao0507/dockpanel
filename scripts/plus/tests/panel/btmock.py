@@ -14,14 +14,17 @@ os.makedirs(ROOT + '/backup/site', exist_ok=True); os.makedirs(ROOT + '/backup/d
 SHOP, OLD = 'apishop-%s.dockpanel.test' % TAG, 'apiold-%s.dockpanel.test' % TAG
 DB1, DB2 = 'api_shop_' + TAG, 'api_old_' + TAG
 
-def tgz(path, files):
+def tgz(path, files, folder='.'):
+    """和 tar 命令打出来的一样：先是目录本身，再是里面的文件。"""
     with tarfile.open(path, 'w:gz') as t:
+        d = tarfile.TarInfo(folder); d.type = tarfile.DIRTYPE; d.mode = 0o755; t.addfile(d)
         for name, data in files.items():
-            b = data.encode(); i = tarfile.TarInfo('./' + name); i.size = len(b); i.mode = 0o644; t.addfile(i, io.BytesIO(b))
+            b = data.encode(); i = tarfile.TarInfo(folder + '/' + name); i.size = len(b); i.mode = 0o644; t.addfile(i, io.BytesIO(b))
 
 # 站点一：有两份现成的备份（应取较新的一份），数据库备份是宝塔 11 的 .sql.zip
 tgz(ROOT + '/backup/site/shop_old.tar.gz', {'index.php': '<?php echo "STALE";'})
-tgz(ROOT + '/backup/site/shop_new.tar.gz', {'index.php': '<?php echo "API-SHOP php=" . PHP_VERSION . " path=" . ($_GET["s"] ?? "-");', 'static/a.txt': 'asset-ok'})
+# 宝塔的计划任务备份把站点目录本身也打进包里，文件都在「站点目录名/」下面
+tgz(ROOT + '/backup/site/shop_new.tar.gz', {'index.php': '<?php echo "API-SHOP php=" . PHP_VERSION . " path=" . ($_GET["s"] ?? "-");', 'static/a.txt': 'asset-ok'}, SHOP)
 with zipfile.ZipFile(ROOT + '/backup/database/shop.sql.zip', 'w') as z:
     z.writestr(DB1 + '_2026-12-25_mysql_data.sql', "CREATE TABLE goods (id INT PRIMARY KEY, name VARCHAR(50)) DEFAULT CHARSET=utf8mb4;\nINSERT INTO goods VALUES (1,'茶叶'),(2,'瓷器');\n")
 subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '30', '-subj', '/CN=' + SHOP,

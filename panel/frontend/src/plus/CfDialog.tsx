@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api";
+import { longJob } from "./requests";
 import { Btn, Card, Field, Notice, errText, inputCls, monoCls } from "./ui";
 
 /** Publish to the user's own Cloudflare account. The token is sent for this
@@ -19,7 +20,7 @@ export default function CfDialog({ kind, target, title, onClose }: { kind: "work
       let opts: unknown = {};
       if (options.trim()) { try { opts = JSON.parse(options); } catch { throw new Error("高级选项不是合法的 JSON"); } }
       localStorage.setItem("dpplus-cf-account", account.trim());
-      const r = await api.post<{ url?: string; detail?: string }>(`/plus/${kind}/${target}/cloudflare`, { api_token: token.trim(), account_id: account.trim(), project: project.trim(), options: opts });
+      const r = await longJob(api.post<{ url?: string; detail?: string }>(`/plus/${kind}/${target}/cloudflare`, { api_token: token.trim(), account_id: account.trim(), project: project.trim(), options: opts }));
       setDone(r);
     } catch (e) { setError(errText(e)); } finally { setBusy(false); }
   };

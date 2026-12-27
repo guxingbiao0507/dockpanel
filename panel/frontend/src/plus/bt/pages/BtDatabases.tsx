@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../../api";
+import { listAll } from "../../requests";
 import {
   BtActions, BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtPage, BtRow, BtSearch, BtTable, BtTabs, BtToolbar,
   errText, localTime, useT, type BtColumn,
@@ -150,7 +151,7 @@ export default function BtDatabases() {
 
   const load = useCallback(async () => {
     try {
-      const [d, s] = await Promise.all([api.get<Database[]>("/databases"), api.get<Site[]>("/sites").catch(() => [] as Site[])]);
+      const [d, s] = await Promise.all([listAll<Database>("/databases"), listAll<Site>("/sites").catch(() => [] as Site[])]);
       setDbs(d);
       setSites(s);
       setError("");
@@ -236,11 +237,12 @@ export default function BtDatabases() {
         failed.push(`${d.name}：${errText(err)}`);
       }
     }
+    // 先刷新列表再写结果：刷新成功会清掉错误提示
+    await load();
     setBusy(false);
     setRemoving(null);
     if (failed.length) setError(t(`${list.length - failed.length} 个已删除，${failed.length} 个失败 — ${failed.join("；")}`, `${list.length - failed.length} deleted, ${failed.length} failed — ${failed.join("; ")}`));
     else setOk(t(`已删除 ${list.length} 个数据库`, `Deleted ${list.length} database(s)`));
-    load();
   };
 
   return (

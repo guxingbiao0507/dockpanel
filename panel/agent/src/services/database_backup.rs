@@ -562,7 +562,7 @@ pub async fn restore_mysql(
         .map_err(|e| format!("Failed to spawn docker exec: {e}"))?;
 
     let result = tokio::time::timeout(
-        std::time::Duration::from_secs(600),
+        std::time::Duration::from_secs(crate::plus::DB_RESTORE_SECS),
         async {
             // Fail the restore if decompression did not complete cleanly — a truncated
             // .gz that ends on a statement boundary otherwise imports partially and the

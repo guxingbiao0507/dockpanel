@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
 import { api } from "../../../api";
+import { listAll } from "../../requests";
 import { useAuth } from "../../../context/AuthContext";
 import {
   BtActions, BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtPage, BtRow, BtSearch, BtState, BtTable, BtTabs, BtToolbar,
@@ -57,7 +58,7 @@ export default function BtSecrets() {
     if (!isAdmin) return;
     void load();
     // 网站列表读不到不影响密钥库本身，只是选不了关联网站
-    api.get<{ id: string; domain: string }[]>("/sites").then((s) => setSites(s.map(({ id, domain }) => ({ id, domain })))).catch(() => {});
+    listAll<{ id: string; domain: string }>("/sites").then((s) => setSites(s.map(({ id, domain }) => ({ id, domain })))).catch(() => {});
     return () => { current.current = ""; };
   }, [isAdmin, load]);
 

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../../api";
+import { listAll } from "../../requests";
 import { useAuth } from "../../../context/AuthContext";
 import { BtCard, BtGauge, BtNotice, BtPage, errText, useT } from "../kit";
 import { btFeatured } from "../menu";
@@ -51,8 +52,8 @@ export default function BtHome() {
   }, [isAdmin]);
 
   useEffect(() => {
-    api.get<unknown[]>("/sites").then((l) => setCounts((c) => ({ ...c, sites: l.length }))).catch(() => {});
-    api.get<unknown[]>("/databases").then((l) => setCounts((c) => ({ ...c, dbs: l.length }))).catch(() => {});
+    listAll("/sites").then((l) => setCounts((c) => ({ ...c, sites: l.length }))).catch(() => {});
+    listAll("/databases").then((l) => setCounts((c) => ({ ...c, dbs: l.length }))).catch(() => {});
     if (isAdmin) api.get<{ total: number; running: number }>("/dashboard/docker").then((d) => setCounts((c) => ({ ...c, docker: d }))).catch(() => {});
   }, [isAdmin]);
 

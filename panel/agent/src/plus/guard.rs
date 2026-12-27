@@ -108,7 +108,8 @@ fn unit_text(g: &Guard) -> String {
         s.push_str(&format!("WorkingDirectory={}\n", g.cwd));
     }
     for e in &g.env {
-        s.push_str(&format!("Environment={}\n", quote(e)));
+        // systemd expands `$` in ExecStart only; here `$$` would stay two characters.
+        s.push_str(&format!("Environment={}\n", quote(e).replace("$$", "$")));
     }
     s.push_str(&format!("ExecStart=/bin/bash -c {}\n", quote(g.command.trim())));
     s.push_str(&format!("Restart=always\nRestartSec={}\nKillMode=control-group\nTimeoutStopSec=30\n", g.restart_secs));

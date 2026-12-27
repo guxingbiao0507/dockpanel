@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../../api";
+import { longJob } from "../../requests";
 import { useAuth } from "../../../context/AuthContext";
 import { BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtRow, BtState, errText, localTime, useT } from "../kit";
 import { MORE_TABS, SiteMore } from "./BtSiteMore";
@@ -104,6 +105,7 @@ export function SiteSettings({ site, onClose, onChanged, inline }: { site: Site;
   const [vhostErr, setVhostErr] = useState("");
   const [presets, setPresets] = useState<Preset[]>([]);
   const [editProxy, setEditProxy] = useState<number | null>(null);
+  const [ask, setAsk] = useState<{ title: string; text: string; ok: string; run: () => Promise<unknown> } | null>(null);
   const [preview, setPreview] = useState("");
 
   const run = async (key: string, fn: () => Promise<unknown>, ok: string, after?: () => void) => {
@@ -155,7 +157,7 @@ export function SiteSettings({ site, onClose, onChanged, inline }: { site: Site;
   const setWaf = (patch: Partial<Waf>) => cfg && set({ waf: { ...cfg.waf, ...patch } });
   const setPhpOpt = (patch: Partial<PhpOpts>) => cfg && set({ php: { ...cfg.php, ...patch } });
   const setProxy = (i: number, patch: Partial<ProxyRule>) => cfg && set({ proxies: cfg.proxies.map((p, k) => (k === i ? { ...p, ...patch } : p)) });
-  const saveVhost = (next?: VhostPlus) => run("vhost", async () => { await api.put(`/plus/sites/${id}/vhost`, next || cfg); await loadVhost(); setPreview(""); }, t("已保存并生效。", "Saved and applied."));
+  const saveVhost = (next?: VhostPlus) => run("vhost", async () => { await longJob(api.put(`/plus/sites/${id}/vhost`, next || cfg)); await loadVhost(); setPreview(""); }, t("已保存并生效。", "Saved and applied."));
   const saveBtn = (
     <BtBtn kind="primary" disabled={busy === "vhost" || !vhost?.live} onClick={() => saveVhost()} title={vhost && !vhost.live ? t("站点已停止，先启动站点再改", "Start the site first") : undefined}>
       {busy === "vhost" ? t("保存中…", "Saving…") : t("保存", "Save")}
@@ -256,7 +258,11 @@ export function SiteSettings({ site, onClose, onChanged, inline }: { site: Site;
                 <thead><tr><th>{t("加密访问的路径", "Protected path")}</th><th style={{ textAlign: "right" }}>{t("操作", "Actions")}</th></tr></thead>
                 <tbody>
                   {(prot?.paths || []).map((p) => (
-                    <tr key={p}><td className="font-mono">{p}</td><td style={{ textAlign: "right" }}><button type="button" className="bt-link bt-link-danger" onClick={() => run("prot", () => api.post(`/sites/${id}/password-protect/remove`, { path: p }), t(`已取消 ${p} 的密码访问`, `Removed protection on ${p}`), loadProt)}>{t("删除", "Delete")}</button></td></tr>
+                    <tr key={p}><td className="font-mono">{p}</td><td style={{ textAlign: "right" }}><button type="button" className="bt-link bt-link-danger" onClick={() => setAsk({
+                      title: t("取消密码访问", "Remove protection"), ok: t("取消保护", "Remove"),
+                      text: t(`取消后，任何人不用密码就能访问 ${p}。确定吗？`, `Anyone will be able to open ${p} without a password. Continue?`),
+                      run: () => run("prot", () => api.post(`/sites/${id}/password-protect/remove`, { path: p }), t(`已取消 ${p} 的密码访问`, `Removed protection on ${p}`), loadProt),
+                    })}>{t("删除", "Delete")}</button></td></tr>
                   ))}
                   {(prot?.paths || []).length === 0 && empty(2, prot === null, t("没有设置密码访问", "No protected paths"))}
                 </tbody>
@@ -344,7 +350,11 @@ export function SiteSettings({ site, onClose, onChanged, inline }: { site: Site;
                 <tbody>
                   {(redirects || []).map((r) => (
                     <tr key={r.source}><td className="font-mono">{r.source}</td><td className="font-mono">{r.target}</td><td>{r.type}</td>
-                      <td style={{ textAlign: "right" }}><button type="button" className="bt-link bt-link-danger" onClick={() => run("rd", () => api.post(`/sites/${id}/redirects/remove`, { source: r.source }), t("重定向已删除", "Redirect removed"), loadRedirects)}>{t("删除", "Delete")}</button></td></tr>
+                      <td style={{ textAlign: "right" }}><button type="button" className="bt-link bt-link-danger" onClick={() => setAsk({
+                        title: t("删除重定向", "Delete redirect"), ok: t("删除", "Delete"),
+                        text: t(`确定删除 ${r.source} → ${r.target} 这条重定向吗？立即生效。`, `Delete the redirect ${r.source} → ${r.target}? It takes effect at once.`),
+                        run: () => run("rd", () => api.post(`/sites/${id}/redirects/remove`, { source: r.source }), t("重定向已删除", "Redirect removed"), loadRedirects),
+                      })}>{t("删除", "Delete")}</button></td></tr>
                   ))}
                   {(redirects || []).length === 0 && empty(4, redirects === null, t("没有重定向", "No redirects"))}
                 </tbody>
@@ -396,7 +406,11 @@ export function SiteSettings({ site, onClose, onChanged, inline }: { site: Site;
                           <span className="bt-actions">
                             <button type="button" className="bt-link" onClick={() => setEditProxy(i)}>{t("编辑", "Edit")}</button>
                             <span className="bt-actions-sep" aria-hidden="true">|</span>
-                            <button type="button" className="bt-link bt-link-danger" onClick={() => saveVhost({ ...cfg!, proxies: cfg!.proxies.filter((_, k) => k !== i) })}>{t("删除", "Delete")}</button>
+                            <button type="button" className="bt-link bt-link-danger" onClick={() => setAsk({
+                              title: t("删除反向代理", "Delete proxy"), ok: t("删除", "Delete"),
+                              text: t(`确定删除 ${x.path} → ${x.target} 这条反向代理吗？立即生效，访问 ${x.path} 不会再转发。`, `Delete the proxy ${x.path} → ${x.target}? It takes effect at once.`),
+                              run: () => saveVhost({ ...cfg!, proxies: cfg!.proxies.filter((_, k) => k !== i) }),
+                            })}>{t("删除", "Delete")}</button>
                           </span>
                         </td></tr>
                     ))}
@@ -510,10 +524,15 @@ export function SiteSettings({ site, onClose, onChanged, inline }: { site: Site;
       {t(`确定删除域名 ${dropAlias} 吗？删除后用它打不开这个站点，站点文件不受影响。`, `Remove ${dropAlias}? The site stops answering on it; files are kept.`)}
     </BtConfirm>
   );
-  if (inline) return <><BtCard>{body}</BtCard>{confirm}</>;
+  const asking = ask && (
+    <BtConfirm title={ask.title} danger busy={!!busy} okText={ask.ok} onCancel={() => setAsk(null)} onOk={async () => { await ask.run(); setAsk(null); }}>
+      <p>{ask.text}</p>
+    </BtConfirm>
+  );
+  if (inline) return <><BtCard>{body}</BtCard>{confirm}{asking}</>;
   return (
     <><BtDialog title={t(`站点修改[${site.domain}] -- 添加时间[${day(site.created_at)}]`, `Site settings [${site.domain}] — added ${day(site.created_at)}`)} onClose={onClose} width={920}>
       {body}
-    </BtDialog>{confirm}</>
+    </BtDialog>{confirm}{asking}</>
   );
 }

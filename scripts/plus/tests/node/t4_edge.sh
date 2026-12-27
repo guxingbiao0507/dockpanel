@@ -20,6 +20,11 @@ has "状态接口显示故障原因" "$(ag GET /plus/edge)" '"down":true'
 (cd $W/b && exec python3 -m http.server 18802 --bind 127.0.0.1 >/dev/null 2>&1) & PB=$!; sleep 8
 hasnt "恢复后自动取消 down" "$(cat /etc/nginx/conf.d/dpplus-edge-$LB.conf)" ' down;'
 O=$(hit $H 20); has "恢复后重新分发" "$O" 'B'
+kill $PB; sleep 9; has "再次摘除" "$(cat /etc/nginx/conf.d/dpplus-edge-$LB.conf)" ' down;'
+systemctl restart dockpanel-agent; for i in $(seq 1 30); do sleep 1; [ "$(ag GET /plus/edge | tail -1)" = 200 ] && break; done
+(cd $W/b && exec python3 -m http.server 18802 --bind 127.0.0.1 >/dev/null 2>&1) & PB=$!; sleep 9
+hasnt "代理程序重启期间恢复的后端也会放回来" "$(cat /etc/nginx/conf.d/dpplus-edge-$LB.conf)" ' down;'
+O=$(hit $H 20); has "代理程序重启后重新分发" "$O" 'B'
 
 echo "[3] CDN 缓存"
 R=$(agp /plus/edge/$CDN "{\"name\":\"实验CDN\",\"kind\":\"cdn\",\"domains\":[\"$C\"],\"backends\":[{\"addr\":\"127.0.0.1:18801\"}],\"health\":{\"enabled\":false},\"cache\":{\"enabled\":true,\"default_minutes\":0,\"rules\":[{\"exts\":[\"jpg\",\"png\"],\"minutes\":60}]}}"); has "创建" "$R" '"ok":true'

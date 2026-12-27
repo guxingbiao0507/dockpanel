@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
+import { listAll } from "../../requests";
 import { UPLOAD_MAX_FILE_BYTES } from "../../../constants";
 import {
   BtActions, BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtPage, BtRow, BtSearch, BtTable, BtToolbar,
@@ -86,7 +87,7 @@ export default function BtFiles() {
   const go = useCallback((id: string, path: string) => navigate(`/sites/${id}/files${path === ROOT ? "" : `?path=${encodeURIComponent(path)}`}`), [navigate]);
 
   useEffect(() => {
-    api.get<Site[]>("/sites").then(setSites).catch((e) => { setSites([]); setError(errText(e)); });
+    listAll<Site>("/sites").then(setSites).catch((e) => { setSites([]); setError(errText(e)); });
   }, []);
   // 从菜单进来时没有站点：回到上次看的那个，没有就用第一个
   useEffect(() => {

@@ -257,10 +257,30 @@ pub async fn ensure_container(ver: &str) -> Result<(), String> {
 }
 
 async fn reload(ver: &str) -> Result<(), String> {
-    run("docker", &["kill", "-s", "USR2", &container(ver)], 30)
+    // Not `docker kill -s USR2`: Docker takes any signal it sends for a manual stop
+    // and would then leave the container down after a reboot.
+    run("docker", &["exec", &container(ver), "sh", "-c", "kill -USR2 1"], 30)
         .await
         .map(|_| ())
         .map_err(|e| format!("重载 PHP {ver} 失败：{e}"))
+}
+
+/// Start the containers that sites depend on. Docker does not bring back one it
+/// believes was stopped by hand, which every reload used to make it believe.
+pub async fn keep_running_loop() {
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    loop {
+        for ver in VERSIONS {
+            if pools_of(ver).is_empty() || !matches!(container_state(ver).await.as_deref(), Some("exited" | "created")) {
+                continue;
+            }
+            match run("docker", &["start", &container(ver)], 60).await {
+                Ok(_) => tracing::warn!("plus: PHP {ver} was down and has been started again"),
+                Err(e) => tracing::error!("plus: PHP {ver} is down and could not be started: {e}"),
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    }
 }
 
 /// Create or update the pool of `domain` on `ver` and wait until it answers.
@@ -426,17 +446,28 @@ async fn put_ini(Path(ver): Path<String>, Json(body): Json<IniBody>) -> Result<J
     ensure_layout(&ver).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
     let path = format!("{}/zz-dpplus.ini", vdir(&ver));
     let prev = std::fs::read_to_string(&path).ok();
-    super::write_atomic(&path, body.ini.as_bytes(), 0o644).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+    // In place, not through a rename: the container has this very file mounted and
+    // would go on reading the old one.
+    let write = |text: &str| std::fs::write(&path, text).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("写入 {path} 失败：{e}")));
+    write(&body.ini)?;
     if container_state(&ver).await.as_deref() == Some("running") {
         // A bad ini line makes php-fpm refuse to reload: check before trusting it.
-        let check = run("docker", &["exec", &container(&ver), "php-fpm", "-t", "-y", &format!("{}/php-fpm.conf", vdir(&ver))], 30).await;
+        let scan = format!("PHP_INI_SCAN_DIR=:{}", vdir(&ver));
+        let check = run("docker", &["exec", "-e", &scan, &container(&ver), "php-fpm", "-t", "-y", &format!("{}/php-fpm.conf", vdir(&ver))], 30).await;
         if let Err(e) = check {
             if let Some(p) = prev {
-                let _ = super::write_atomic(&path, p.as_bytes(), 0o644);
+                let _ = write(&p);
             }
             return Err(err(StatusCode::UNPROCESSABLE_ENTITY, &format!("PHP 不接受这份配置，已恢复原内容：{e}")));
         }
-        reload(&ver).await.map_err(|e| err(StatusCode::BAD_GATEWAY, &e))?;
+        // A file replaced by an earlier version of this code is no longer the one
+        // the container sees; only a restart mounts the current one.
+        let seen = run("docker", &["exec", &container(&ver), "cat", "/usr/local/etc/php/conf.d/zz-dpplus.ini"], 20).await.unwrap_or_default();
+        if seen == body.ini {
+            reload(&ver).await.map_err(|e| err(StatusCode::BAD_GATEWAY, &e))?;
+        } else {
+            run("docker", &["restart", "-t", "10", &container(&ver)], 90).await.map_err(|e| err(StatusCode::BAD_GATEWAY, &format!("重启 PHP {ver} 失败：{e}")))?;
+        }
     }
     Ok(Json(serde_json::json!({ "ok": true })))
 }

@@ -35,6 +35,10 @@ C=$(web $H /); has "线上是 V2" "$(cat $WORK/web.out)" V2
 R=$(ag POST /plus/pages/$P/rollback/1); has "回滚" "$R" '"current":1'; sleep 1
 C=$(web $H /); has "回到 V1" "$(cat $WORK/web.out)" V1
 has "列表有两次发布" "$(ag GET /plus/pages)" '"n":2'
+mkdir -p $W/v3/real; echo '<h1>V3</h1>' > $W/v3/index.html; echo real > $W/v3/real/x.txt; printf '/* /index.html 200\n' > $W/v3/_redirects
+agp /plus/pages/$P "{\"name\":\"实验站点\",\"domains\":[\"$H\"],\"spa\":false}" >/dev/null; mkzip $W/v3 $W/v3.zip third; R=$(dep $W/v3.zip.json); has "发布带 /* /index.html 200 的站点" "$R" '"ok":true'
+C=$(web $H /any/route); has "单页应用的写法返回 200 而不是 500" "$C" 200; has "内容是首页" "$(cat $WORK/web.out)" V3
+C=$(web $H /real/x.txt); has "真实存在的文件照常返回" "$(cat $WORK/web.out)" real
 echo "[4] 恶意 zip（路径穿越）"
 python3 - "$W" <<'PY'
 import zipfile, base64, json, sys

@@ -9,6 +9,7 @@ import {
   BtActions, BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtPage, BtRow, BtSearch, BtState, BtTable, BtTabs, BtToolbar,
   errText, useT, type BtColumn,
 } from "../kit";
+import { t as tr } from "../../i18n";
 
 interface EnvVar { name: string; label: string; default: string; required: boolean; secret: boolean; domain_derived?: boolean }
 interface Template { id: string; name: string; description: string; category: string; image: string; default_port: number; container_port: string; env_vars: EnvVar[] }
@@ -114,6 +115,8 @@ export default function BtDocker() {
   const [category, setCategory] = useState("");
   const [installing, setInstalling] = useState<Template | null>(null);
   const [removing, setRemoving] = useState<App[] | null>(null);
+  const [pausing, setPausing] = useState<{ rows: App[]; verb: "stop" | "restart" } | null>(null);
+  const [updating, setUpdating] = useState<{ app: App; log?: string } | null>(null);
   const [removingImage, setRemovingImage] = useState<Image | null>(null);
   const [pruning, setPruning] = useState(false);
   const [logs, setLogs] = useState<{ app: App; text: string | null } | null>(null);
@@ -141,15 +144,17 @@ export default function BtDocker() {
     setBusy(true);
     setError("");
     setOk("");
+    let bad = "";
     try {
       await fn();
-      setOk(done);
-      await load();
     } catch (err) {
-      setError(errText(err));
-    } finally {
-      setBusy(false);
+      bad = errText(err);
     }
+    // 失败也要刷新：一批里可能已经做成了几个
+    await load();
+    if (bad) setError(bad);
+    else setOk(done);
+    setBusy(false);
   };
   const each = async (rows: App[], fn: (a: App) => Promise<unknown>) => {
     const failed: string[] = [];
@@ -172,7 +177,7 @@ export default function BtDocker() {
 
   const q = search.trim().toLowerCase();
   const rows = apps.filter((a) => !q || a.name.toLowerCase().includes(q) || (a.image || "").toLowerCase().includes(q) || (a.domain || "").toLowerCase().includes(q));
-  const shownTemplates = templates.filter((x) => (!category || x.category === category) && (!q || x.name.toLowerCase().includes(q) || x.description.toLowerCase().includes(q)));
+  const shownTemplates = templates.filter((x) => (!category || x.category === category) && (!q || x.name.toLowerCase().includes(q) || x.description.toLowerCase().includes(q) || tr(x.description).toLowerCase().includes(q)));
   const shownImages = (images || []).filter((i) => !q || `${i.repository}:${i.tag}`.toLowerCase().includes(q));
   const installed = new Set(apps.map((a) => a.template));
   const host = window.location.hostname;
@@ -182,7 +187,7 @@ export default function BtDocker() {
     {
       key: "status", title: t("状态", "Status"), sort: (a) => (isUp(a) ? 0 : 1),
       render: (a) => <BtState on={isUp(a)} onText={t("运行中", "Running")} offText={a.status === "exited" ? t("已停止", "Stopped") : a.status} title={isUp(a) ? t("点击停止", "Click to stop") : t("点击启动", "Click to start")}
-        onClick={() => act(() => api.post(`/apps/${a.container_id}/${isUp(a) ? "stop" : "start"}`), isUp(a) ? t(`${a.name} 已停止`, `${a.name} stopped`) : t(`${a.name} 已启动`, `${a.name} started`))} />,
+        onClick={() => (isUp(a) ? setPausing({ rows: [a], verb: "stop" }) : act(() => api.post(`/apps/${a.container_id}/start`), t(`${a.name} 已启动`, `${a.name} started`)))} />,
     },
     { key: "image", title: t("镜像", "Image"), sort: (a) => a.image || "", render: (a) => <span className="font-mono">{a.image || "-"}</span> },
     { key: "port", title: t("端口", "Port"), render: (a) => (a.port ? <a className="bt-link" href={`http://${host}:${a.port}`} target="_blank" rel="noreferrer">{a.port}</a> : "-") },
@@ -192,8 +197,8 @@ export default function BtDocker() {
       key: "ops", title: t("操作", "Actions"), align: "right",
       render: (a) => <BtActions actions={[
         { label: t("日志", "Logs"), onClick: () => openLogs(a) },
-        { label: t("重启", "Restart"), disabled: busy, onClick: () => act(() => api.post(`/apps/${a.container_id}/restart`), t(`${a.name} 已重启`, `${a.name} restarted`)) },
-        { label: t("更新", "Update"), disabled: busy, title: t("拉取最新镜像并重建容器", "Pull the latest image and recreate"), onClick: () => act(() => api.post(`/apps/${a.container_id}/update`), t(`${a.name} 已开始更新`, `${a.name} update started`)) },
+        { label: t("重启", "Restart"), disabled: busy, onClick: () => setPausing({ rows: [a], verb: "restart" }) },
+        { label: t("更新", "Update"), disabled: busy, title: t("拉取最新镜像并重建容器", "Pull the latest image and recreate"), onClick: () => setUpdating({ app: a }) },
         { label: t("删除", "Delete"), danger: true, onClick: () => setRemoving([a]) },
       ]} />,
     },
@@ -240,8 +245,8 @@ export default function BtDocker() {
               empty={q ? t("没有匹配的容器", "No matching containers") : t("还没有容器，到「应用商店」安装第一个", "No containers yet")}
               batch={[
                 { key: "start", label: t("启动容器", "Start"), run: (list) => act(() => each(list.filter((a) => !isUp(a)), (a) => api.post(`/apps/${a.container_id}/start`)), t("已启动所选容器", "Started")) },
-                { key: "stop", label: t("停止容器", "Stop"), run: (list) => act(() => each(list.filter(isUp), (a) => api.post(`/apps/${a.container_id}/stop`)), t("已停止所选容器", "Stopped")) },
-                { key: "restart", label: t("重启容器", "Restart"), run: (list) => act(() => each(list, (a) => api.post(`/apps/${a.container_id}/restart`)), t("已重启所选容器", "Restarted")) },
+                { key: "stop", label: t("停止容器", "Stop"), run: (list) => { const on = list.filter(isUp); if (on.length) setPausing({ rows: on, verb: "stop" }); } },
+                { key: "restart", label: t("重启容器", "Restart"), run: (list) => setPausing({ rows: list, verb: "restart" }) },
                 { key: "delete", label: t("删除容器", "Delete"), run: (list) => setRemoving(list) },
               ]}
             />
@@ -253,7 +258,7 @@ export default function BtDocker() {
             <BtToolbar>
               <select className="bt-select" value={category} onChange={(e) => setCategory(e.target.value)} aria-label={t("应用分类", "Category")}>
                 <option value="">{t("全部分类", "All categories")}</option>
-                {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+                {categories.map((c) => <option key={c} value={c}>{tr(c)}</option>)}
               </select>
               <span className="flex-1" />
               <BtSearch value={search} onChange={setSearch} placeholder={t("搜索应用", "Search apps")} />
@@ -264,7 +269,7 @@ export default function BtDocker() {
                   <span className="bt-app-icon" aria-hidden="true">{x.name.charAt(0).toUpperCase()}</span>
                   <div className="flex-1 min-w-0">
                     <div className="font-medium text-dark-50 truncate">{x.name}{installed.has(x.id) && <span className="ml-2 text-xs text-rust-400">{t("已安装", "Installed")}</span>}</div>
-                    <div className="text-xs text-dark-300 truncate" title={x.description}>{x.description}</div>
+                    <div className="text-xs text-dark-300 truncate" title={tr(x.description)}>{tr(x.description)}</div>
                   </div>
                   <BtBtn kind={installed.has(x.id) ? "default" : "primary"} onClick={() => setInstalling(x)}>{installed.has(x.id) ? t("再装一个", "Install again") : t("安装", "Install")}</BtBtn>
                 </div>
@@ -292,6 +297,43 @@ export default function BtDocker() {
         <BtDialog title={t(`容器日志 [${logs.app.name}]`, `Logs [${logs.app.name}]`)} onClose={() => setLogs(null)} width={900}
           footer={<><BtBtn onClick={() => openLogs(logs.app)}>{t("刷新", "Refresh")}</BtBtn><BtBtn kind="primary" onClick={() => setLogs(null)}>{t("关闭", "Close")}</BtBtn></>}>
           <pre className="bt-pre" style={{ height: 440 }}>{logs.text === null ? t("加载中…", "Loading…") : logs.text || t("（暂无输出）", "(empty)")}</pre>
+        </BtDialog>
+      )}
+      {pausing && (
+        <BtConfirm title={pausing.verb === "stop" ? t("停止容器", "Stop container") : t("重启容器", "Restart container")} danger busy={busy} okText={pausing.verb === "stop" ? t("停止", "Stop") : t("重启", "Restart")} onCancel={() => setPausing(null)}
+          onOk={async () => {
+            const { rows: list, verb } = pausing;
+            await act(() => each(list, (a) => api.post(`/apps/${a.container_id}/${verb}`)), verb === "stop" ? t(`已停止 ${list.length} 个容器`, `Stopped ${list.length} container(s)`) : t(`已重启 ${list.length} 个容器`, `Restarted ${list.length} container(s)`));
+            setPausing(null);
+          }}>
+          <p>{pausing.verb === "stop" ? t("停止后，下面容器提供的服务立即不能访问，数据不受影响，随时可以再启动。", "These containers go offline at once. Data is kept and you can start them again.") : t("重启期间，下面容器提供的服务会短暂中断。", "These containers are briefly unavailable while restarting.")}</p>
+          <ul className="mt-2 font-mono text-dark-200">{pausing.rows.map((a) => <li key={a.container_id}>{a.name}</li>)}</ul>
+        </BtConfirm>
+      )}
+      {updating && !updating.log && (
+        <BtConfirm title={t("更新容器", "Update container")} busy={busy} okText={t("更新", "Update")} onCancel={() => setUpdating(null)}
+          onOk={async () => {
+            const { app } = updating;
+            setBusy(true);
+            setError("");
+            setOk("");
+            try {
+              const r = await api.post<{ deploy_id?: string }>(`/apps/${app.container_id}/update`);
+              if (r.deploy_id) setUpdating({ app, log: r.deploy_id });
+              else { setUpdating(null); setOk(t(`${app.name} 已更新`, `${app.name} updated`)); void load(); }
+            } catch (err) {
+              setUpdating(null);
+              setError(errText(err));
+            } finally {
+              setBusy(false);
+            }
+          }}>
+          <p>{t(`会拉取 ${updating.app.image || "镜像"} 的最新版本，再用原来的设置重建容器「${updating.app.name}」，期间服务会中断一会儿。`, `Pulls the latest ${updating.app.image || "image"} and recreates ${updating.app.name} with the same settings; it is unavailable meanwhile.`)}</p>
+        </BtConfirm>
+      )}
+      {updating?.log && (
+        <BtDialog live title={t(`正在更新 ${updating.app.name}`, `Updating ${updating.app.name}`)} onClose={() => { setUpdating(null); void load(); }} footer={<BtBtn kind="primary" onClick={() => { setUpdating(null); void load(); }}>{t("关闭", "Close")}</BtBtn>}>
+          <ProvisionLog sseUrl={`/api/apps/deploy/${updating.log}/log`} onComplete={load} />
         </BtDialog>
       )}
       {removing && (

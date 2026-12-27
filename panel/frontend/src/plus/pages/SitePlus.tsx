@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../../api";
+import { longJob } from "../requests";
 import { Btn, Card, Field, Notice, Page, Toggle, errText, fromLines, inputCls, monoCls, toLines } from "../ui";
 
 interface PhpOpts { memory_limit: string; upload_max_mb: number; max_execution_time: number; max_children: number; open_basedir: boolean; display_errors: boolean; disable_functions: string | null }
@@ -46,7 +47,7 @@ export default function SitePlus() {
   const save = async () => {
     setBusy(true); setError(""); setOkMsg("");
     try {
-      await api.put(`/plus/sites/${id}/vhost`, cfg);
+      await longJob(api.put(`/plus/sites/${id}/vhost`, cfg));
       await load();
       setOkMsg("已保存并生效。");
     } catch (e) { setError(errText(e)); } finally { setBusy(false); }

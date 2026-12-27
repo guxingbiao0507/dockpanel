@@ -17,7 +17,7 @@ const PLUGINS: Plugin[] = [
   { bt: "网站监控报表", what: "流量、状态码、慢请求", kind: "builtin", to: "/monitoring", note: "监控；CDN 站点另有命中率统计" },
   { bt: "系统监控", what: "CPU / 内存 / 磁盘 / 告警", kind: "builtin", to: "/monitoring", note: "监控" },
   { bt: "宝塔 WebShell / SSH 终端", what: "网页终端", kind: "builtin", to: "/terminal", note: "终端" },
-  { bt: "文件管理", what: "在线编辑、上传、解压", kind: "builtin", to: "/sites", note: "站点 → 文件" },
+  { bt: "文件管理", what: "在线编辑、上传（单个文件不超过 1.5 MB，暂不支持解压）", kind: "builtin", to: "/sites", note: "站点 → 文件" },
   { bt: "SSL 证书 / Let's Encrypt", what: "自动签发与续期", kind: "builtin", to: "/sites", note: "站点 → SSL" },
   { bt: "系统防火墙", what: "端口放行、Fail2ban", kind: "builtin", to: "/security", note: "安全" },
   { bt: "Docker 管理器", what: "容器、镜像、Compose", kind: "builtin", to: "/apps", note: "Docker 应用" },

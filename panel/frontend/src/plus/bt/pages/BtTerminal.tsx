@@ -9,6 +9,7 @@ import { SearchAddon } from "@xterm/addon-search";
 import { Terminal as XTerm, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { api, ApiError } from "../../../api";
+import { listAll } from "../../requests";
 import { useAuth } from "../../../context/AuthContext";
 import { BtBtn, BtConfirm, BtDialog, BtPage, BtRow, errText, useT } from "../kit";
 
@@ -269,7 +270,7 @@ export default function BtTerminal() {
   }, []);
 
   useEffect(() => {
-    api.get<Site[]>("/sites").then(setSites).catch((e) => { setSites([]); setNote(errText(e)); });
+    listAll<Site>("/sites").then(setSites).catch((e) => { setSites([]); setNote(errText(e)); });
   }, []);
   // 进来就连上：地址里点名的网站；管理员默认本机；其他账号默认自己的第一个网站
   const begun = useRef(false);

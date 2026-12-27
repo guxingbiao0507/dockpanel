@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../../api";
+import { longJob } from "../requests";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { useServer } from "../../context/ServerContext";
 import CfDialog from "../CfDialog";
@@ -52,7 +53,7 @@ export default function PlusWorkers() {
     if (!edit) return;
     const w = { ...edit.w, vars: parseVars(edit.vars) };
     if (!/^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$|^[a-z0-9]$/.test(w.name)) { setError("名称只能用小写字母、数字和连字符。"); return; }
-    if (await act("save", () => api.put(`/plus/workers/${w.name}`, w), "已部署并上线。")) setEdit(null);
+    if (await act("save", () => longJob(api.put(`/plus/workers/${w.name}`, w)), "已部署并上线。")) setEdit(null);
   };
   const showLogs = (name: string) => api.get<{ lines: LogLine[] }>(`/plus/workers/${name}/logs`).then((r) => setLogs({ name, lines: r.lines })).catch((e) => setError(errText(e)));
 
@@ -66,7 +67,7 @@ export default function PlusWorkers() {
         <Card title="Workers 运行时" hint="脚本由一个独立容器运行（基于 Cloudflare 开源的 workerd）。首次安装需要构建镜像，通常要几分钟，占用约 700MB 磁盘。">
           <div className="flex items-center gap-4">
             <Badge tone={rt.container === "running" ? "warn" : "mute"}>{rt.container === "running" ? "启动中" : rt.image ? "未运行" : "未安装"}</Badge>
-            <Btn disabled={busy === "rt"} onClick={() => act("rt", () => api.post("/plus/workers-runtime/install"), "运行时已就绪。")}>{busy === "rt" ? "安装中，请不要关闭页面…" : rt.image ? "启动运行时" : "安装运行时"}</Btn>
+            <Btn disabled={busy === "rt"} onClick={() => act("rt", () => longJob(api.post("/plus/workers-runtime/install")), "运行时已就绪。")}>{busy === "rt" ? "安装中，可能要十几分钟…" : rt.image ? "启动运行时" : "安装运行时"}</Btn>
           </div>
         </Card>
       )}
@@ -111,7 +112,7 @@ export default function PlusWorkers() {
                   <td>{state === "running" ? <Badge tone="ok">运行中</Badge> : state === "disabled" ? <Badge tone="mute">已停用</Badge> : state === "error" ? <span title={werr ?? ""}><Badge tone="bad">出错</Badge></span> : <Badge tone="warn">{state || "未加载"}</Badge>}
                     {w.crons.length > 0 && <span className="ml-2 text-xs text-dark-400" data-no-i18n>{w.crons.join(" | ")}</span>}</td>
                   <td className="text-dark-200" data-no-i18n>#{version ?? "—"}
-                    {versions.length > 1 && <select className="ml-2 bg-dark-900 border border-dark-600 rounded text-xs px-1 py-0.5" value="" onChange={(e) => e.target.value && act("rb", () => api.post(`/plus/workers/${w.name}/rollback/${e.target.value}`), `已用 #${e.target.value} 的代码重新部署。`)}>
+                    {versions.length > 1 && <select className="ml-2 bg-dark-900 border border-dark-600 rounded text-xs px-1 py-0.5" value="" onChange={(e) => e.target.value && act("rb", () => longJob(api.post(`/plus/workers/${w.name}/rollback/${e.target.value}`)), `已用 #${e.target.value} 的代码重新部署。`)}>
                       <option value="">回滚到…</option>{versions.filter((v) => v !== version).reverse().map((v) => <option key={v} value={v}>#{v}</option>)}</select>}</td>
                   <td className="text-right space-x-3 whitespace-nowrap">
                     <button className="text-rust-400 hover:underline" onClick={() => { setEdit({ w, isNew: false, vars: varsText(w.vars) }); setMsg(""); }}>编辑</button>

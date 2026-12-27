@@ -1,10 +1,10 @@
 // 宝塔式的站点「备份」页：备份表格（恢复、删除）和定时备份。
 // 数据和操作走原版的 /api/sites/{id}/backups 和 /api/sites/{id}/backup-schedule。
-// 备份、恢复在后台执行，进度用原版的 ProvisionLog；部署页也用这里的 JobLog。
+// 备份、恢复在后台执行，进度用 JobSteps（断线会重连）；部署页也用这里的 JobLog。
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../../../api";
-import ProvisionLog from "../../../components/ProvisionLog";
+import JobSteps from "../JobSteps";
 import { useAuth } from "../../../context/AuthContext";
 import { formatSize } from "../../../utils/format";
 import {
@@ -23,7 +23,7 @@ export function JobLog({ sseUrl, title, onDone, onClose }: { sseUrl: string; tit
         <span><b>{title}</b><span className="ml-2 text-dark-300">{t("在后台执行，离开或收起都不会中断它", "Runs in the background; leaving does not stop it")}</span></span>
         <button type="button" className="bt-link" onClick={onClose}>{t("收起", "Close")}</button>
       </div>
-      <ProvisionLog key={sseUrl} sseUrl={sseUrl} onComplete={onDone} />
+      <JobSteps key={sseUrl} sseUrl={sseUrl} onComplete={onDone} />
     </div>
   );
 }

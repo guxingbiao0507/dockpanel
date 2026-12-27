@@ -223,7 +223,7 @@ async fn run_scheduled_backup(
 
     let agent_path = format!("/backups/{}/create", row.domain);
     let backup_result = agent
-        .post(&agent_path, Some(agent_body))
+        .post_long(&agent_path, Some(agent_body), crate::services::agent::BACKUP_OP_TIMEOUT_SECS)
         .await
         .map_err(|e| format!("Backup creation failed: {e}"))?;
 

@@ -79,6 +79,15 @@ one "WebDAV" "{\"name\":\"t-dav\",\"kind\":\"webdav\",\"enabled\":false,\"url\":
 one "OSS(S3)" "{\"name\":\"t-oss\",\"kind\":\"oss\",\"enabled\":false,\"region\":\"cn-test\",\"bucket\":\"dp-test-bucket\",\"endpoint\":\"http://s3.localhost:18990\",\"access_key\":\"DPTESTAK\",\"secret_key\":\"$SECRET\",\"path\":\"node1\"}" "$R/s3/dp-test-bucket/node1"
 one "NAS目录" "{\"name\":\"t-nas\",\"kind\":\"dir\",\"enabled\":false,\"path\":\"dpplus-test\",\"require_mount\":true}" "$NAS"
 
+echo "[超过单次上传上限的文件]"
+# 稀疏文件，不占磁盘。放 4 个：以前连续 3 个传不上去就停，后面的全被挡住
+for n in 1 2 3 4; do truncate -s 6G "$SRC/dpplus-offsite-test/a-big$n.tar.gz"; touch -d '10 minutes ago' "$SRC/dpplus-offsite-test/a-big$n.tar.gz"; done
+o=$(ag PUT /plus/offsite/new "{\"name\":\"t-big\",\"kind\":\"oss\",\"enabled\":false,\"region\":\"cn-test\",\"bucket\":\"dp-test-bucket\",\"endpoint\":\"http://s3.localhost:18990\",\"access_key\":\"DPTESTAK\",\"secret_key\":\"$SECRET\",\"path\":\"big\"}"); id=$(echo "$o" | head -1 | idof)
+echo fresh > "$SRC/dpplus-offsite-test/still-writing.tmp.gz"; ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
+has "说明有几个文件放不下" "$(ag GET /plus/offsite | head -1 | field $id 'd["state"]["last_error"]')" '4 个文件超过 5 GB'
+[ -f "$R/s3/dp-test-bucket/big/$REL" ] && ok "其余备份照常上传" || bad "其余备份照常上传"
+ag DELETE /plus/offsite/$id >/dev/null; rm -f "$SRC"/dpplus-offsite-test/a-big[1-4].tar.gz
+
 echo "[出错时说清原因]"
 # FTP 账号没有删除权限：过期清理必须报错，不能当成已经删掉
 o=$(ag PUT /plus/offsite/new "{\"name\":\"t-nodel\",\"kind\":\"ftp\",\"enabled\":false,\"host\":\"127.0.0.1\",\"port\":18921,\"user\":\"dpnodel\",\"password\":\"$SECRET\",\"path\":\"nodel\",\"keep_days\":1}"); id=$(echo "$o" | head -1 | idof)

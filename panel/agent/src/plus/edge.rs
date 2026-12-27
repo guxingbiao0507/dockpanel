@@ -104,6 +104,9 @@ pub struct Edge {
     pub health: Health,
     pub cache: Cache,
     pub extra: String,
+    /// Fingerprint of the definition as the panel sent it, so the panel can tell
+    /// a node that missed an update.
+    pub rev: String,
 }
 
 impl Default for Edge {
@@ -124,6 +127,7 @@ impl Default for Edge {
             health: Health::default(),
             cache: Cache::default(),
             extra: String::new(),
+            rev: String::new(),
         }
     }
 }
@@ -406,6 +410,11 @@ fn down_list(id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether some backend is failing but has not reached the limit yet.
+fn undecided(id: &str) -> bool {
+    probes().lock().map(|p| p.get(id).is_some_and(|m| m.values().any(|v| v.fails > 0 && !v.down))).unwrap_or(false)
+}
+
 fn load(id: &str) -> Option<Edge> {
     serde_json::from_str(&std::fs::read_to_string(def_file(id)).ok()?).ok()
 }
@@ -423,56 +432,16 @@ fn all() -> Vec<Edge> {
     v
 }
 
-fn brief(stderr: &str) -> String {
-    let lines: Vec<&str> = stderr.lines().filter(|l| l.contains("[emerg]") || l.contains("[alert]")).collect();
-    let t = if lines.is_empty() { stderr.trim().to_string() } else { lines.join("\n") };
-    t.chars().take(2000).collect()
-}
-
-/// Write the nginx file of `e`, keeping it only if nginx accepts it.
+/// Write the nginx file of `e`, keeping it only if nginx accepts it. The caller
+/// holds the `dpplus-edge` lock.
 async fn install(e: &Edge) -> Result<(), String> {
-    let _guard = crate::site_lock::lock_site("dpplus-edge").await;
-    let conf = conf_file(&e.id);
-    let prev = std::fs::read_to_string(&conf).ok();
-    let (crt, key) = (format!("{}/{}.crt", etc_dir(), e.id), format!("{}/{}.key", etc_dir(), e.id));
-    let (prev_crt, prev_key) = (std::fs::read(&crt).ok(), std::fs::read(&key).ok());
-    if !e.ssl_cert.trim().is_empty() {
-        super::write_atomic(&crt, format!("{}\n", e.ssl_cert.trim()).as_bytes(), 0o644)?;
-        super::write_atomic(&key, format!("{}\n", e.ssl_key.trim()).as_bytes(), 0o600)?;
-    }
+    let cert = super::CertPair::put(&format!("{}/{}.crt", etc_dir(), e.id), &format!("{}/{}.key", etc_dir(), e.id), &e.ssl_cert, &e.ssl_key)?;
     if e.cache.enabled {
         let _ = std::fs::create_dir_all(format!("{}/cache", super::VAR));
     }
-    let next = render(e, &down_list(&e.id), &bind_ip());
-    if prev.as_deref() == Some(next.as_str()) {
-        return Ok(());
-    }
-    super::write_atomic(&conf, next.as_bytes(), 0o644)?;
-    let undo = |why: String| {
-        upstream::restore_or_remove(&conf, prev.as_deref());
-        for (p, old) in [(&crt, &prev_crt), (&key, &prev_key)] {
-            match old {
-                Some(b) => {
-                    let _ = super::write_atomic(p, b, 0o600);
-                }
-                None => {
-                    let _ = std::fs::remove_file(p);
-                }
-            }
-        }
-        why
-    };
-    match upstream::test_config().await {
-        Ok(o) if o.success => {}
-        Ok(o) => return Err(undo(format!("nginx 配置检查未通过，未做任何改动：\n{}", brief(&o.stderr)))),
-        Err(x) => return Err(undo(format!("无法运行 nginx -t：{x}"))),
-    }
-    if let Err(x) = upstream::reload().await {
-        let msg = undo(format!("nginx 重载失败，已恢复：{x}"));
-        let _ = upstream::reload().await;
-        return Err(msg);
-    }
-    Ok(())
+    // Without health checks nothing would ever bring a backend back.
+    let down = if e.health.enabled { down_list(&e.id) } else { Vec::new() };
+    super::install_nginx(&conf_file(&e.id), &render(e, &down, &bind_ip()), &cert).await
 }
 
 // ── Health probe ────────────────────────────────────────────────────────────
@@ -508,12 +477,13 @@ pub async fn health_loop() {
         return;
     };
     let mut due: HashMap<String, i64> = HashMap::new();
+    let mut said: HashMap<String, String> = HashMap::new();
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         let edges = all();
         due.retain(|id, _| edges.iter().any(|e| &e.id == id));
         if let Ok(mut p) = probes().lock() {
-            p.retain(|id, _| edges.iter().any(|e| &e.id == id));
+            p.retain(|id, _| edges.iter().any(|e| &e.id == id && e.health.enabled));
         }
         for e in edges.iter().filter(|e| e.health.enabled) {
             let now = now_ms();
@@ -554,8 +524,24 @@ pub async fn health_loop() {
             b4.sort();
             if after != b4 {
                 tracing::warn!("plus: edge site {} backends out of rotation: {:?}", e.id, after);
-                if let Err(x) = install(e).await {
-                    tracing::error!("plus: could not update edge site {} after a health change: {x}", e.id);
+            } else if undecided(&e.id) {
+                // Failing, but not often enough yet: leave the file as it is. After a
+                // restart this keeps a dead backend out until it has been judged again.
+                continue;
+            }
+            // Every round, not only on a change: the file may still say `down` from
+            // before a restart, or an earlier attempt may have been refused.
+            let _guard = crate::site_lock::lock_site("dpplus-edge").await;
+            let Some(now_saved) = load(&e.id) else { continue };
+            match install(&now_saved).await {
+                Ok(()) => {
+                    said.remove(&e.id);
+                }
+                Err(x) => {
+                    if said.get(&e.id) != Some(&x) {
+                        tracing::error!("plus: could not update edge site {} after a health change: {x}", e.id);
+                        said.insert(e.id.clone(), x);
+                    }
                 }
             }
         }
@@ -641,6 +627,7 @@ fn status_of(e: &Edge) -> serde_json::Value {
     serde_json::json!({
         "id": e.id, "name": e.name, "kind": e.kind, "domains": e.domains,
         "installed": std::path::Path::new(&conf_file(&e.id)).exists(),
+        "rev": e.rev,
         "health": health,
         "cache_bytes": if e.cache.enabled { dir_size(std::path::Path::new(&cache_dir(&e.id))) } else { 0 },
     })
@@ -654,6 +641,9 @@ async fn upsert(Path(id): Path<String>, Json(mut e): Json<Edge>) -> Result<Json<
     e.id = id;
     e.domains = e.domains.iter().map(|d| d.trim().to_ascii_lowercase()).filter(|d| !d.is_empty()).collect();
     validate(&e).map_err(|x| err(StatusCode::BAD_REQUEST, &x))?;
+    // Held until the definition is saved, so that a health round in between does
+    // not put the previous one back.
+    let _guard = crate::site_lock::lock_site("dpplus-edge").await;
     install(&e).await.map_err(|x| err(StatusCode::UNPROCESSABLE_ENTITY, &x))?;
     let body = serde_json::to_string_pretty(&e).map_err(|x| err(StatusCode::INTERNAL_SERVER_ERROR, &x.to_string()))?;
     super::write_atomic(&def_file(&e.id), body.as_bytes(), 0o600).map_err(|x| err(StatusCode::INTERNAL_SERVER_ERROR, &x))?;

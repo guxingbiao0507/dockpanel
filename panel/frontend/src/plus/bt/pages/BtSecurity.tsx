@@ -135,7 +135,12 @@ export default function BtSecurity() {
                         <button type="button" className="bt-link bt-link-danger" onClick={() => setAsk({
                           title: t("删除端口规则", "Delete rule"), ok: t("删除", "Delete"), done: t("规则已删除", "Rule deleted"),
                           text: t(`确定删除第 ${r.number} 条规则（${r.to}，${actionName(r.action)}）吗？删掉放行 SSH 或面板端口的规则会让你连不上服务器。`, `Delete rule ${r.number} (${r.to})? Removing the rule for SSH or the panel port locks you out.`),
-                          run: () => api.delete(`/security/firewall/rules/${r.number}`),
+                          run: async () => {
+                            // 接口只认序号：规则在打开页面后变过的话，同一个序号可能已经是别的规则
+                            const now = (await api.get<Firewall>("/security/firewall")).rules.find((x) => x.number === r.number);
+                            if (!now || now.to !== r.to || now.action !== r.action || now.from !== r.from) throw new Error(t("防火墙规则已经变过，列表已刷新，请重新选择要删除的规则", "The rules have changed; the list was refreshed, please pick the rule again"));
+                            await api.delete(`/security/firewall/rules/${r.number}`);
+                          },
                         })}>{t("删除", "Delete")}</button>
                       </td>
                     </tr>

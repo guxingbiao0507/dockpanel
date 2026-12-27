@@ -483,6 +483,8 @@ async fn main() {
     let (s_db, s_agents) = (state.db.clone(), state.agents.clone());
     spawn_supervised("telemetry_collector", &shutdown_tx, move |rx| services::telemetry_collector::run(s_db.clone(), s_agents.clone(), rx));
 
+    tokio::spawn(plus::background(state.db.clone(), state.agents.clone(), shutdown_tx.subscribe()));
+
     // Periodic cleanup of token blacklist and rate limiters (every 15 minutes)
     let cleanup_blacklist = state.token_blacklist.clone();
     let cleanup_bl_db = state.db.clone();

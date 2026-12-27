@@ -139,6 +139,26 @@ async fn site_parts(Json(b): Json<SiteBody>) -> Result<Json<Value>, ApiErr> {
     })))
 }
 
+/// The first name in a `.tar.gz`; empty when it cannot be read.
+async fn first_member(archive: &str) -> String {
+    use tokio::io::AsyncBufReadExt;
+    let mut cmd = crate::safe_cmd::safe_command("tar");
+    cmd.args(["-tzf", archive]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+    let Ok(mut child) = cmd.spawn() else { return String::new() };
+    let mut line = String::new();
+    if let Some(out) = child.stdout.take() {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(60), tokio::io::BufReader::new(out).read_line(&mut line)).await;
+    }
+    let _ = child.kill().await;
+    line.trim_end().to_string()
+}
+
+/// BaoTa's button packs a site as `./…`, its scheduled backup as `<folder>/…`.
+/// tar was given that one folder, so it is always the first member.
+fn wrapped_in(first: &str, folder: &str) -> bool {
+    !folder.is_empty() && folder != "." && first == format!("{folder}/")
+}
+
 /// Unpack a site's files into the site the panel has just created.
 ///
 /// BaoTa's site directory holds the whole project and `run_path` names the web
@@ -169,7 +189,12 @@ async fn site_files(Json(b): Json<SiteBody>) -> Result<Json<Value>, ApiErr> {
     let archive = archive.to_string_lossy().to_string();
     // GNU tar refuses absolute names and `..` members, and holds back symlinks
     // that point outside until every regular file is in place.
-    run("tar", &["-xzf", &archive, "-C", &dest, "--no-same-owner", "--no-same-permissions", "--delay-directory-restore"], 3600).await.map_err(|e| fail(format!("解压失败：{e}")))?;
+    let mut args = vec!["-xzf", &archive, "-C", &dest, "--no-same-owner", "--no-same-permissions", "--delay-directory-restore"];
+    let folder = s["path"].as_str().unwrap_or("").trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string();
+    if m["mode"] == "api" && wrapped_in(&first_member(&archive).await, &folder) {
+        args.push("--strip-components=1");
+    }
+    run("tar", &args, 3600).await.map_err(|e| fail(format!("解压失败：{e}")))?;
     let mut note = String::new();
     if !run_path.is_empty() && run_path != "public" {
         let target = format!("{site_dir}/{run_path}");
@@ -286,7 +311,7 @@ async fn bundles() -> Json<Value> {
             "name": name, "dir": path.to_string_lossy(), "bytes": bytes, "files": files,
             "modified": meta.mtime(),
             "valid": m.is_some(), "sites": count("sites"), "databases": count("databases"),
-            "has_secrets": path.join("secrets").exists() || m.as_ref().is_some_and(|m| m["with_secrets"].as_bool().unwrap_or(false)),
+            "has_secrets": path.join("secrets").exists() || m.as_ref().is_some_and(|m| m["export"]["with_secrets"] == true),
         }));
     }
     out.sort_by_key(|b| std::cmp::Reverse(b["modified"].as_i64().unwrap_or(0)));
@@ -332,6 +357,13 @@ pub fn router() -> Router<AppState> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn only_a_scheduled_backup_is_wrapped_in_its_folder() {
+        assert!(super::wrapped_in("shop.example.com/", "shop.example.com"));
+        assert!(!super::wrapped_in("./", "shop.example.com") && !super::wrapped_in("static/", "shop.example.com"));
+        assert!(!super::wrapped_in("shop.example.com", "shop.example.com") && !super::wrapped_in("/", "") && !super::wrapped_in("./", "."));
+    }
     #[test]
     fn only_names_the_stager_makes_count_as_staged_dumps() {
         assert!(super::is_staged_dump("bt-import-20261225-071400.sql.gz"));

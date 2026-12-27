@@ -2363,6 +2363,7 @@ pub async fn remove(
             site.domain,
             info.get("filename").and_then(|v| v.as_str()).unwrap_or("(unnamed)")
         ),
+        Err(e) if crate::plus::safety::requires_backup(&headers) => return Err(crate::plus::safety::kept_without_backup(&site.domain, &e.to_string())),
         Err(e) => tracing::warn!(
             "Pre-delete backup for {} FAILED — continuing with deletion: {e}",
             site.domain

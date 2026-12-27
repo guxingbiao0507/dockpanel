@@ -128,6 +128,12 @@ impl SitePath {
         std::fs::rename(at(&dir, leaf), destination)
     }
 
+    /// Hand a new entry to `owner`, without following a symlink put in its place.
+    pub fn give_to(&self, (uid, gid): (u32, u32)) -> io::Result<()> {
+        let (dir, leaf) = self.open_parent(false)?;
+        std::os::unix::fs::lchown(at(&dir, leaf), Some(uid), Some(gid))
+    }
+
     /// Open the file for reading.
     pub fn open_file(&self) -> io::Result<File> {
         let (dir, leaf) = self.open_parent(false)?;

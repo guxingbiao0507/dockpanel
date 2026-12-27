@@ -162,8 +162,13 @@ fn redirects(text: &str) -> String {
             None => (format!("location = {}", f[0]), to.to_string()),
         };
         if code == 200 {
-            if target.starts_with('/') {
-                out.push_str(&format!("    {loc} {{ rewrite ^ {target} last; }}\n"));
+            // Never a `rewrite … last`: a target under its own prefix would match this
+            // block again and again until nginx gives up with a 500. Files that exist
+            // win, like on Netlify and Cloudflare.
+            let target = target.split(['?', '#']).next().unwrap_or("").to_string();
+            let target = if target.ends_with('/') { format!("{target}index.html") } else { target };
+            if target.starts_with('/') && !(f[0] == "/*" && target == "/index.html") {
+                out.push_str(&format!("    {loc} {{ try_files $uri $uri/index.html {target} =404; }}\n"));
             }
         } else {
             out.push_str(&format!("    {loc} {{ return {code} {target}; }}\n"));
@@ -267,9 +272,12 @@ fn render(p: &Project, ip: &str, extra: &str) -> String {
     s
 }
 
-fn brief(stderr: &str) -> String {
-    let l: Vec<&str> = stderr.lines().filter(|l| l.contains("[emerg]")).collect();
-    (if l.is_empty() { stderr.trim().to_string() } else { l.join("\n") }).chars().take(1500).collect()
+/// Whether `_redirects` holds the usual single-page-app line, `/* /index.html 200`.
+fn is_spa(text: &str) -> bool {
+    text.lines().any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        f.len() == 3 && f[0] == "/*" && matches!(f[1], "/index.html" | "/") && f[2] == "200"
+    })
 }
 
 /// (Re)write the project's nginx file from its definition and its live tree.
@@ -277,47 +285,25 @@ async fn install(p: &Project) -> Result<(), String> {
     let _guard = crate::site_lock::lock_site("dpplus-edge").await;
     let live = format!("{}/current", dir(&p.id));
     let mut extra = String::new();
+    let mut p = p.clone();
     if let Ok(t) = std::fs::read_to_string(format!("{live}/_redirects")) {
         extra.push_str(&redirects(&t));
+        p.spa |= is_spa(&t);
     }
     if let Ok(t) = std::fs::read_to_string(format!("{live}/_headers")) {
         extra.push_str(&headers(&t));
     }
     let conf = conf_file(&p.id);
-    let prev = std::fs::read_to_string(&conf).ok();
-    if !p.ssl_cert.trim().is_empty() {
-        super::write_atomic(&format!("{}/pages/{}.crt", super::ETC, p.id), format!("{}\n", p.ssl_cert.trim()).as_bytes(), 0o644)?;
-        super::write_atomic(&format!("{}/pages/{}.key", super::ETC, p.id), format!("{}\n", p.ssl_key.trim()).as_bytes(), 0o600)?;
-    }
-    let try_one = |text: String| {
-        let conf = conf.clone();
-        let prev = prev.clone();
-        async move {
-            if prev.as_deref() == Some(text.as_str()) {
-                return Ok(());
-            }
-            super::write_atomic(&conf, text.as_bytes(), 0o644)?;
-            match upstream::test_config().await {
-                Ok(o) if o.success => upstream::reload().await,
-                Ok(o) => {
-                    upstream::restore_or_remove(&conf, prev.as_deref());
-                    Err(brief(&o.stderr))
-                }
-                Err(e) => {
-                    upstream::restore_or_remove(&conf, prev.as_deref());
-                    Err(e.to_string())
-                }
-            }
-        }
-    };
-    match try_one(render(p, &bind_ip(), &extra)).await {
+    let put = || super::CertPair::put(&format!("{}/pages/{}.crt", super::ETC, p.id), &format!("{}/pages/{}.key", super::ETC, p.id), &p.ssl_cert, &p.ssl_key);
+    match super::install_nginx(&conf, &render(&p, &bind_ip(), &extra), &put()?).await {
         Ok(()) => Ok(()),
         // A `_redirects`/`_headers` line nginx dislikes must not block publishing.
-        Err(first) if !extra.is_empty() => try_one(render(p, &bind_ip(), ""))
-            .await
-            .map_err(|e| format!("nginx 配置检查未通过：{e}"))
-            .map(|_| tracing::warn!("plus: pages {} published without its _redirects/_headers: {first}", p.id)),
-        Err(e) => Err(format!("nginx 配置检查未通过：{e}")),
+        Err(first) if !extra.is_empty() => {
+            super::install_nginx(&conf, &render(&p, &bind_ip(), ""), &put()?).await?;
+            tracing::warn!("plus: pages {} published without its _redirects/_headers: {first}", p.id);
+            Ok(())
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -401,16 +387,22 @@ async fn deploy_inner(p: &Project, body: DeployBody) -> Result<Deployment, Strin
     if !p.build_command.trim().is_empty() {
         let image = if p.node_image.is_empty() { "node:22-bookworm-slim" } else { p.node_image.as_str() };
         let mount = format!("{src}:/app");
-        run(
+        // Named, because giving up only ends the docker client, not the container.
+        let name = format!("dpplus-build-{}", p.id);
+        let _ = run("docker", &["rm", "-f", &name], 60).await;
+        let built = run(
             "docker",
             &[
-                "run", "--rm", "--network", "host", "--memory", "2g", "--cpus", "2", "-v", &mount, "-w", "/app",
+                "run", "--rm", "--name", &name, "--network", "host", "--memory", "2g", "--cpus", "2", "-v", &mount, "-w", "/app",
                 "-e", "CI=true", "-e", "npm_config_registry=https://registry.npmmirror.com", image, "sh", "-c", p.build_command.trim(),
             ],
             1800,
         )
-        .await
-        .map_err(|e| format!("构建失败：\n{e}"))?;
+        .await;
+        if let Err(e) = built {
+            let _ = run("docker", &["rm", "-f", &name], 60).await;
+            return Err(format!("构建失败：\n{e}"));
+        }
     }
     let out = if p.output_dir.is_empty() { src.clone() } else { format!("{src}/{}", p.output_dir.trim_matches('/')) };
     let outp = std::path::Path::new(&out);
@@ -594,8 +586,20 @@ mod tests {
         let r = redirects("# c\n/old /new 301\n/blog/* https://blog.example.com/:splat\n/app/* /index.html 200\n/x /y; evil 301\nnope /a\n/z ftp://x 301\n");
         assert!(r.contains("location = /old { return 301 /new; }"));
         assert!(r.contains("location ~ ^/blog/(.*)$ { return 302 https://blog.example.com/$1; }"));
-        assert!(r.contains("location ~ ^/app/(.*)$ { rewrite ^ /index.html last; }"));
+        assert!(r.contains("location ~ ^/app/(.*)$ { try_files $uri $uri/index.html /index.html =404; }"));
         assert_eq!(r.lines().count(), 3, "{r}");
+    }
+
+    #[test]
+    fn a_rewrite_never_points_back_at_itself() {
+        // The line most single-page apps ship: handled as the SPA switch.
+        assert!(is_spa("# spa\n/*   /index.html   200\n") && is_spa("/* / 200"));
+        assert!(!is_spa("/* /index.html 302") && !is_spa("/app/* /index.html 200") && !is_spa(""));
+        assert_eq!(redirects("/* /index.html 200\n"), "");
+        let r = redirects("/docs/* /docs/ 200\n/one /two?x=1 200\n");
+        assert!(!r.contains("rewrite"), "{r}");
+        assert!(r.contains("try_files $uri $uri/index.html /docs/index.html =404;") && r.contains("location = /one { try_files $uri $uri/index.html /two =404; }"));
+        crate::plus::ngx::scan(&r).expect("balanced");
     }
 
     #[test]

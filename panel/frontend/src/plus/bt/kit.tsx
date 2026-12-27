@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
-import { getLang, LANG_EVENT, type Lang } from "../i18n";
+import { getLang, LANG_EVENT, t as translate, type Lang } from "../i18n";
 
 export function useLang(): Lang {
   const [lang, set] = useState<Lang>(getLang);
@@ -21,8 +21,9 @@ export function useT(): (zh: string, en: string) => string {
   return (a, b) => (zh ? a : b);
 }
 
+/** 后端的报错多数是英文，词典里有的换成中文（宝塔式页面不走自动翻译）。 */
 export function errText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+  return translate(e instanceof Error ? e.message : String(e));
 }
 
 /** 后端给的是 UTC 时间，换成浏览器所在时区的「年-月-日 时:分:秒」。认不出的原样返回。

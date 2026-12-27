@@ -562,10 +562,20 @@ async fn sync(d: &Dest) {
     st.last_run = now;
     let (mut sent, mut bytes, mut failed, mut removed) = (0u32, 0u64, 0u32, 0u32);
     let mut error = String::new();
+    let mut too_big: Vec<String> = Vec::new();
     let mut made = HashSet::new();
     let todo: Vec<(String, u64, i64)> = scan(FsPath::new(SRC), now).into_iter().filter(|(rel, size, mtime)| st.files.get(rel).is_none_or(|s| s.size != *size || s.mtime != *mtime)).collect();
     let total = todo.len();
     for (i, (rel, size, mtime)) in todo.into_iter().enumerate() {
+        // Trouble with one file says nothing about the remote, so it must not count
+        // towards giving up: the same few files would block everything after them.
+        if !FsPath::new(SRC).join(&rel).exists() {
+            continue;
+        }
+        if d.kind == "oss" && size > MAX_OBJECT {
+            too_big.push(rel);
+            continue;
+        }
         progress(&d.id, Some(format!("上传 {}/{}：{rel}", i + 1, total)));
         match put(d, &FsPath::new(SRC).join(&rel), &rel, &mut made).await {
             Ok(()) => {
@@ -607,6 +617,9 @@ async fn sync(d: &Dest) {
     // Forget expired entries whose local file is gone too: nothing would re-upload them.
     st.files.retain(|rel, s| !s.expired || FsPath::new(SRC).join(rel).exists());
     st.last_summary = format!("上传 {sent} 个文件（{:.1} MB），清理过期 {removed} 个", bytes as f64 / 1048576.0);
+    if error.is_empty() && !too_big.is_empty() {
+        error = format!("{} 个文件超过 5 GB，对象存储单次上传放不下，已跳过（其余照常）：{}", too_big.len(), too_big.iter().take(5).cloned().collect::<Vec<_>>().join("、"));
+    }
     st.last_error = error;
     if st.last_error.is_empty() {
         st.last_ok = now;

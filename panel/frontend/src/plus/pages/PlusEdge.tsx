@@ -15,6 +15,7 @@ interface EdgeCfg {
 interface Probe { fails: number; down: boolean; last_error: string }
 interface NodeState { server_id: string; ok: boolean; error?: string | null; status?: { health: Record<string, Probe>; cache_bytes: number } | null }
 interface EdgeRow { id: string; name: string; kind: string; config: EdgeCfg; server_ids: string[]; nodes: NodeState[] }
+interface Saved { nodes: { server_id: string; ok: boolean; error?: string }[]; unreachable?: string[] }
 interface Node { id: string; name: string; ip: string | null; status: string; plus: string | null }
 interface Stat { server_id: string; ok: boolean; error?: string; stats?: { requests: number; bytes: number; hit: number; miss: number; status_5xx: number; by_backend: Record<string, number>; from: string; to: string } }
 
@@ -31,7 +32,7 @@ const size = (n: number) => (n > 1 << 30 ? (n / (1 << 30)).toFixed(2) + " GB" : 
 const ALGO: [string, string][] = [["round_robin", "轮询（按权重）"], ["least_conn", "最少连接"], ["ip_hash", "按来源 IP 固定"], ["uri_hash", "按 URL 一致性哈希"]];
 
 export default function PlusEdge() {
-  const list = useLoad(() => api.get<{ edges: EdgeRow[] }>("/plus/edge"), []);
+  const list = useLoad(() => api.get<{ edges: EdgeRow[]; withdrawing?: { name: string; node: string }[] }>("/plus/edge"), []);
   const nodes = useLoad(() => api.get<{ nodes: Node[] }>("/plus/nodes"), []);
   const [edit, setEdit] = useState<{ id: string; cfg: EdgeCfg; servers: string[] } | null>(null);
   const [error, setError] = useState("");
@@ -42,6 +43,8 @@ export default function PlusEdge() {
   const [stats, setStats] = useState<{ row: EdgeRow; nodes: Stat[] } | null>(null);
   const nodeName = (id: string) => nodes.data?.nodes.find((n) => n.id === id)?.name ?? id.slice(0, 8);
 
+  const owing = (ids: string[]) => `这些节点现在联系不上，上面的旧配置还在生效，恢复连接后面板会自动撤下：${ids.map(nodeName).join("、")}`;
+
   const set = (patch: Partial<EdgeCfg>) => edit && setEdit({ ...edit, cfg: { ...edit.cfg, ...patch } });
   const setB = (i: number, patch: Partial<Backend>) => edit && set({ backends: edit.cfg.backends.map((b, k) => (k === i ? { ...b, ...patch } : b)) });
   const setR = (i: number, patch: Partial<CacheRule>) => edit && set({ cache: { ...edit.cfg.cache, rules: edit.cfg.cache.rules.map((r, k) => (k === i ? { ...r, ...patch } : r)) } });
@@ -51,9 +54,10 @@ export default function PlusEdge() {
     setBusy(true); setError(""); setMsg("");
     try {
       const body = { config: edit.cfg, server_ids: edit.servers };
-      const r = edit.id ? await api.put<{ nodes: { server_id: string; ok: boolean; error?: string }[] }>(`/plus/edge/${edit.id}`, body) : await api.post<{ nodes: { server_id: string; ok: boolean; error?: string }[] }>("/plus/edge", body);
+      const r = edit.id ? await api.put<Saved>(`/plus/edge/${edit.id}`, body) : await api.post<Saved>("/plus/edge", body);
       const failed = r.nodes.filter((n) => !n.ok);
-      if (failed.length) setError(`已保存，但有 ${failed.length} 个节点下发失败：\n` + failed.map((n) => `${nodeName(n.server_id)}：${n.error}`).join("\n"));
+      if (failed.length) setError(`已保存，但有 ${failed.length} 个节点下发失败，面板会在节点恢复后自动补发：\n` + failed.map((n) => `${nodeName(n.server_id)}：${n.error}`).join("\n"));
+      else if (r.unreachable?.length) setError(`已下发到 ${r.nodes.length} 个节点。` + owing(r.unreachable));
       else setMsg(`已下发到 ${r.nodes.length} 个节点。`);
       setEdit(null); await list.reload();
     } catch (e) { setError(errText(e)); } finally { setBusy(false); }
@@ -64,6 +68,7 @@ export default function PlusEdge() {
       actions={<><Btn kind="ghost" onClick={() => { setEdit({ id: "", cfg: blank("cdn"), servers: [] }); setMsg(""); }}>添加 CDN 站点</Btn><Btn onClick={() => { setEdit({ id: "", cfg: blank("lb"), servers: [] }); setMsg(""); }}>添加负载均衡</Btn></>}>
       {(error || list.error || nodes.error) && <Notice kind="error">{error || list.error || nodes.error}</Notice>}
       {msg && <Notice kind="ok">{msg}</Notice>}
+      {!!list.data?.withdrawing?.length && <Notice kind="error">{`还有节点没有撤下旧配置，恢复连接后会自动处理：${list.data.withdrawing.map((w) => `${w.node} 上的「${w.name}」`).join("、")}`}</Notice>}
 
       {edit && (
         <Card dialog={() => setEdit(null)} title={(edit.id ? "编辑" : "添加") + (edit.cfg.kind === "cdn" ? " CDN 站点" : "负载均衡")} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn><Btn onClick={save} disabled={busy}>{busy ? "下发中…" : "保存并下发"}</Btn></>}>
@@ -201,7 +206,7 @@ export default function PlusEdge() {
         </Card>
       )}
       {removing && <ConfirmDialog label={`删除「${removing.name}」？会从所有节点上撤下配置并清空缓存。`} confirmLabel="删除" onCancel={() => setRemoving(null)}
-        onConfirm={async () => { const r = removing; setRemoving(null); setError(""); try { await api.delete(`/plus/edge/${r.id}`); setMsg("已删除。"); await list.reload(); } catch (e) { setError(errText(e)); } }} />}
+        onConfirm={async () => { const r = removing; setRemoving(null); setError(""); try { const d = await api.delete<{ unreachable?: string[] }>(`/plus/edge/${r.id}`); if (d.unreachable?.length) setError(owing(d.unreachable)); else setMsg("已删除。"); await list.reload(); } catch (e) { setError(errText(e)); } }} />}
     </Page>
   );
 }

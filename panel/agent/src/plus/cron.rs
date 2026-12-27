@@ -22,6 +22,8 @@ use super::{err, run, ApiErr};
 use crate::routes::AppState;
 
 const UNIT_DIR: &str = "/etc/systemd/system";
+/// Where a run's copy of its script lives.
+const RUN_DIR: &str = "/run/dpplus-cron";
 const LOG_DIR: &str = "/var/log/dpplus/cron";
 
 fn etc_dir() -> String {
@@ -320,26 +322,30 @@ pub fn run_oneshot(id: &str) -> i32 {
     let (Ok(out), Ok(errf)) = (log.try_clone(), log.try_clone()) else { return 2 };
 
     let mut cmd;
+    let mut copy = None;
     if job.kind == "url" {
         cmd = std::process::Command::new("curl");
         cmd.args(["-sS", "-L", "-m", &job.timeout_secs.to_string(), "-o", "/dev/null", "-w", "HTTP %{http_code}  %{time_total}s  %{url_effective}\\n", "--fail-with-body", job.url.trim()]);
     } else {
-        let script = match std::fs::File::open(script_file(id)) {
-            Ok(f) => f,
+        // Run from a file, never through stdin: `ssh`, `ffmpeg` or `cat` in the
+        // script would read the rest of it, and the task would end early as "ok".
+        let file = match run_copy(&job) {
+            Ok(p) => p,
             Err(e) => {
-                eprintln!("cannot open the script of task {id}: {e}");
+                eprintln!("cannot prepare the script of task {id}: {e}");
                 return 2;
             }
         };
         if job.user == "root" {
             cmd = std::process::Command::new("/bin/bash");
-            cmd.arg("-s");
         } else {
             cmd = std::process::Command::new("runuser");
-            cmd.args(["-u", &job.user, "--", "/bin/bash", "-s"]);
+            cmd.args(["-u", &job.user, "--", "/bin/bash"]);
         }
-        cmd.stdin(script);
+        cmd.arg(&file);
+        copy = Some(file);
     }
+    cmd.stdin(std::process::Stdio::null());
     cmd.env_clear()
         .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         .env("HOME", if job.user == "root" { "/root".to_string() } else { format!("/home/{}", job.user) })
@@ -356,6 +362,7 @@ pub fn run_oneshot(id: &str) -> i32 {
         Err(e) => {
             let _ = writeln!(&log, "无法启动任务：{e}");
             record(&job, start, 127, "fail", &log_name, &log_path);
+            drop_copy(copy);
             return 127;
         }
     };
@@ -384,9 +391,34 @@ pub fn run_oneshot(id: &str) -> i32 {
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     };
+    drop_copy(copy);
     record(&job, start, code, status, &log_name, &log_path);
     prune(&job, &dir);
     code
+}
+
+/// A copy of the task's script that only its user can read, for this one run.
+/// The stored script is root's alone, and may be replaced while a run is going.
+fn run_copy(job: &Job) -> std::io::Result<String> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let body = std::fs::read(script_file(&job.id))?;
+    std::fs::create_dir_all(RUN_DIR)?;
+    std::fs::set_permissions(RUN_DIR, std::fs::Permissions::from_mode(0o711))?;
+    let path = format!("{RUN_DIR}/{}-{}.sh", job.id, std::process::id());
+    let _ = std::fs::remove_file(&path);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o400).open(&path)?;
+    f.write_all(&body)?;
+    if job.user != "root" {
+        let (uid, gid) = crate::services::accounts::user_ids(&job.user).ok_or_else(|| std::io::Error::other("no such user"))?;
+        std::os::unix::fs::fchown(&f, Some(uid), Some(gid))?;
+    }
+    Ok(path)
+}
+
+fn drop_copy(copy: Option<String>) {
+    if let Some(p) = copy {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 fn record(job: &Job, start: i64, code: i32, status: &str, log_name: &str, log_path: &str) {
@@ -532,6 +564,8 @@ async fn remove(Path(id): Path<String>) -> Result<Json<serde_json::Value>, ApiEr
     }
     let _ = std::fs::remove_dir_all(format!("{LOG_DIR}/{id}"));
     let _ = run("systemctl", &["daemon-reload"], 60).await;
+    // A task whose last run failed would stay in `systemctl --failed` for good.
+    let _ = run("systemctl", &["reset-failed", &unit(&id, "service")], 30).await;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

@@ -34,6 +34,10 @@ R=$(ag PUT /nginx/sites/$D "{\"runtime\":\"php\",\"php_socket\":\"unix:/run/php/
 has "标记仍在" "$(cat $CONF)" 'dpplus:begin php'; has "上游改动已生效" "$(cat $CONF)" 'client_max_body_size 128'
 C=$(web $D /index.php/a/b); has "仍运行在 7.4" "$(cat $WORK/web.out)" 'V=7.4.'
 cp -a $CONF $WORK/$D.conf.rerendered
+CF="$(docker info -f '{{.DockerRootDir}}')/containers/$(docker inspect -f '{{.Id}}' dpplus-php74)/config.v2.json"
+has "重载不会被当成人为停止（重启服务器后容器能自己起来）" "$(grep -o '"HasBeenManuallyStopped":[a-z]*' "$CF")" 'Stopped":false'
+docker stop dpplus-php74 >/dev/null; for i in $(seq 1 45); do sleep 2; [ "$(docker inspect -f '{{.State.Status}}' dpplus-php74)" = running ] && break; done; sleep 2
+C=$(web $D /index.php/a/b); has "容器停了会自动拉起" "$(cat $WORK/web.out)" 'V=7.4.'
 
 echo "[4] 切到 PHP 5.6"
 R=$(TMO=600 agp /plus/vhost/$D '{"php_version":"5.6"}'); has "保存" "$R" '"ok":true'

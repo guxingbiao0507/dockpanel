@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { api } from "../../api";
+import { listAll } from "../requests";
 import { useServer } from "../../context/ServerContext";
 import { Badge, Card, Notice, Page, useLoad } from "../ui";
 
@@ -8,7 +9,7 @@ interface Summary { domain: string; php_version: string; pathinfo: boolean; rewr
 
 export default function PlusSites() {
   const { activeServerId } = useServer();
-  const sites = useLoad(() => api.get<Site[]>("/sites"), [activeServerId]);
+  const sites = useLoad(() => listAll<Site>("/sites"), [activeServerId]);
   const plus = useLoad(() => api.get<{ sites: Summary[] }>("/plus/vhosts"), [activeServerId]);
   const by = new Map((plus.data?.sites ?? []).map((s) => [s.domain, s]));
   return (

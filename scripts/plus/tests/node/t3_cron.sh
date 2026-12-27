@@ -15,6 +15,8 @@ R=$(ag GET /plus/cron/$J/history); has "有执行记录" "$R" '"status":"ok"'; h
 LOG=$(printf '%s' "$R" | python3 -c 'import sys,json; print(json.loads(sys.stdin.read().rsplit("\n",1)[0])["runs"][0]["log"])')
 has "读取日志" "$(ag GET "/plus/cron/$J/log?file=$LOG")" 'hello-root'
 has "拒绝越权日志名" "$(ag GET "/plus/cron/$J/log?file=../../../etc/passwd")" 400
+ag PUT /plus/cron/$F "$(mk 读输入 '0 0 1 1 *' $'cat\necho after-cat' 60 root)" >/dev/null; ag POST /plus/cron/$F/run >/dev/null; sleep 3
+has "会读输入的命令不会吃掉后面的脚本" "$(ag GET /plus/cron/$F/history)" 'after-cat'; ag DELETE /plus/cron/$F >/dev/null
 echo "[3] 失败与超时"
 ag PUT /plus/cron/$F "$(mk 失败任务 '0 0 1 1 *' 'echo boom >&2; exit 7' 60 root)" >/dev/null; ag POST /plus/cron/$F/run >/dev/null
 ag PUT /plus/cron/$T "$(mk 超时任务 '0 0 1 1 *' 'sleep 300 & sleep 300' 5 root)" >/dev/null; ag POST /plus/cron/$T/run >/dev/null
@@ -34,6 +36,7 @@ echo "[5] 停用与删除"
 R=$(ag PUT /plus/cron/$J "$(mk 实验任务 '* * * * *' 'true' 60 root | sed 's/}$/,"enabled":false}/')"); has "停用" "$R" '"ok":true'
 has "定时器已停" "$(systemctl is-active dpplus-cron-$J.timer)" inactive
 for x in $J $F $T $U; do ag DELETE /plus/cron/$x >/dev/null; done
+[ -z "$(systemctl list-units --all --plain --no-legend 'dpplus-cron-labtask*')" ] && ok "systemd 里没有留下失败记录" || bad "systemd 里没有留下失败记录"
 [ -z "$(ls /etc/systemd/system/ | grep dpplus-cron)" ] && ok "单元文件已清理" || bad "单元文件已清理"
 [ -z "$(ls /etc/dockpanel/plus/cron/ 2>/dev/null)" ] && ok "任务文件已清理" || bad "任务文件已清理"
 rm -f $WORK/cron.stamp

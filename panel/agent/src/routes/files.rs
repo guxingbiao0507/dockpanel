@@ -120,7 +120,7 @@ async fn write_file(
     let safe = files::resolve_safe_path(&domain, &body.path)
         .map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
 
-    files::write_file(&safe, &body.content)
+    crate::plus::own::write(&domain, &safe, &body.content)
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
 
@@ -143,6 +143,7 @@ async fn create_entry(
     files::create_entry(&safe, is_dir)
         .await
         .map_err(file_status)?;
+    crate::plus::own::adopt(&domain, &safe);
 
     Ok(Json(serde_json::json!({ "success": true })))
 }

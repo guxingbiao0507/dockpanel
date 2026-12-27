@@ -316,24 +316,8 @@ async fn install_conf(w: &Worker) -> Result<(), String> {
         }
         return Ok(());
     }
-    if !w.ssl_cert.trim().is_empty() {
-        super::write_atomic(&format!("{}/{}.crt", etc(), w.name), format!("{}\n", w.ssl_cert.trim()).as_bytes(), 0o644)?;
-        super::write_atomic(&format!("{}/{}.key", etc(), w.name), format!("{}\n", w.ssl_key.trim()).as_bytes(), 0o600)?;
-    }
-    let text = render(w, &bind_ip());
-    if prev.as_deref() == Some(text.as_str()) {
-        return Ok(());
-    }
-    super::write_atomic(&conf, text.as_bytes(), 0o644)?;
-    let fail = |e: String| {
-        upstream::restore_or_remove(&conf, prev.as_deref());
-        format!("nginx 配置检查未通过：{}", e.lines().filter(|l| l.contains("[emerg]")).collect::<Vec<_>>().join("\n").chars().take(1500).collect::<String>())
-    };
-    match upstream::test_config().await {
-        Ok(o) if o.success => upstream::reload().await,
-        Ok(o) => Err(fail(o.stderr)),
-        Err(e) => Err(fail(e.to_string())),
-    }
+    let cert = super::CertPair::put(&format!("{}/{}.crt", etc(), w.name), &format!("{}/{}.key", etc(), w.name), &w.ssl_cert, &w.ssl_key)?;
+    super::install_nginx(&conf, &render(w, &bind_ip()), &cert).await
 }
 
 // ── deploy ──────────────────────────────────────────────────────────────────

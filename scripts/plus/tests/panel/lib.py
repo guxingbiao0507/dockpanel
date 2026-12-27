@@ -18,11 +18,17 @@ EMAIL = ''          # 登录后是测试管理员的邮箱
 def session():
     """一个独立的登录会话（自己的 cookie），返回它的 call 函数。csrf=False 时不带浏览器脚本请求才有的那个头。"""
     op = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-    return lambda method, path, body=None, timeout=150, csrf=True: _call(op, method, path, body, timeout, csrf)
+    def go(method, path, body=None, timeout=150, csrf=True, headers=None, follow=True):
+        code, j = _call(op, method, path, body, timeout, csrf, headers)
+        # 做得久的操作先回一个任务编号，和页面一样跟到出结果为止
+        while follow and code == 200 and isinstance(j, dict) and j.get('running') is True and j.get('job') and '/bt/api/pull' not in path:
+            code, j = _call(op, 'GET', '/api/plus/jobs/' + j['job'])
+        return code, j
+    return go
 
 
-def _call(op, method, path, body=None, timeout=150, csrf=True):
-    h = {'Content-Type': 'application/json'}
+def _call(op, method, path, body=None, timeout=150, csrf=True, headers=None):
+    h = {'Content-Type': 'application/json', **(headers or {})}
     if csrf: h['X-Requested-With'] = 'XMLHttpRequest'
     r = urllib.request.Request(BASE + path, method=method, data=None if body is None else json.dumps(body).encode(), headers=h)
     try:
@@ -74,6 +80,14 @@ def node(script, *args):
     last = [l for l in out.splitlines() if l.startswith('== ')]
     if last: a = last[-1].split(); P += int(a[1]); F += int(a[3])
     else: F += 1; print('  FAIL  核对脚本没有跑完:', script)
+
+
+def agent(method, path, body=None):
+    """直接问本机的代理程序（和 lib.sh 的 ag 同一条路），返回 (状态码, 内容)。"""
+    out = sh('bash', '-c', '. "$0/../lib.sh"; ag "$@"', HERE, method, path, *([] if body is None else [json.dumps(body)])).rstrip()
+    text, _, code = out.rpartition('\n')
+    try: return int(code), json.loads(text)
+    except ValueError: return 0, out
 
 
 def steps(j, step): return [s for s in j.get('steps', []) if s.get('step') == step] if isinstance(j, dict) else []

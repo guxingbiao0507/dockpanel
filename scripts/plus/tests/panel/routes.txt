@@ -39,6 +39,7 @@ POST /api/plus/offsite/{id}/fetch
 GET /api/plus/offsite/{id}/files
 POST /api/plus/offsite/{id}/run
 POST /api/plus/offsite/{id}/test
+GET /api/plus/jobs/{id}
 GET /api/plus/pages
 POST /api/plus/pages
 DELETE /api/plus/pages/{id}

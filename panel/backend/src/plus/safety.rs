@@ -12,6 +12,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
+use axum::http::StatusCode;
+
+use crate::error::ApiError;
 use crate::services::agent::{AgentError, AgentHandle};
 
 // ── .env ────────────────────────────────────────────────────────────────
@@ -221,6 +224,19 @@ fn pdns_changes(zone: &Value, domain: &str, dkim: &str) -> Vec<Value> {
         });
     }
     out
+}
+
+/// Whether whoever deletes a site was promised a backup first. Upstream deletes
+/// even when that backup fails; the BaoTa-style page asks for this instead.
+pub fn requires_backup(headers: &axum::http::HeaderMap) -> bool {
+    headers.get("x-require-backup").is_some_and(|v| v == "1")
+}
+
+/// The answer when the promised backup failed: nothing has been deleted yet.
+pub fn kept_without_backup(domain: &str, why: &str) -> ApiError {
+    tracing::warn!("plus: {domain} was not deleted, its backup failed: {why}");
+    let why: String = why.chars().take(300).collect();
+    (StatusCode::CONFLICT, axum::Json(serde_json::json!({ "error": format!("删除前的备份没有成功，站点没有删除：{why}"), "code": "backup_failed" })))
 }
 
 #[cfg(test)]

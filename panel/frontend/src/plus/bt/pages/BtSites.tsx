@@ -2,7 +2,8 @@
 // 「设置」是一个左侧页签的弹窗。数据和操作全部走原版的 /api/sites 等接口。
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../../../api";
+import { api, ApiError } from "../../../api";
+import { deleteSite, listAll } from "../../requests";
 import ProvisionLog from "../../../components/ProvisionLog";
 import { useAuth } from "../../../context/AuthContext";
 import {
@@ -164,13 +165,14 @@ export default function BtSites() {
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Site[] | null>(null);
+  const [unsaved, setUnsaved] = useState<{ site: Site; why: string }[]>([]);
   const [stopping, setStopping] = useState<Site[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [backupCount, setBackupCount] = useState<Record<string, number>>({});
 
   const load = useCallback(async () => {
     try {
-      const list = await api.get<Site[]>(all && isAdmin ? "/admin/sites" : "/sites");
+      const list = await listAll<Site>(all && isAdmin ? "/admin/sites" : "/sites");
       setSites(list);
       setError("");
       // 「备份」一列：逐个站点数一下。站点多时只数前 50 个，其余显示「查看」
@@ -190,15 +192,17 @@ export default function BtSites() {
     setBusy(true);
     setError("");
     setOk("");
+    let bad = "";
     try {
       await fn();
-      setOk(done);
-      await load();
     } catch (err) {
-      setError(errText(err));
-    } finally {
-      setBusy(false);
+      bad = errText(err);
     }
+    // 失败也要刷新：一批里可能已经做成了几个
+    await load();
+    if (bad) setError(bad);
+    else setOk(done);
+    setBusy(false);
   };
   /** 逐个执行，把失败的记下来而不是在第一个失败时停住 */
   const each = async (rows: Site[], fn: (s: Site) => Promise<unknown>, verb: string) => {
@@ -312,12 +316,32 @@ export default function BtSites() {
           onCancel={() => setRemoving(null)}
           onOk={async () => {
             const list = removing;
-            await act(() => each(list, (s) => api.delete(`/sites/${s.id}`), "删除"), t(`已删除 ${list.length} 个站点`, `Deleted ${list.length} site(s)`));
+            const kept: { site: Site; why: string }[] = [];
+            await act(() => each(list, async (s) => {
+              try {
+                await deleteSite(s.id);
+              } catch (err) {
+                if (err instanceof ApiError && err.code === "backup_failed") kept.push({ site: s, why: errText(err) });
+                throw err;
+              }
+            }, "删除"), t(`已删除 ${list.length} 个站点，删除前的备份在服务器的 /var/backups/dockpanel/域名/ 目录里`, `Deleted ${list.length} site(s); the backups are in /var/backups/dockpanel/<domain>/ on the server`));
             setRemoving(null);
+            setUnsaved(kept);
           }}
         >
-          <p>{t(`确定删除下面 ${removing.length} 个站点吗？站点文件、配置和它名下的数据库都会一起删除；删除前面板会先自动备份一次。`, `Delete ${removing.length} site(s)? Files, configuration and the site's databases are removed; the panel takes a backup first.`)}</p>
+          <p>{t(`确定删除下面 ${removing.length} 个站点吗？站点文件、配置和它名下的数据库都会一起删除；删除前面板会先备份一次，备份没成功的站点不会删除。`, `Delete ${removing.length} site(s)? Files, configuration and the site's databases are removed. A backup is taken first; a site whose backup fails is kept.`)}</p>
           <ul className="mt-2 font-mono text-dark-200">{removing.map((s) => <li key={s.id}>{s.domain}</li>)}</ul>
+        </BtConfirm>
+      )}
+      {unsaved.length > 0 && (
+        <BtConfirm title={t("备份没有成功，站点没有删除", "Backup failed, site kept")} danger busy={busy} okText={t("不备份，直接删除", "Delete without a backup")} onCancel={() => setUnsaved([])}
+          onOk={async () => {
+            const list = unsaved.map((u) => u.site);
+            await act(() => each(list, (s) => deleteSite(s.id, true), "删除"), t(`已删除 ${list.length} 个站点（没有备份）`, `Deleted ${list.length} site(s) without a backup`));
+            setUnsaved([]);
+          }}>
+          <p>{t("下面的站点删除前备份失败，所以还保留着。直接删除后，它们的文件和数据库无法找回。", "These sites were kept because their backup failed. Deleting them now cannot be undone.")}</p>
+          <ul className="mt-2 text-dark-200">{unsaved.map((u) => <li key={u.site.id}><span className="font-mono">{u.site.domain}</span>：{u.why}</li>)}</ul>
         </BtConfirm>
       )}
     </BtPage>
