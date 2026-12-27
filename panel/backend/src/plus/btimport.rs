@@ -254,6 +254,29 @@ impl Steps {
     }
 }
 
+/// The additions a site needs on top of the panel's vhost, in the order to try them.
+fn vhost_parts(rewrite: &str, proxies: &[Value], legacy_php: &str) -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    if !rewrite.trim().is_empty() {
+        out.push(("伪静态".to_string(), json!({ "rewrite": rewrite, "rewrite_preset": "宝塔导入" })));
+    }
+    if !proxies.is_empty() {
+        out.push(("反向代理".to_string(), json!({ "proxies": proxies })));
+    }
+    if !legacy_php.is_empty() {
+        out.push((format!("旧版 PHP {legacy_php}"), json!({ "php_version": legacy_php })));
+    }
+    out
+}
+
+fn with_part(base: &Value, part: &Value) -> Value {
+    let mut out = base.clone();
+    if let (Some(o), Some(p)) = (out.as_object_mut(), part.as_object()) {
+        o.extend(p.clone());
+    }
+    out
+}
+
 /// A name the panel's database rules accept, as close to the original as possible.
 fn db_name(orig: &str) -> String {
     let mut n: String = orig.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_ascii_lowercase() } else { '_' }).take(32).collect();
@@ -328,7 +351,9 @@ async fn import_site_now(state: AppState, claims: Claims, server_id: Uuid, agent
         }
     }
 
-    // 3. Rewrite rules, legacy PHP and path proxies, as one change to the vhost.
+    // 3. Rewrite rules, path proxies and legacy PHP. Added one at a time, keeping
+    // what worked: an image that cannot be fetched must not cost the site its
+    // rewrite rules. PHP comes last because it is the slow one.
     let parts = agent.post("/plus/bt/site-parts", Some(json!({ "dir": dir, "site": name }))).await.map_err(|e| pass("宝塔导入", e));
     let parts = match parts {
         Ok(v) => v,
@@ -340,13 +365,29 @@ async fn import_site_now(state: AppState, claims: Claims, server_id: Uuid, agent
     let rewrite = if p["rewrite"] == true { parts["rewrite"].as_str().unwrap_or("").to_string() } else { String::new() };
     let legacy = p["legacy_php"].as_str().unwrap_or("");
     let rules = p["proxies"].as_array().cloned().unwrap_or_default();
-    if !rewrite.trim().is_empty() || !legacy.is_empty() || !rules.is_empty() {
-        let vhost = json!({ "rewrite": rewrite, "rewrite_preset": if rewrite.trim().is_empty() { "" } else { "宝塔导入" }, "php_version": legacy, "proxies": rules });
-        let what = [(!rewrite.trim().is_empty()).then_some("伪静态"), (!legacy.is_empty()).then_some("旧版 PHP"), (!rules.is_empty()).then_some("反向代理")].into_iter().flatten().collect::<Vec<_>>().join("、");
-        match agent.put_long(&format!("/plus/vhost/{domain}"), vhost, 1800).await {
-            Ok(_) => steps.ok("站点配置", what),
-            Err(e) => steps.bad("站点配置", format!("{what} 没有生效：{}", why(pass("站点配置", e)))),
+    let base_php = p["php_version"].as_str().unwrap_or("");
+    let (mut vhost, mut applied, mut failed) = (json!({}), Vec::new(), Vec::new());
+    for (what, part) in vhost_parts(&rewrite, &rules, legacy) {
+        let next = with_part(&vhost, &part);
+        match agent.put_long(&format!("/plus/vhost/{domain}"), next.clone(), 1800).await {
+            Ok(_) => {
+                vhost = next;
+                applied.push(what);
+            }
+            Err(e) => {
+                let mut msg = format!("{what} 没有生效：{}", why(pass("站点配置", e)));
+                if part.get("php_version").is_some() {
+                    msg.push_str(&format!("。站点暂时用 PHP {base_php} 运行；处理好之后，在站点设置的「PHP 版本」里选 PHP {legacy} 即可"));
+                }
+                failed.push(msg);
+            }
         }
+    }
+    if !applied.is_empty() {
+        steps.ok("站点配置", applied.join("、"));
+    }
+    for msg in failed {
+        steps.bad("站点配置", msg);
     }
 
     // 4. Certificate.
@@ -666,6 +707,16 @@ pub fn router() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_that_fails_does_not_take_the_others_with_it() {
+        let parts = vhost_parts("rewrite ^ /index.php;", &[json!({ "name": "api" })], "7.4");
+        assert_eq!(parts.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>(), ["伪静态", "反向代理", "旧版 PHP 7.4"]);
+        // The proxies were refused: PHP is still tried, with the rules and without them.
+        let kept = with_part(&with_part(&json!({}), &parts[0].1), &parts[2].1);
+        assert_eq!(kept, json!({ "rewrite": "rewrite ^ /index.php;", "rewrite_preset": "宝塔导入", "php_version": "7.4" }));
+        assert!(vhost_parts(" \n", &[], "").is_empty());
+    }
 
     #[test]
     fn a_legacy_php_site_keeps_its_version_rules_and_domains() {

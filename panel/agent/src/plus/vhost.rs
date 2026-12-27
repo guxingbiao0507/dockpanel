@@ -991,9 +991,17 @@ async fn put_vhost(
     let old = load(&domain).unwrap_or_default();
 
     if !cfg.php_version.is_empty() {
-        super::php::ensure_pool(&cfg.php_version, &domain, &cfg.php)
-            .await
-            .map_err(|e| err(StatusCode::BAD_GATEWAY, &e))?;
+        if let Err(e) = super::php::ensure_pool(&cfg.php_version, &domain, &cfg.php).await {
+            // The pool file is written before the container is started. Left behind,
+            // it would list this site as a user of a PHP it does not run on.
+            if old.php_version != cfg.php_version {
+                super::php::remove_pool(&cfg.php_version, &domain).await;
+            }
+            // Not a 5xx: the panel replaces the text of those with a reference
+            // number, and the reason (an image that cannot be fetched, a site
+            // directory owned by root) is what the person needs to act on.
+            return Err(err(StatusCode::UNPROCESSABLE_ENTITY, &e));
+        }
     }
     if let Err(e) = apply(&domain, &cfg).await {
         // Leave the pools as they were before this request.

@@ -200,6 +200,13 @@ fn set_progress(ver: &str, text: &str) {
     }
 }
 
+/// What to tell the person when an image cannot be fetched: the registry's own
+/// words, and the two ways out. Mirrors commonly refuse images they do not list.
+fn pull_failed(image: &str, e: &str) -> String {
+    let e: String = e.trim().trim_start_matches("Error response from daemon: ").chars().take(400).collect();
+    format!("拉取镜像 {image} 失败：{e}。可以给这台服务器的 Docker 换一个能提供它的镜像加速地址，或在 {BASE}/images.json 里为这个版本指定别的镜像，然后重试")
+}
+
 /// Make sure the container for `ver` exists and php-fpm inside it is serving.
 pub async fn ensure_container(ver: &str) -> Result<(), String> {
     if !VERSIONS.contains(&ver) {
@@ -218,9 +225,11 @@ pub async fn ensure_container(ver: &str) -> Result<(), String> {
             let image = image_for(ver);
             if !image_present(&image).await {
                 set_progress(ver, "pulling");
-                run("docker", &["pull", "-q", &image], 1800).await.map_err(|e| {
+                // Shorter than the panel waits, so that a stalled download is
+                // reported as one instead of as a node that stopped answering.
+                run("docker", &["pull", "-q", &image], 1500).await.map_err(|e| {
                     set_progress(ver, "error");
-                    format!("拉取镜像 {image} 失败：{e}")
+                    pull_failed(&image, &e)
                 })?;
             }
             let dir = vdir(ver);
@@ -497,6 +506,13 @@ mod tests {
         let open = PhpOpts { open_basedir: false, disable_functions: Some(String::new()), ..Default::default() };
         let p = render_pool("7.4", "shop.example.com", 30001, 33, &open);
         assert!(!p.contains("open_basedir") && !p.contains("disable_functions"));
+    }
+
+    #[test]
+    fn a_failed_pull_names_the_image_the_reason_and_a_way_out() {
+        let m = pull_failed("chialab/php:7.4-fpm", "Error response from daemon: not in the allowlist\n");
+        assert!(m.contains("chialab/php:7.4-fpm") && m.contains("失败：not in the allowlist。") && m.contains("images.json"), "{m}");
+        assert!(pull_failed("a", &"长".repeat(5000)).chars().count() < 600);
     }
 
     #[test]
