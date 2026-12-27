@@ -45,6 +45,11 @@ impl Default for Guard {
 fn def_file(id: &str) -> String {
     format!("{}/guard/{id}.json", super::ETC)
 }
+/// The variables, readable by root alone: a unit file, and what `systemctl show`
+/// tells about it, can be read by every account on the machine.
+fn env_file(id: &str) -> String {
+    format!("{}/guard/{id}.env", super::ETC)
+}
 fn unit(id: &str) -> String {
     format!("dpplus-guard-{id}.service")
 }
@@ -91,6 +96,40 @@ fn validate(g: &Guard) -> Result<(), String> {
     Ok(())
 }
 
+/// In an `EnvironmentFile` nothing is expanded; inside quotes only `"` and `\\`
+/// need a backslash.
+fn env_text(g: &Guard) -> String {
+    g.env.iter().filter_map(|e| e.split_once('=')).map(|(k, v)| format!("{k}=\"{}\"\n", v.replace('\\', "\\\\").replace('"', "\\\""))).collect()
+}
+
+/// Put the unit and its variables in place.
+fn write_unit(g: &Guard) -> Result<(), String> {
+    if g.env.is_empty() {
+        let _ = std::fs::remove_file(env_file(&g.id));
+    } else {
+        super::write_atomic(&env_file(&g.id), env_text(g).as_bytes(), 0o600)?;
+    }
+    super::write_atomic(&format!("{UNIT_DIR}/{}", unit(&g.id)), unit_text(g).as_bytes(), 0o644)
+}
+
+/// Units written before the variables had a file of their own still carry them.
+/// A running process is not touched: it has its variables already.
+pub async fn move_env_out_of_units() {
+    let mut moved = false;
+    for g in all() {
+        let old = std::fs::read_to_string(format!("{UNIT_DIR}/{}", unit(&g.id))).unwrap_or_default();
+        if old.lines().any(|l| l.starts_with("Environment=")) {
+            match write_unit(&g) {
+                Ok(()) => moved = true,
+                Err(e) => tracing::warn!("plus: the variables of guarded process {} are still in its unit file: {e}", g.id),
+            }
+        }
+    }
+    if moved {
+        let _ = run("systemctl", &["daemon-reload"], 60).await;
+    }
+}
+
 /// systemd unit files expand `%` and `$`; a quoted value needs `"` and `\` escaped.
 fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%").replace('$', "$$"))
@@ -107,9 +146,8 @@ fn unit_text(g: &Guard) -> String {
     if !g.cwd.is_empty() {
         s.push_str(&format!("WorkingDirectory={}\n", g.cwd));
     }
-    for e in &g.env {
-        // systemd expands `$` in ExecStart only; here `$$` would stay two characters.
-        s.push_str(&format!("Environment={}\n", quote(e).replace("$$", "$")));
+    if !g.env.is_empty() {
+        s.push_str(&format!("EnvironmentFile={}\n", env_file(&g.id)));
     }
     s.push_str(&format!("ExecStart=/bin/bash -c {}\n", quote(g.command.trim())));
     s.push_str(&format!("Restart=always\nRestartSec={}\nKillMode=control-group\nTimeoutStopSec=30\n", g.restart_secs));
@@ -136,13 +174,17 @@ async fn props(id: &str) -> serde_json::Value {
     })
 }
 
-async fn list() -> Json<serde_json::Value> {
+fn all() -> Vec<Guard> {
     let mut v: Vec<Guard> = std::fs::read_dir(format!("{}/guard", super::ETC))
         .map(|rd| rd.flatten().filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".json").map(str::to_string)).filter_map(|id| load(&id)).collect())
         .unwrap_or_default();
     v.sort_by(|a, b| a.name.cmp(&b.name));
+    v
+}
+
+async fn list() -> Json<serde_json::Value> {
     let mut out = Vec::new();
-    for g in &v {
+    for g in &all() {
         out.push(serde_json::json!({ "guard": g, "state": props(&g.id).await }));
     }
     Json(serde_json::json!({ "guards": out }))
@@ -152,13 +194,16 @@ async fn upsert(Path(id): Path<String>, Json(mut g): Json<Guard>) -> Result<Json
     g.id = id;
     g.env = g.env.iter().map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect();
     validate(&g).map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
-    let fail = |e: String| err(StatusCode::INTERNAL_SERVER_ERROR, &e);
+    let fail = |e: String| err(StatusCode::UNPROCESSABLE_ENTITY, &e);
     std::fs::create_dir_all(LOG_DIR).map_err(|e| fail(e.to_string()))?;
-    super::write_atomic(&format!("{UNIT_DIR}/{}", unit(&g.id)), unit_text(&g).as_bytes(), 0o644).map_err(fail)?;
+    write_unit(&g).map_err(fail)?;
     super::write_atomic(&def_file(&g.id), serde_json::to_string_pretty(&g).unwrap_or_default().as_bytes(), 0o600).map_err(fail)?;
     run("systemctl", &["daemon-reload"], 60).await.map_err(fail)?;
     if g.enabled {
         run("systemctl", &["enable", &unit(&g.id)], 60).await.map_err(fail)?;
+        // A process that used up its restarts is refused even a manual one until
+        // the count is cleared, and saving a fixed command is just that moment.
+        let _ = run("systemctl", &["reset-failed", &unit(&g.id)], 20).await;
         run("systemctl", &["restart", &unit(&g.id)], 90).await.map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &format!("启动失败：{e}")))?;
     } else {
         let _ = run("systemctl", &["disable", "--now", &unit(&g.id)], 90).await;
@@ -200,7 +245,7 @@ async fn log(Path(id): Path<String>, Query(q): Query<LogQuery>) -> Result<Json<s
 async fn remove(Path(id): Path<String>) -> Result<Json<serde_json::Value>, ApiErr> {
     let g = need(&id)?;
     let _ = run("systemctl", &["disable", "--now", &unit(&g.id)], 90).await;
-    for f in [format!("{UNIT_DIR}/{}", unit(&g.id)), def_file(&g.id), log_file(&g.id)] {
+    for f in [format!("{UNIT_DIR}/{}", unit(&g.id)), def_file(&g.id), env_file(&g.id), log_file(&g.id), format!("{}.1", log_file(&g.id))] {
         let _ = std::fs::remove_file(f);
     }
     let _ = run("systemctl", &["daemon-reload"], 60).await;
@@ -213,6 +258,7 @@ async fn remove(Path(id): Path<String>) -> Result<Json<serde_json::Value>, ApiEr
 pub async fn log_trim_loop() {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+        let _ = tokio::task::spawn_blocking(super::php::trim_logs).await;
         let Ok(rd) = std::fs::read_dir(LOG_DIR) else { continue };
         for e in rd.flatten() {
             let p = e.path();
@@ -247,10 +293,18 @@ mod tests {
     fn unit_escapes_what_systemd_would_expand() {
         let u = unit_text(&sample());
         assert!(u.contains("ExecStart=/bin/bash -c \"java -jar app.jar --port=$$PORT 100%%\"\n"), "{u}");
-        assert!(u.contains("Environment=\"MSG=a \\\"b\\\"\"\n"));
+        assert!(u.contains("EnvironmentFile=/etc/dockpanel/plus/guard/guard00001.env\n"));
+        assert!(!u.contains("8080") && !u.contains("MSG"), "a variable is in the world-readable unit: {u}");
+        assert!(!unit_text(&Guard { env: vec![], ..sample() }).contains("Environment"));
         assert!(u.contains("Restart=always") && u.contains("StartLimitIntervalSec=0") && !u.contains("MemoryMax"));
         let limited = unit_text(&Guard { max_restarts: 5, memory_mb: 512, ..sample() });
         assert!(limited.contains("StartLimitBurst=5") && limited.contains("MemoryMax=512M"));
+    }
+
+    #[test]
+    fn variables_are_quoted_for_an_environment_file() {
+        let g = Guard { env: vec!["A=a \"b\" c\\d".into(), "B=100% $HOME #x".into(), "C=x=y".into(), "D=".into()], ..sample() };
+        assert_eq!(env_text(&g), "A=\"a \\\"b\\\" c\\\\d\"\nB=\"100% $HOME #x\"\nC=\"x=y\"\nD=\"\"\n");
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! daemon is down or being updated, a task never overlaps itself, and nothing
 //! here touches the crontabs upstream manages for sites.
 
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::os::unix::process::CommandExt;
 
 use axum::{
@@ -305,21 +305,26 @@ pub fn run_oneshot(id: &str) -> i32 {
         eprintln!("task {id} not found");
         return 2;
     };
+    let start = now_ms();
+    // A run that never got going is a failed run: without a record the panel
+    // would raise no alert and the task would look as if it had not been due.
+    let never_ran = |why: String| {
+        eprintln!("task {id} could not run: {why}");
+        let _ = std::fs::create_dir_all(hist_dir());
+        append(&job, start, 2, "fail", "", format!("任务没有运行：{why}"));
+        2
+    };
     let dir = format!("{LOG_DIR}/{id}");
     if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::create_dir_all(hist_dir())) {
-        eprintln!("cannot prepare log directories: {e}");
-        return 2;
+        return never_ran(format!("无法准备日志目录：{e}"));
     }
     let log_name = format!("{}.log", chrono::Local::now().format("%Y%m%d-%H%M%S"));
     let log_path = format!("{dir}/{log_name}");
     let log = match std::fs::File::create(&log_path) {
         Ok(f) => f,
-        Err(e) => {
-            eprintln!("cannot create {log_path}: {e}");
-            return 2;
-        }
+        Err(e) => return never_ran(format!("无法创建日志文件 {log_path}：{e}")),
     };
-    let (Ok(out), Ok(errf)) = (log.try_clone(), log.try_clone()) else { return 2 };
+    let (Ok(out), Ok(errf)) = (log.try_clone(), log.try_clone()) else { return never_ran("无法打开日志文件".into()) };
 
     let mut cmd;
     let mut copy = None;
@@ -332,8 +337,8 @@ pub fn run_oneshot(id: &str) -> i32 {
         let file = match run_copy(&job) {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("cannot prepare the script of task {id}: {e}");
-                return 2;
+                let _ = std::fs::remove_file(&log_path);
+                return never_ran(format!("无法准备脚本（以用户 {} 运行）：{e}", job.user));
             }
         };
         if job.user == "root" {
@@ -356,7 +361,6 @@ pub fn run_oneshot(id: &str) -> i32 {
         .stderr(errf)
         .process_group(0);
 
-    let start = now_ms();
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -422,6 +426,10 @@ fn drop_copy(copy: Option<String>) {
 }
 
 fn record(job: &Job, start: i64, code: i32, status: &str, log_name: &str, log_path: &str) {
+    append(job, start, code, status, log_name, super::tail_file(log_path, 2000));
+}
+
+fn append(job: &Job, start: i64, code: i32, status: &str, log_name: &str, tail: String) {
     let end = now_ms();
     let result = RunResult {
         id: job.id.clone(),
@@ -431,7 +439,7 @@ fn record(job: &Job, start: i64, code: i32, status: &str, log_name: &str, log_pa
         exit_code: code,
         status: status.to_string(),
         log: log_name.to_string(),
-        tail: super::tail_file(log_path, 2000),
+        tail,
     };
     if let Ok(line) = serde_json::to_string(&result) {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(hist_file(&job.id)) {
@@ -452,14 +460,14 @@ fn prune(job: &Job, dir: &str) {
         }
     }
     // Keep the history file bounded as well.
-    let path = hist_file(&job.id);
-    if std::fs::metadata(&path).map(|m| m.len() > 2 * 1024 * 1024).unwrap_or(false) {
-        if let Ok(mut f) = std::fs::File::open(&path) {
-            let mut text = String::new();
-            let _ = f.seek(SeekFrom::End(-(1024 * 1024)));
-            let _ = f.read_to_string(&mut text);
-            let kept: String = text.lines().skip(1).map(|l| format!("{l}\n")).collect();
-            let _ = super::write_atomic(&path, kept.as_bytes(), 0o600);
+    trim_history(&hist_file(&job.id), 2 * 1024 * 1024, 1024 * 1024);
+}
+
+fn trim_history(path: &str, max: u64, keep: u64) {
+    if std::fs::metadata(path).map(|m| m.len() > max).unwrap_or(false) {
+        let kept = super::tail_file(path, keep);
+        if !kept.is_empty() {
+            let _ = super::write_atomic(path, kept.as_bytes(), 0o600);
         }
     }
 }
@@ -524,19 +532,19 @@ async fn upsert(Path(id): Path<String>, Json(mut job): Json<Job>) -> Result<Json
             Err(e) => return Err(err(StatusCode::BAD_REQUEST, &format!("系统不接受这个执行周期：{e}"))),
         }
     }
-    let io = |e: String| err(StatusCode::INTERNAL_SERVER_ERROR, &e);
+    let io = |e: String| err(StatusCode::UNPROCESSABLE_ENTITY, &e);
     super::write_atomic(&script_file(&job.id), job.script.replace("\r\n", "\n").as_bytes(), 0o700).map_err(io)?;
     let body = serde_json::to_string_pretty(&job).map_err(|e| io(e.to_string()))?;
     super::write_atomic(&job_file(&job.id), body.as_bytes(), 0o600).map_err(io)?;
     write_units(&job, &calendars).map_err(io)?;
-    run("systemctl", &["daemon-reload"], 60).await.map_err(|e| err(StatusCode::BAD_GATEWAY, &e))?;
+    run("systemctl", &["daemon-reload"], 60).await.map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
     let timer = unit(&job.id, "timer");
     let res = if job.enabled {
         run("systemctl", &["enable", "--now", &timer], 60).await.map(|_| ())
     } else {
         run("systemctl", &["disable", "--now", &timer], 60).await.map(|_| ())
     };
-    res.map_err(|e| err(StatusCode::BAD_GATEWAY, &format!("定时器未能生效：{e}")))?;
+    res.map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &format!("定时器未能生效：{e}")))?;
     // `enable --now` on a timer whose schedule changed keeps the old one armed.
     if job.enabled {
         let _ = run("systemctl", &["restart", &timer], 60).await;
@@ -575,7 +583,7 @@ async fn run_now(Path(id): Path<String>) -> Result<Json<serde_json::Value>, ApiE
     }
     run("systemctl", &["start", "--no-block", &unit(&id, "service")], 30)
         .await
-        .map_err(|e| err(StatusCode::BAD_GATEWAY, &format!("启动任务失败：{e}")))?;
+        .map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &format!("启动任务失败：{e}")))?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -696,6 +704,21 @@ mod tests {
         for bad in ["", "* * * *", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * * 13 *", "*/0 * * * *", "a b c d e", "5-1 * * * *"] {
             assert!(to_oncalendar(bad).is_err(), "{bad} was accepted");
         }
+    }
+
+    #[test]
+    fn a_long_history_is_cut_to_whole_lines_wherever_the_cut_falls() {
+        let p = std::env::temp_dir().join(format!("dpplus-hist-{}.jsonl", std::process::id()));
+        let path = p.to_str().unwrap();
+        for extra in 0..6 {
+            // Three-byte characters, so that most cuts land inside one.
+            let text: String = (0..200).map(|i| format!("{{\"n\":{i},\"tail\":\"备份完成{}\"}}\n", "x".repeat(extra))).collect();
+            std::fs::write(&p, &text).unwrap();
+            trim_history(path, 4000, 2000 + extra as u64);
+            let left = std::fs::read_to_string(&p).unwrap();
+            assert!(left.len() > 1500 && left.len() < 2100 && text.ends_with(&left) && left.starts_with("{\"n\""), "{extra}: {left}");
+        }
+        std::fs::remove_file(&p).unwrap();
     }
 
     #[test]

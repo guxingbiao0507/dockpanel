@@ -27,6 +27,8 @@ const CONTAINER: &str = "dpplus-workers";
 const DATA_PORT: u16 = 28787;
 const CONTROL_PORT: u16 = 28788;
 const KEEP: usize = 10;
+/// The account the runtime runs as inside its container.
+const RUNTIME: (u32, u32) = (1000, 1000);
 
 const ASSETS: [(&str, &str); 6] = [
     ("server.mjs", include_str!("assets/workers-runtime/server.mjs")),
@@ -79,6 +81,23 @@ impl Default for Worker {
 
 fn data() -> String {
     format!("{}/workers", super::VAR)
+}
+/// The runtime's directory holds scripts, their secrets, their stored data and
+/// their logs. Only the runtime itself has any business in there.
+pub fn lock_down() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = data();
+    if !std::path::Path::new(&d).is_dir() {
+        return;
+    }
+    let done = std::os::unix::fs::chown(&d, Some(RUNTIME.0), Some(RUNTIME.1)).and_then(|_| std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)));
+    if let Err(e) = done {
+        tracing::warn!("plus: {d} is still open to other accounts: {e}");
+    }
+}
+/// A file for the runtime to read, and nobody else.
+fn write_private(path: &str, bytes: &[u8]) -> Result<(), String> {
+    super::write_atomic_as(path, bytes, 0o600, Some(RUNTIME))
 }
 fn etc() -> String {
     format!("{}/workers", super::ETC)
@@ -187,7 +206,7 @@ fn manifest_entry(w: &Worker) -> Value {
 
 fn write_manifest(workers: &[Worker]) -> Result<(), String> {
     let m = json!({ "port": 8787, "control_port": 8788, "workers": workers.iter().map(manifest_entry).collect::<Vec<_>>() });
-    super::write_atomic(&format!("{}/manifest.json", data()), serde_json::to_string_pretty(&m).unwrap_or_default().as_bytes(), 0o644)
+    write_private(&format!("{}/manifest.json", data()), serde_json::to_string_pretty(&m).unwrap_or_default().as_bytes())
 }
 
 fn token() -> String {
@@ -232,6 +251,7 @@ async fn install_runtime() -> Result<(), String> {
     for sub in ["workers", "build", "state", "logs"] {
         std::fs::create_dir_all(format!("{d}/{sub}")).map_err(|e| e.to_string())?;
     }
+    lock_down();
     if !std::path::Path::new(&format!("{d}/manifest.json")).exists() {
         write_manifest(&all())?;
     }
@@ -350,14 +370,14 @@ async fn reload_for(name: &str) -> Result<(String, String), String> {
 }
 
 async fn deploy(w: &Worker) -> Result<Value, (StatusCode, String)> {
-    let bad = |e: String| (StatusCode::INTERNAL_SERVER_ERROR, e);
+    let bad = |e: String| (StatusCode::UNPROCESSABLE_ENTITY, e);
     control(reqwest::Method::GET, "/healthz", None, 5).await.map_err(|e| (StatusCode::CONFLICT, e))?;
     let before = load(&w.name);
     let prev_version = current(&w.name);
     let n = versions(&w.name).last().copied().unwrap_or(0) + 1;
     let vdir = format!("{}/workers/{}/versions/{n}", data(), w.name);
     std::fs::create_dir_all(&vdir).map_err(|e| bad(e.to_string()))?;
-    super::write_atomic(&format!("{vdir}/index.{}", w.lang), w.code.as_bytes(), 0o644).map_err(bad)?;
+    write_private(&format!("{vdir}/index.{}", w.lang), w.code.as_bytes()).map_err(bad)?;
     point(&w.name, n).map_err(bad)?;
     let mut list: Vec<Worker> = all().into_iter().filter(|x| x.name != w.name).collect();
     list.push(w.clone());
@@ -426,7 +446,7 @@ pub async fn cf_run(kind: &str, spec: &Value, mount: &str, b: &CfBody) -> Result
     cf_creds(b)?;
     let dir = format!("{}/cf-tmp/{}", super::VAR, uuid::Uuid::new_v4().simple());
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    super::write_atomic(&format!("{dir}/spec.json"), spec.to_string().as_bytes(), 0o644)?;
+    write_private(&format!("{dir}/spec.json"), spec.to_string().as_bytes())?;
     let (m1, m2) = (format!("{mount}:/data/src:ro"), format!("{dir}:/data/deploy:ro"));
     let mut cmd = crate::safe_cmd::safe_command("docker");
     cmd.args(["run", "--rm", "--network", "host", "-e", "CLOUDFLARE_API_TOKEN", "-e", "CLOUDFLARE_ACCOUNT_ID", "-v", &m1, "-v", &m2, IMAGE, "node", "/app/cf-deploy.mjs", kind, "/data/deploy/spec.json"])
@@ -549,7 +569,7 @@ async fn logs(Path(name): Path<String>, Query(q): Query<LogQuery>) -> Result<Jso
     let target = if name == "_runtime" { String::new() } else { need(&name)?.name };
     let path = format!("/logs?worker={target}&tail={}", q.tail.unwrap_or(200).min(1000));
     let path = if target.is_empty() { path.replace("worker=&", "") } else { path };
-    control(reqwest::Method::GET, &path, None, 15).await.map(Json).map_err(|e| err(StatusCode::BAD_GATEWAY, &e))
+    control(reqwest::Method::GET, &path, None, 15).await.map(Json).map_err(|e| err(StatusCode::CONFLICT, &e))
 }
 
 #[derive(Deserialize, Default)]

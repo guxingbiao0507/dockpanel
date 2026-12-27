@@ -8,7 +8,7 @@ use axum::{
 };
 use serde_json::Value;
 
-use super::{audit, pass, seg, R};
+use super::{audit, jobs, pass, seg, R};
 use crate::auth::{AdminUser, ServerScope};
 use crate::AppState;
 
@@ -31,8 +31,9 @@ async fn remove(State(state): State<AppState>, AdminUser(claims): AdminUser, Ser
     Ok(Json(out))
 }
 
-async fn test(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>) -> R {
-    Ok(Json(agent.post_long(&format!("/plus/offsite/{}/test", seg(&id)?), None, 300).await.map_err(|e| pass(WHAT, e))?))
+async fn test(AdminUser(claims): AdminUser, ServerScope(_, agent): ServerScope, Path(id): Path<String>) -> R {
+    let path = format!("/plus/offsite/{}/test", seg(&id)?);
+    jobs::run(claims.sub, async move { Ok(Json(agent.post_long(&path, None, 900).await.map_err(|e| pass(WHAT, e))?)) }).await
 }
 
 async fn run(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>) -> R {
@@ -47,9 +48,14 @@ async fn files(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope, Path
 
 async fn fetch(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>, Json(body): Json<Value>) -> R {
     let path = body["path"].as_str().unwrap_or("").to_string();
-    let out = agent.post_long(&format!("/plus/offsite/{}/fetch", seg(&id)?), Some(body), 6 * 3600).await.map_err(|e| pass(WHAT, e))?;
-    audit(&state, &claims, Some(server_id), "plus.offsite.fetch", "offsite", &path).await;
-    Ok(Json(out))
+    let route = format!("/plus/offsite/{}/fetch", seg(&id)?);
+    // A large backup over a slow line takes hours, a request at most minutes.
+    jobs::run(claims.sub, async move {
+        let out = agent.post_long(&route, Some(body), 6 * 3600 + 60).await.map_err(|e| pass(WHAT, e))?;
+        audit(&state, &claims, Some(server_id), "plus.offsite.fetch", "offsite", &path).await;
+        Ok(Json(out))
+    })
+    .await
 }
 
 pub fn router() -> Router<AppState> {

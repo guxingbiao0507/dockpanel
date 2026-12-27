@@ -413,10 +413,27 @@ async fn del(d: &Dest, rel: &str) -> Result<(), String> {
     }
 }
 
+/// A download in progress. Removed when it is dropped, also when the request it
+/// belongs to is cut off half way.
+struct Part(PathBuf);
+
+impl Part {
+    /// Under a name of its own: two backups can differ in their last extension only.
+    fn beside(local: &FsPath) -> Self {
+        Self(PathBuf::from(format!("{}.{}.dpplus-part", local.display(), &uuid::Uuid::new_v4().simple().to_string()[..8])))
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Bring one remote file back to `local`, which must not exist yet.
 async fn fetch(d: &Dest, rel: &str, local: &FsPath) -> Result<(), String> {
-    let part = local.with_extension("dpplus-part");
-    let p = part.to_string_lossy().to_string();
+    let part = Part::beside(local);
+    let p = part.0.to_string_lossy().to_string();
     let r: Result<(), String> = match d.kind.as_str() {
         "ftp" => {
             let cred = Cred::new(&d.user, &d.password)?;
@@ -440,16 +457,12 @@ async fn fetch(d: &Dest, rel: &str, local: &FsPath) -> Result<(), String> {
         }
         _ => {
             let from = nas_base(d)?.join(rel);
-            std::fs::copy(&from, &part).map(|_| ()).map_err(|e| format!("从 NAS 读取失败：{e}"))
+            tokio::fs::copy(&from, &part.0).await.map(|_| ()).map_err(|e| format!("从 NAS 读取失败：{e}"))
         }
     };
-    match r {
-        Ok(()) => std::fs::rename(&part, local).map_err(|e| e.to_string()),
-        Err(e) => {
-            let _ = std::fs::remove_file(&part);
-            Err(e)
-        }
-    }
+    r?;
+    // Not a rename: something may have appeared under that name in the meantime.
+    std::fs::hard_link(&part.0, local).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { "本机已经有这个文件，不会覆盖".to_string() } else { format!("保存取回的文件失败：{e}") })
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -526,12 +539,62 @@ pub fn scan(root: &FsPath, now: i64) -> Vec<(String, u64, i64)> {
     out
 }
 
-/// Which uploaded files have outlived the retention period.
+/// What a backup is a backup of: its path without the time it was made. Only a
+/// run of digits that reads as a date counts, so that `db1` and `db2` stay apart.
+fn series(rel: &str) -> String {
+    let b = rel.strip_suffix(".enc").unwrap_or(rel).as_bytes();
+    let digits = |at: usize| b[at.min(b.len())..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let num = |at: usize, n: usize| b[at..at + n].iter().fold(0u32, |a, c| a * 10 + (c - b'0') as u32);
+    let date = |y: u32, m: u32, d: u32| (1990..2200).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d);
+    let sep = |at: usize| b.get(at).is_some_and(|c| matches!(c, b'-' | b'_' | b'.' | b'T' | b' '));
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        let n = digits(i);
+        if n == 0 {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        let compact = matches!(n, 8 | 12 | 14) && date(num(i, 4), num(i + 4, 2), num(i + 6, 2));
+        let dashed = n == 4 && sep(i + 4) && digits(i + 5) == 2 && sep(i + 7) && digits(i + 8) == 2 && date(num(i, 4), num(i + 5, 2), num(i + 8, 2));
+        if !(compact || dashed) {
+            out.extend_from_slice(&b[i..i + n]);
+            i += n;
+            continue;
+        }
+        out.push(b'#');
+        i += if dashed { 10 } else { n };
+        // The time of day, written together or in pairs.
+        if n != 12 && n != 14 && sep(i) {
+            if matches!(digits(i + 1), 4 | 6) {
+                i += 1 + digits(i + 1);
+            } else {
+                while sep(i) && digits(i + 1) == 2 {
+                    i += 3;
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Which uploaded files have outlived the retention period. The newest copy of
+/// every site, database and volume stays however old it is: when backups stop
+/// being made, age alone would remove the last one there is.
 fn due(files: &BTreeMap<String, Sent>, keep_days: u32, now: i64) -> Vec<String> {
     if keep_days == 0 {
         return Vec::new();
     }
-    files.iter().filter(|(_, s)| !s.expired && now - s.uploaded_at > keep_days as i64 * 86400).map(|(k, _)| k.clone()).collect()
+    let mut newest: BTreeMap<String, (i64, &String)> = BTreeMap::new();
+    for (rel, s) in files.iter().filter(|(_, s)| !s.expired) {
+        let at = (s.mtime, rel);
+        newest.entry(series(rel)).and_modify(|n| *n = (*n).max(at)).or_insert(at);
+    }
+    files
+        .iter()
+        .filter(|(rel, s)| !s.expired && now - s.uploaded_at > keep_days as i64 * 86400 && newest.get(&series(rel)).is_none_or(|n| n.1 != *rel))
+        .map(|(k, _)| k.clone())
+        .collect()
 }
 
 static RUNNING: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
@@ -683,9 +746,9 @@ async fn save(Path(id): Path<String>, Json(mut d): Json<Dest>) -> Result<Json<Va
         }
     }
     validate(&mut d).map_err(bad)?;
-    std::fs::create_dir_all(defs_dir()).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+    std::fs::create_dir_all(defs_dir()).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()))?;
     let _ = std::fs::set_permissions(defs_dir(), std::os::unix::fs::PermissionsExt::from_mode(0o700));
-    write_atomic(&format!("{}/{}.json", defs_dir(), d.id), &serde_json::to_vec_pretty(&d).unwrap_or_default(), 0o600).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+    write_atomic(&format!("{}/{}.json", defs_dir(), d.id), &serde_json::to_vec_pretty(&d).unwrap_or_default(), 0o600).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
     Ok(Json(json!({ "ok": true, "destination": public(&d) })))
 }
 
@@ -768,7 +831,7 @@ async fn fetch_back(Path(id): Path<String>, Json(b): Json<FetchBody>) -> Result<
         return Err(err(StatusCode::CONFLICT, "本机已经有这个文件，不会覆盖"));
     }
     if let Some(p) = local.parent() {
-        std::fs::create_dir_all(p).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        std::fs::create_dir_all(p).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()))?;
     }
     fetch(&d, &b.path, &local).await.map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
     // Keep the recorded time, so the returned file is not seen as a new backup.
@@ -860,12 +923,50 @@ mod tests {
     fn retention_expires_only_what_is_old_and_still_remote() {
         let mut files = BTreeMap::new();
         let day = 86400;
-        files.insert("old".to_string(), Sent { uploaded_at: 1000, ..Default::default() });
-        files.insert("new".to_string(), Sent { uploaded_at: 1000 + 9 * day, ..Default::default() });
-        files.insert("gone".to_string(), Sent { uploaded_at: 1000, expired: true, ..Default::default() });
-        assert_eq!(due(&files, 7, 1000 + 10 * day), vec!["old"]);
+        let sent = |at: i64, expired: bool| Sent { uploaded_at: at, mtime: at, expired, ..Default::default() };
+        files.insert("a/a-20260101-000000.tar.gz".to_string(), sent(1000, false));
+        files.insert("a/a-20260110-000000.tar.gz".to_string(), sent(1000 + 9 * day, false));
+        files.insert("a/a-20251231-000000.tar.gz".to_string(), sent(900, true));
+        assert_eq!(due(&files, 7, 1000 + 10 * day), vec!["a/a-20260101-000000.tar.gz"]);
         assert!(due(&files, 0, 1000 + 1000 * day).is_empty());
         assert!(due(&files, 30, 1000 + 10 * day).is_empty());
+    }
+
+    #[test]
+    fn the_newest_copy_of_everything_outlives_retention() {
+        let mut files = BTreeMap::new();
+        for (i, rel) in ["a.com/a.com-20260101-030000.tar.gz", "a.com/a.com-20260102-030000.tar.gz", "databases/db1/db1-20260101-030000.sql.gz", "volumes/app/app-data1-20260101-030000.tar.gz", "volumes/app/app-data2-20260101-030000.tar.gz"].iter().enumerate() {
+            files.insert(rel.to_string(), Sent { uploaded_at: 1000, mtime: 1000 + i as i64, ..Default::default() });
+        }
+        // Backups stopped long ago: only what has a newer copy goes.
+        let far = 1000 + 1000 * 86400;
+        assert_eq!(due(&files, 7, far), vec!["a.com/a.com-20260101-030000.tar.gz"]);
+        // The newest one is no use when it is no longer there.
+        files.get_mut("a.com/a.com-20260102-030000.tar.gz").unwrap().expired = true;
+        assert!(due(&files, 7, far).is_empty());
+    }
+
+    #[test]
+    fn a_series_is_the_name_without_its_date() {
+        let same = |a: &str, b: &str| series(a) == series(b);
+        assert!(same("d/shop-20260101-030000.tar.gz", "d/shop-20261231-235959.tar.gz"));
+        assert!(same("dockpanel-db-20261226_080422.sql.gz", "dockpanel-db-20261227_023853.sql.gz"));
+        assert!(same("x-2026-01-01_03-00-00.zip", "x-2026-02-01_04-10-00.zip") && same("x-20260101030000.gz", "x-20260202040000.gz"));
+        assert!(same("a-20260101-030000.sql.gz", "a-20260102-030000.sql.gz.enc"), "encryption may be switched on in between");
+        for (a, b) in [("db1-20260101-030000.gz", "db2-20260101-030000.gz"), ("n-12345678.gz", "n-87654321.gz"), ("v1.gz", "v2.gz"), ("a/x-20260101.gz", "b/x-20260101.gz"), ("中文1.gz", "中文2.gz"), ("2026.gz", "2027.gz"), ("x-2026-1.gz", "x-2027-1.gz")] {
+            assert!(!same(a, b), "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn a_download_that_is_cut_off_leaves_nothing() {
+        let local = std::env::temp_dir().join(format!("dpplus-part-{}.tar.gz", std::process::id()));
+        let part = Part::beside(&local);
+        assert!(part.0.to_str().unwrap().ends_with(".dpplus-part") && part.0 != Part::beside(&local).0);
+        std::fs::write(&part.0, b"half").unwrap();
+        let p = part.0.clone();
+        drop(part);
+        assert!(!p.exists());
     }
 
     #[test]

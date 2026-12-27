@@ -172,7 +172,3 @@ export function useLoad<T>(fn: () => Promise<T>, deps: unknown[]) {
   useEffect(() => { void reload(); }, [reload]);
   return { data, error, loading, reload, setData };
 }
-
-/** Lines of a textarea as a trimmed list, and back. */
-export const toLines = (s: string) => s.split("\n").map((l) => l.trim()).filter(Boolean);
-export const fromLines = (a: string[] | undefined) => (a ?? []).join("\n");

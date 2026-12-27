@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../../api";
 import { longJob } from "../requests";
-import { Btn, Card, Field, Notice, Page, Toggle, errText, fromLines, inputCls, monoCls, toLines } from "../ui";
+import { Btn, Card, Field, Notice, Page, Toggle, errText, inputCls, monoCls } from "../ui";
+import ParsedInput from "../ParsedInput";
+import { LINES, PAIRS, WORDS } from "../listText";
 
 interface PhpOpts { memory_limit: string; upload_max_mb: number; max_execution_time: number; max_children: number; open_basedir: boolean; display_errors: boolean; disable_functions: string | null }
 interface ProxyRule { name: string; path: string; target: string; host: string; websocket: boolean; sni: boolean; cache_minutes: number; sub_filters: [string, string][]; connect_timeout: number; read_timeout: number; extra: string; enabled: boolean }
@@ -109,8 +111,7 @@ export default function SitePlus() {
                 <Field label="读取超时（秒）"><input type="number" min={1} className={inputCls} value={p.read_timeout} onChange={(e) => setProxy(i, { read_timeout: +e.target.value || 300 })} /></Field>
               </div>
               <Field label="内容替换" hint="每行一条：原文本 => 新文本">
-                <textarea className={monoCls} rows={2} value={p.sub_filters.map(([a, b]) => `${a} => ${b}`).join("\n")}
-                  onChange={(e) => setProxy(i, { sub_filters: e.target.value.split("\n").filter((l) => l.includes("=>")).map((l) => { const k = l.indexOf("=>"); return [l.slice(0, k).trim(), l.slice(k + 2).trim()] as [string, string]; }) })} />
+                <ParsedInput className={monoCls} rows={2} shape={PAIRS} value={p.sub_filters} onChange={(v) => setProxy(i, { sub_filters: v })} />
               </Field>
               <div className="flex flex-wrap items-center gap-5">
                 <Toggle checked={p.enabled} onChange={(v) => setProxy(i, { enabled: v })} label="启用" />
@@ -157,14 +158,14 @@ export default function SitePlus() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <Field label="每个 IP 每秒请求数上限" hint="0 = 不限制；超出返回 429"><input type="number" min={0} className={inputCls} value={cfg.waf.cc_rate} onChange={(e) => setWaf({ cc_rate: +e.target.value || 0 })} /></Field>
               <Field label="允许的突发请求数" hint="0 = 自动取上限的 2 倍"><input type="number" min={0} className={inputCls} value={cfg.waf.cc_burst} onChange={(e) => setWaf({ cc_burst: +e.target.value || 0 })} /></Field>
-              <Field label="IP 白名单" hint="每行一个 IP 或网段"><textarea className={monoCls} rows={4} value={fromLines(cfg.waf.ip_white)} onChange={(e) => setWaf({ ip_white: toLines(e.target.value) })} /></Field>
-              <Field label="IP 黑名单" hint="每行一个 IP 或网段"><textarea className={monoCls} rows={4} value={fromLines(cfg.waf.ip_black)} onChange={(e) => setWaf({ ip_black: toLines(e.target.value) })} /></Field>
-              <Field label="拦截的 User-Agent" hint="每行一条正则，不区分大小写，例如 sqlmap|nikto"><textarea className={monoCls} rows={4} value={fromLines(cfg.waf.ua_black)} onChange={(e) => setWaf({ ua_black: toLines(e.target.value) })} /></Field>
-              <Field label="拦截的 URL" hint={"每行一条正则，例如 \\.(?:sql|bak|zip)$"}><textarea className={monoCls} rows={4} value={fromLines(cfg.waf.uri_black)} onChange={(e) => setWaf({ uri_black: toLines(e.target.value) })} /></Field>
-              <Field label="禁止执行 PHP 的目录" hint="每行一个，相对网站根目录，例如 uploads"><textarea className={monoCls} rows={3} value={fromLines(cfg.waf.no_php_dirs)} onChange={(e) => setWaf({ no_php_dirs: toLines(e.target.value) })} /></Field>
+              <Field label="IP 白名单" hint="每行一个 IP 或网段"><ParsedInput className={monoCls} rows={4} shape={LINES} value={cfg.waf.ip_white} onChange={(v) => setWaf({ ip_white: v })} /></Field>
+              <Field label="IP 黑名单" hint="每行一个 IP 或网段"><ParsedInput className={monoCls} rows={4} shape={LINES} value={cfg.waf.ip_black} onChange={(v) => setWaf({ ip_black: v })} /></Field>
+              <Field label="拦截的 User-Agent" hint="每行一条正则，不区分大小写，例如 sqlmap|nikto"><ParsedInput className={monoCls} rows={4} shape={LINES} value={cfg.waf.ua_black} onChange={(v) => setWaf({ ua_black: v })} /></Field>
+              <Field label="拦截的 URL" hint={"每行一条正则，例如 \\.(?:sql|bak|zip)$"}><ParsedInput className={monoCls} rows={4} shape={LINES} value={cfg.waf.uri_black} onChange={(v) => setWaf({ uri_black: v })} /></Field>
+              <Field label="禁止执行 PHP 的目录" hint="每行一个，相对网站根目录，例如 uploads"><ParsedInput className={monoCls} rows={3} shape={LINES} value={cfg.waf.no_php_dirs} onChange={(v) => setWaf({ no_php_dirs: v })} /></Field>
               <div className="space-y-3">
-                <Field label="防盗链的文件后缀" hint="空格分隔，例如 jpg png gif mp4；留空 = 关闭"><input className={monoCls} value={cfg.waf.hotlink_exts.join(" ")} onChange={(e) => setWaf({ hotlink_exts: e.target.value.split(/\s+/).filter(Boolean) })} /></Field>
-                <Field label="允许引用的域名" hint="空格分隔，本站域名自动允许"><input className={monoCls} value={cfg.waf.hotlink_allow.join(" ")} onChange={(e) => setWaf({ hotlink_allow: e.target.value.split(/\s+/).filter(Boolean) })} /></Field>
+                <Field label="防盗链的文件后缀" hint="空格分隔，例如 jpg png gif mp4；留空 = 关闭"><ParsedInput className={monoCls} shape={WORDS} value={cfg.waf.hotlink_exts} onChange={(v) => setWaf({ hotlink_exts: v })} /></Field>
+                <Field label="允许引用的域名" hint="空格分隔，本站域名自动允许"><ParsedInput className={monoCls} shape={WORDS} value={cfg.waf.hotlink_allow} onChange={(v) => setWaf({ hotlink_allow: v })} /></Field>
                 <Toggle checked={cfg.waf.hotlink_allow_empty} onChange={(v) => setWaf({ hotlink_allow_empty: v })} label="允许空来源（直接打开）" />
               </div>
             </div>

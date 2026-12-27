@@ -4,7 +4,9 @@ import { longJob } from "../requests";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { useServer } from "../../context/ServerContext";
 import CfDialog from "../CfDialog";
-import { Badge, Btn, Card, Field, Notice, Page, Toggle, errText, inputCls, monoCls, toLines, useLoad } from "../ui";
+import { Badge, Btn, Card, Field, Notice, Page, Toggle, errText, inputCls, monoCls, useLoad } from "../ui";
+import ParsedInput from "../ParsedInput";
+import { LINES } from "../listText";
 
 interface Project { id: string; name: string; domains: string[]; spa: boolean; ssl_cert: string; ssl_key: string; force_https: boolean; git_url: string; git_branch: string; build_command: string; output_dir: string; node_image: string }
 interface Deployment { n: number; at_ms: number; source: string; files: number; bytes: number; note: string }
@@ -29,6 +31,7 @@ export default function PlusPages() {
   const [edit, setEdit] = useState<Project | null>(null);
   const [error, setError] = useState("");
   const [msg, setMsg] = useState("");
+  const [warn, setWarn] = useState("");
   const [busy, setBusy] = useState("");
   const [removing, setRemoving] = useState<Project | null>(null);
   const [open, setOpen] = useState<string | null>(null);
@@ -37,8 +40,8 @@ export default function PlusPages() {
   const [uploadFor, setUploadFor] = useState<string>("");
 
   const act = async (key: string, fn: () => Promise<unknown>, done: string) => {
-    setBusy(key); setError(""); setMsg("");
-    try { await fn(); setMsg(done); await list.reload(); return true; } catch (e) { setError(errText(e)); return false; } finally { setBusy(""); }
+    setBusy(key); setError(""); setMsg(""); setWarn("");
+    try { const r = await fn(); setMsg(done); setWarn((r as { warning?: string | null } | null)?.warning ?? ""); await list.reload(); return true; } catch (e) { setError(errText(e)); return false; } finally { setBusy(""); }
   };
   const save = async () => {
     if (!edit) return;
@@ -56,13 +59,14 @@ export default function PlusPages() {
       actions={<Btn onClick={() => { setEdit(blank()); setMsg(""); }}>新建项目</Btn>}>
       {(error || list.error) && <Notice kind="error">{error || list.error}</Notice>}
       {msg && <Notice kind="ok">{msg}</Notice>}
+      {warn && <Notice kind="info">{warn}</Notice>}
       <input ref={fileRef} type="file" accept=".zip,application/zip" className="hidden" onChange={(e) => void onFile(e.target.files?.[0])} />
 
       {edit && (
         <Card dialog={() => setEdit(null)} title={edit.id ? "编辑项目" : "新建项目"} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn><Btn onClick={save} disabled={busy === "save"}>保存</Btn></>}>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Field label="项目名称"><input className={inputCls} value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></Field>
-            <Field label="域名" hint="每行一个"><textarea className={monoCls} rows={2} value={edit.domains.join("\n")} onChange={(e) => setEdit({ ...edit, domains: toLines(e.target.value) })} /></Field>
+            <Field label="域名" hint="每行一个"><ParsedInput className={monoCls} rows={2} shape={LINES} value={edit.domains} onChange={(v) => setEdit({ ...edit, domains: v })} /></Field>
             <Field label="Git 仓库地址（可选）" hint="填写后可以直接从仓库拉取并发布"><input className={monoCls} value={edit.git_url} onChange={(e) => setEdit({ ...edit, git_url: e.target.value.trim() })} placeholder="https://github.com/you/site.git" /></Field>
             <Field label="分支" hint="留空使用默认分支"><input className={monoCls} value={edit.git_branch} onChange={(e) => setEdit({ ...edit, git_branch: e.target.value.trim() })} /></Field>
             <Field label="构建命令（可选）" hint="在 Node 容器里执行，例如 npm ci && npm run build"><input className={monoCls} value={edit.build_command} onChange={(e) => setEdit({ ...edit, build_command: e.target.value })} /></Field>

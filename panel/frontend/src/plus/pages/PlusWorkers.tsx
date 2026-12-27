@@ -4,7 +4,9 @@ import { longJob } from "../requests";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { useServer } from "../../context/ServerContext";
 import CfDialog from "../CfDialog";
-import { Badge, Btn, Card, Field, Notice, Page, Toggle, errText, inputCls, monoCls, toLines, useLoad } from "../ui";
+import { Badge, Btn, Card, Field, Notice, Page, Toggle, errText, inputCls, monoCls, useLoad } from "../ui";
+import ParsedInput from "../ParsedInput";
+import { LINES, WORDS, toLines, toWords, type Shape } from "../listText";
 
 interface Worker {
   name: string; domains: string[]; code: string; lang: "js" | "ts"; enabled: boolean; compatibility_date: string; compatibility_flags: string[];
@@ -28,7 +30,10 @@ const SAMPLE = `export default {
 };
 `;
 const blank = (): Worker => ({ name: "", domains: [], code: SAMPLE, lang: "js", enabled: true, compatibility_date: "2026-01-01", compatibility_flags: ["nodejs_compat"], vars: {}, kv: [], d1: [], r2: [], durable_objects: [], crons: [], ssl_cert: "", ssl_key: "", force_https: false });
-const words = (s: string) => s.split(/[\s,]+/).filter(Boolean);
+const OBJECTS: Shape<Worker["durable_objects"]> = {
+  format: (v) => v.map((d) => (d.class_name ? `${d.name}:${d.class_name}` : d.name)).join(" "),
+  parse: (s) => toWords(s).map((x) => ({ name: x.split(":")[0], class_name: x.split(":")[1] ?? "" })),
+};
 const varsText = (v: Record<string, string>) => Object.entries(v).map(([k, x]) => `${k}=${x}`).join("\n");
 const parseVars = (t: string) => Object.fromEntries(toLines(t).filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1)]));
 
@@ -76,7 +81,7 @@ export default function PlusWorkers() {
         <Card dialog={() => setEdit(null)} title={edit.isNew ? "新建 Worker" : `编辑 · ${edit.w.name}`} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn><Btn onClick={save} disabled={busy === "save"}>{busy === "save" ? "部署中…" : "保存并部署"}</Btn></>}>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <Field label="名称" hint="小写字母、数字、连字符；创建后不能改"><input className={monoCls} disabled={!edit.isNew} value={edit.w.name} onChange={(e) => set({ name: e.target.value.trim().toLowerCase() })} /></Field>
-            <Field label="绑定域名" hint="每行一个；只做定时任务可以留空"><textarea className={monoCls} rows={2} value={edit.w.domains.join("\n")} onChange={(e) => set({ domains: toLines(e.target.value) })} /></Field>
+            <Field label="绑定域名" hint="每行一个；只做定时任务可以留空"><ParsedInput className={monoCls} rows={2} shape={LINES} value={edit.w.domains} onChange={(v) => set({ domains: v })} /></Field>
             <Field label="语言"><select className={inputCls} value={edit.w.lang} onChange={(e) => set({ lang: e.target.value as "js" | "ts" })}><option value="js">JavaScript</option><option value="ts">TypeScript</option></select></Field>
           </div>
           <Field label="脚本" hint="单个文件的 ES 模块，export default { fetch, scheduled }。暂不支持 npm 依赖。">
@@ -84,12 +89,11 @@ export default function PlusWorkers() {
           </Field>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Field label="环境变量 / 密钥" hint="每行一个 KEY=value，在脚本里用 env.KEY 读取"><textarea className={monoCls} rows={3} spellCheck={false} value={edit.vars} onChange={(e) => setEdit({ ...edit, vars: e.target.value })} /></Field>
-            <Field label="定时触发（cron，UTC）" hint="每行一个，例如 */5 * * * *"><textarea className={monoCls} rows={3} value={edit.w.crons.join("\n")} onChange={(e) => set({ crons: toLines(e.target.value) })} /></Field>
-            <Field label="KV 绑定名" hint="空格分隔，例如 CACHE"><input className={monoCls} value={edit.w.kv.join(" ")} onChange={(e) => set({ kv: words(e.target.value) })} /></Field>
-            <Field label="D1 数据库绑定名" hint="例如 DB"><input className={monoCls} value={edit.w.d1.join(" ")} onChange={(e) => set({ d1: words(e.target.value) })} /></Field>
-            <Field label="R2 存储桶绑定名" hint="例如 BUCKET"><input className={monoCls} value={edit.w.r2.join(" ")} onChange={(e) => set({ r2: words(e.target.value) })} /></Field>
-            <Field label="Durable Objects" hint="绑定名:类名，空格分隔，例如 COUNTER:Counter"><input className={monoCls} value={edit.w.durable_objects.map((d) => `${d.name}:${d.class_name}`).join(" ")}
-              onChange={(e) => set({ durable_objects: words(e.target.value).map((x) => ({ name: x.split(":")[0], class_name: x.split(":")[1] ?? "" })) })} /></Field>
+            <Field label="定时触发（cron，UTC）" hint="每行一个，例如 */5 * * * *"><ParsedInput className={monoCls} rows={3} shape={LINES} value={edit.w.crons} onChange={(v) => set({ crons: v })} /></Field>
+            <Field label="KV 绑定名" hint="空格分隔，例如 CACHE"><ParsedInput className={monoCls} shape={WORDS} value={edit.w.kv} onChange={(v) => set({ kv: v })} /></Field>
+            <Field label="D1 数据库绑定名" hint="例如 DB"><ParsedInput className={monoCls} shape={WORDS} value={edit.w.d1} onChange={(v) => set({ d1: v })} /></Field>
+            <Field label="R2 存储桶绑定名" hint="例如 BUCKET"><ParsedInput className={monoCls} shape={WORDS} value={edit.w.r2} onChange={(v) => set({ r2: v })} /></Field>
+            <Field label="Durable Objects" hint="绑定名:类名，空格分隔，例如 COUNTER:Counter"><ParsedInput className={monoCls} shape={OBJECTS} value={edit.w.durable_objects} onChange={(v) => set({ durable_objects: v })} /></Field>
             <Field label="证书（PEM，可选）"><textarea className={monoCls} rows={3} spellCheck={false} value={edit.w.ssl_cert} onChange={(e) => set({ ssl_cert: e.target.value })} /></Field>
             <Field label="私钥（PEM）"><textarea className={monoCls} rows={3} spellCheck={false} value={edit.w.ssl_key} onChange={(e) => set({ ssl_key: e.target.value })} /></Field>
           </div>

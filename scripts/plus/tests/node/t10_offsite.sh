@@ -18,12 +18,14 @@ setsid python3 "$HERE/node/offsite_servers.py" $R $R/secret >/dev/null 2>$R/err.
 sleep 3
 # 我自己的一份测试备份，改成十分钟前写好的
 mkdir -p "$SRC/dpplus-offsite-test"
-head -c 300000 /dev/urandom > "$SRC/dpplus-offsite-test/备份 a+b.tar.gz"; touch -d '10 minutes ago' "$SRC/dpplus-offsite-test/备份 a+b.tar.gz"
+head -c 300000 /dev/urandom > "$SRC/dpplus-offsite-test/备份 a+b-20260101-030000.tar.gz"; touch -d '10 minutes ago' "$SRC/dpplus-offsite-test/备份 a+b-20260101-030000.tar.gz"
 echo fresh > "$SRC/dpplus-offsite-test/still-writing.tmp.gz"
 # 第二个备份放在更深的目录里：全新的节点上没有别的备份可带
 mkdir -p "$SRC/dpplus-offsite-test/sub/dir"; echo other-backup > "$SRC/dpplus-offsite-test/sub/dir/other.sql.gz"; touch -d '10 minutes ago' "$SRC/dpplus-offsite-test/sub/dir/other.sql.gz"
-SUM=$(sha256sum "$SRC/dpplus-offsite-test/备份 a+b.tar.gz" | cut -d' ' -f1)
-REL="dpplus-offsite-test/备份 a+b.tar.gz"
+# 同一个网站更新的一份：保留期过了也要留着它
+KEEP="dpplus-offsite-test/备份 a+b-20260102-030000.tar.gz"; echo newer > "$SRC/$KEEP"; touch -d '9 minutes ago' "$SRC/$KEEP"
+SUM=$(sha256sum "$SRC/dpplus-offsite-test/备份 a+b-20260101-030000.tar.gz" | cut -d' ' -f1)
+REL="dpplus-offsite-test/备份 a+b-20260101-030000.tar.gz"
 idof() { python3 -c 'import sys,json; print(json.load(sys.stdin)["destination"]["id"])'; }
 field() { python3 -c "import sys,json; d=[x for x in json.load(sys.stdin)['destinations'] if x['id']=='$1'][0]; print($2)"; }
 wait_idle() { for i in $(seq 1 60); do sleep 2; [ "$(ag GET /plus/offsite | head -1 | field $1 'd["state"]["running"]')" = "None" ] && return; done; }
@@ -51,7 +53,7 @@ one() { # 名称 保存用的JSON 远端文件的本地路径
   has "$name：取回丢失的本机文件" "$(TMO=120 ag POST /plus/offsite/$id/fetch "{\"path\":\"$REL\"}")" '"ok":true'
   [ "$(sha256sum "$SRC/$REL" 2>/dev/null | cut -d' ' -f1)" = "$SUM" ] && ok "$name：取回的内容一致" || bad "$name：取回的内容一致"
   has "$name：本机已有时不覆盖" "$(ag POST /plus/offsite/$id/fetch "{\"path\":\"$REL\"}" | tail -1)" '409'
-  rm -f "$R/held.bak"
+  rm -f "$R/held.bak"; [ -z "$(find "$SRC/dpplus-offsite-test" -name '*.dpplus-part')" ] && ok "$name：没有留下半截文件" || bad "$name：没有留下半截文件"
   writing; ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
   has "$name：取回的文件不会被当成新备份" "$(ag GET /plus/offsite | head -1 | field $id 'd["state"]["last_summary"]')" '上传 0 个'
   # 保留期：把上传时间改成 3 天前，保留 1 天
@@ -66,6 +68,7 @@ PY
   st=$(ag GET /plus/offsite | head -1)
   has "$name：留空密码保存后仍能连接（沿用已存的）" "$(echo "$st" | field $id 'repr(d["state"]["last_error"])')" "''"
   [ ! -e "$remote/$REL" ] && ok "$name：过期的远端文件已清理" || bad "$name：过期的远端文件已清理"
+  [ -f "$remote/$KEEP" ] && [ -f "$remote/dpplus-offsite-test/sub/dir/other.sql.gz" ] && ok "$name：每样东西最新的一份留着" || bad "$name：每样东西最新的一份留着"
   has "$name：过期清理有记录" "$(echo "$st" | field $id 'd["state"]["last_summary"]')" '清理过期'
   [ -f "$SRC/$REL" ] && ok "$name：本机备份不受保留期影响" || bad "$name：本机备份不受保留期影响"
   writing; ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id

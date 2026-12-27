@@ -248,10 +248,10 @@ async fn db_stage(Json(b): Json<DbBody>) -> Result<Json<Value>, ApiErr> {
         return Err(bad("导出文件不是 .sql.gz".into()));
     }
     let dir = format!("{DUMP_DIR}/{}", b.target);
-    std::fs::create_dir_all(&dir).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()))?;
     let name = format!("bt-import-{}.sql.gz", chrono::Utc::now().format("%Y%m%d-%H%M%S"));
     let to = format!("{dir}/{name}");
-    std::fs::copy(&dump, &to).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("复制导出文件失败：{e}")))?;
+    std::fs::copy(&dump, &to).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &format!("复制导出文件失败：{e}")))?;
     let _ = std::fs::set_permissions(&to, std::os::unix::fs::PermissionsExt::from_mode(0o600));
     Ok(Json(json!({ "ok": true, "filename": name, "bytes": std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0) })))
 }

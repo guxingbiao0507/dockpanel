@@ -6,6 +6,8 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../../api";
 import { longJob } from "../../requests";
+import ParsedInput from "../../ParsedInput";
+import { LINES, PAIRS, WORDS } from "../../listText";
 import { useAuth } from "../../../context/AuthContext";
 import { BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtRow, BtState, errText, localTime, useT } from "../kit";
 import { MORE_TABS, SiteMore } from "./BtSiteMore";
@@ -374,8 +376,7 @@ export function SiteSettings({ site, onClose, onChanged, inline }: { site: Site;
                   <BtRow label={t("发送域名", "Host header")} hint={t("留空 = 访客访问的域名；$proxy_host = 目标域名", "Empty = the visitor's host; $proxy_host = the target's")}><input className="bt-input font-mono" value={p.host} onChange={(e) => setProxy(i, { host: e.target.value })} /></BtRow>
                   <BtRow label={t("缓存", "Cache")} hint={t("分钟，0 = 不缓存", "minutes, 0 = off")}><input className="bt-input" style={{ width: 160 }} type="number" min={0} value={p.cache_minutes} onChange={(e) => setProxy(i, { cache_minutes: +e.target.value || 0 })} /></BtRow>
                   <BtRow label={t("内容替换", "Substitutions")} hint={t("每行一条：原文本 => 新文本", "One per line: old => new")}>
-                    <textarea className="bt-input bt-code" rows={2} value={p.sub_filters.map(([a, b]) => `${a} => ${b}`).join("\n")}
-                      onChange={(e) => setProxy(i, { sub_filters: e.target.value.split("\n").filter((l) => l.includes("=>")).map((l) => { const k = l.indexOf("=>"); return [l.slice(0, k).trim(), l.slice(k + 2).trim()] as [string, string]; }) })} />
+                    <ParsedInput className="bt-input bt-code" rows={2} shape={PAIRS} value={p.sub_filters} onChange={(v) => setProxy(i, { sub_filters: v })} />
                   </BtRow>
                   <BtRow label={t("选项", "Options")}>
                     <span className="flex flex-wrap gap-5 pt-1.5">
@@ -425,7 +426,7 @@ export function SiteSettings({ site, onClose, onChanged, inline }: { site: Site;
           {tab === "waf" && vhostGate(() => {
             const w = cfg!.waf;
             const area = (label: string, hint: string, value: string[], on: (v: string[]) => void) => (
-              <BtRow label={label} hint={hint}><textarea className="bt-input bt-code" rows={3} value={value.join("\n")} onChange={(e) => on(lines(e.target.value))} /></BtRow>
+              <BtRow label={label} hint={hint}><ParsedInput className="bt-input bt-code" rows={3} shape={LINES} value={value} onChange={on} /></BtRow>
             );
             return (
               <div>
@@ -446,10 +447,10 @@ export function SiteSettings({ site, onClose, onChanged, inline }: { site: Site;
                     {area(t("URL 黑名单", "Blocked URLs"), t("每行一条正则，例如 \\.(?:sql|bak|zip)$", "One regex per line"), w.uri_black, (v) => setWaf({ uri_black: v }))}
                     {area(t("禁止运行 PHP", "No-PHP dirs"), t("每行一个目录，相对网站根目录，例如 uploads", "One directory per line, e.g. uploads"), w.no_php_dirs, (v) => setWaf({ no_php_dirs: v }))}
                     <BtRow label={t("防盗链", "Hotlink")} hint={t("要保护的文件后缀，空格分隔，例如 jpg png gif mp4；留空 = 关闭", "Extensions to protect, space separated; empty = off")}>
-                      <input className="bt-input font-mono" value={w.hotlink_exts.join(" ")} onChange={(e) => setWaf({ hotlink_exts: words(e.target.value) })} />
+                      <ParsedInput className="bt-input font-mono" shape={WORDS} value={w.hotlink_exts} onChange={(v) => setWaf({ hotlink_exts: v })} />
                     </BtRow>
                     <BtRow label={t("允许的域名", "Allowed sites")} hint={t("空格分隔，本站域名自动允许", "Space separated; this site is always allowed")}>
-                      <input className="bt-input font-mono" value={w.hotlink_allow.join(" ")} onChange={(e) => setWaf({ hotlink_allow: words(e.target.value) })} />
+                      <ParsedInput className="bt-input font-mono" shape={WORDS} value={w.hotlink_allow} onChange={(v) => setWaf({ hotlink_allow: v })} />
                       <Check checked={w.hotlink_allow_empty} onChange={(v) => setWaf({ hotlink_allow_empty: v })}>{t("允许空来源（直接打开）", "Allow empty referer")}</Check>
                     </BtRow>
                   </>

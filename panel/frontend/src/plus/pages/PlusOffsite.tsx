@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api";
+import { longJob } from "../requests";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { useServer } from "../../context/ServerContext";
 import { Badge, Btn, Card, Field, Notice, Page, Toggle, errText, inputCls, monoCls, useLoad } from "../ui";
@@ -89,7 +90,7 @@ export default function PlusOffsite() {
               <Field label="挂载目录名" hint={`NAS 需要先挂载到 ${nas}/<目录名>，这里只填目录名`}><input className={monoCls} value={edit.path} onChange={(e) => set({ path: e.target.value })} placeholder="synology" /></Field>
             )}
             <Field label="多久检查一次新备份（分钟）"><input className={monoCls} type="number" min={10} value={edit.every_minutes} onChange={(e) => set({ every_minutes: Number(e.target.value) })} /></Field>
-            <Field label="远端保留天数" hint="上传满这么多天后从远端删除；0 表示一直保留"><input className={monoCls} type="number" min={0} value={edit.keep_days} onChange={(e) => set({ keep_days: Number(e.target.value) })} /></Field>
+            <Field label="远端保留天数" hint="上传满这么多天后从远端删除，每个网站、数据库最新的一份始终保留；0 表示全部保留"><input className={monoCls} type="number" min={0} value={edit.keep_days} onChange={(e) => set({ keep_days: Number(e.target.value) })} /></Field>
           </div>
           <div className="flex flex-wrap gap-x-6 gap-y-2">
             <Toggle checked={edit.enabled} onChange={(v) => set({ enabled: v })} label="启用自动同步" />
@@ -128,7 +129,7 @@ mount -t nfs 192.168.1.10:/volume1/backup ${nas}/${edit.path || "synology"}`}</p
                   </>}
                 </td>
                 <td className="py-3 text-right space-x-2 whitespace-nowrap">
-                  <Btn kind="ghost" disabled={!!busy} onClick={() => act("test:" + d.id, () => api.post(`/plus/offsite/${d.id}/test`), `「${d.name}」写入、读取、删除都正常`)}>{busy === "test:" + d.id ? "测试中…" : "测试"}</Btn>
+                  <Btn kind="ghost" disabled={!!busy} onClick={() => act("test:" + d.id, () => longJob(api.post(`/plus/offsite/${d.id}/test`)), `「${d.name}」写入、读取、删除都正常`)}>{busy === "test:" + d.id ? "测试中…" : "测试"}</Btn>
                   <Btn kind="ghost" disabled={!!busy || !!d.state?.running} onClick={() => act("run:" + d.id, () => api.post(`/plus/offsite/${d.id}/run`), "已开始同步")}>立即同步</Btn>
                   <Btn kind="ghost" onClick={() => showFiles(d)}>文件</Btn>
                   <Btn kind="ghost" onClick={() => { setEdit({ ...blank(d.kind), ...d, password: "", secret_key: "" }); setMsg(""); }}>修改</Btn>
@@ -148,7 +149,7 @@ mount -t nfs 192.168.1.10:/volume1/backup ${nas}/${edit.path || "synology"}`}</p
               <tr key={f.path} className="border-b border-dark-700">
                 <td className="py-1.5 font-mono text-dark-100" data-no-i18n>{f.path}</td><td className="text-dark-300" data-no-i18n>{size(f.size)}</td><td className="text-dark-300" data-no-i18n>{when(f.uploaded_at)}</td>
                 <td>{f.expired ? <Badge tone="mute">已过期清理</Badge> : f.local ? <Badge tone="ok">本机也有</Badge> : <Badge tone="warn">仅远端</Badge>}</td>
-                <td className="text-right">{!f.expired && !f.local && <Btn kind="ghost" disabled={!!busy} onClick={async () => { if (await act("fetch:" + f.path, () => api.post(`/plus/offsite/${files.dest.id}/fetch`, { path: f.path }), `已取回 ${f.path}`)) void showFiles(files.dest); }}>{busy === "fetch:" + f.path ? "取回中…" : "取回"}</Btn>}</td>
+                <td className="text-right">{!f.expired && !f.local && <Btn kind="ghost" disabled={!!busy} onClick={async () => { if (await act("fetch:" + f.path, () => longJob(api.post(`/plus/offsite/${files.dest.id}/fetch`, { path: f.path })), `已取回 ${f.path}`)) void showFiles(files.dest); }}>{busy === "fetch:" + f.path ? "取回中…" : "取回"}</Btn>}</td>
               </tr>
             ))}
             {files.rows.length === 0 && <tr><td className="py-6 text-center text-dark-300">还没有上传过文件</td></tr>}

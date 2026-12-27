@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { api } from "../../api";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import { Badge, Btn, Card, Field, Notice, Page, Toggle, errText, inputCls, monoCls, toLines, useLoad } from "../ui";
+import { Badge, Btn, Card, Field, Notice, Page, Toggle, errText, inputCls, monoCls, useLoad } from "../ui";
+import ParsedInput from "../ParsedInput";
+import { LINES, WORDS, toLines } from "../listText";
 
 interface Backend { addr: string; weight: number; backup: boolean; enabled: boolean }
 interface CacheRule { exts: string[]; prefix: string; minutes: number }
@@ -74,7 +76,7 @@ export default function PlusEdge() {
         <Card dialog={() => setEdit(null)} title={(edit.id ? "编辑" : "添加") + (edit.cfg.kind === "cdn" ? " CDN 站点" : "负载均衡")} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn><Btn onClick={save} disabled={busy}>{busy ? "下发中…" : "保存并下发"}</Btn></>}>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Field label="名称"><input className={inputCls} value={edit.cfg.name} onChange={(e) => set({ name: e.target.value })} /></Field>
-            <Field label="域名" hint="每行一个，支持 *.example.com"><textarea className={monoCls} rows={2} value={edit.cfg.domains.join("\n")} onChange={(e) => set({ domains: toLines(e.target.value) })} /></Field>
+            <Field label="域名" hint="每行一个，支持 *.example.com"><ParsedInput className={monoCls} rows={2} shape={LINES} value={edit.cfg.domains} onChange={(v) => set({ domains: v })} /></Field>
           </div>
           <Field label="部署到这些节点">
             <div className="flex flex-wrap gap-4">
@@ -122,7 +124,7 @@ export default function PlusEdge() {
             {edit.cfg.cache.enabled && <>
               {edit.cfg.cache.rules.map((r, i) => (
                 <div key={i} className="flex flex-wrap items-center gap-3">
-                  <input className={monoCls + " flex-1 min-w-64"} placeholder="扩展名（空格分隔）：jpg png css js" value={r.exts.join(" ")} onChange={(e) => setR(i, { exts: e.target.value.split(/\s+/).filter(Boolean) })} />
+                  <ParsedInput className={monoCls + " flex-1 min-w-64"} placeholder="扩展名（空格分隔）：jpg png css js" shape={WORDS} value={r.exts} onChange={(v) => setR(i, { exts: v })} />
                   <input className={monoCls + " w-48"} placeholder="或路径前缀 /static/" value={r.prefix} disabled={r.exts.length > 0} onChange={(e) => setR(i, { prefix: e.target.value.trim() })} />
                   <label className="text-sm text-dark-200 flex items-center gap-1">缓存<input type="number" min={0} className={inputCls + " w-24"} value={r.minutes} onChange={(e) => setR(i, { minutes: +e.target.value || 0 })} />分钟</label>
                   <button className="text-danger-400 text-sm hover:underline" onClick={() => set({ cache: { ...edit.cfg.cache, rules: edit.cfg.cache.rules.filter((_, k) => k !== i) } })}>移除</button>
@@ -130,7 +132,7 @@ export default function PlusEdge() {
               ))}
               <Btn kind="ghost" onClick={() => set({ cache: { ...edit.cfg.cache, rules: [...edit.cfg.cache.rules, { exts: [], prefix: "", minutes: 60 }] } })}>添加缓存规则</Btn>
               <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                <Field label="其余内容缓存（分钟）" hint="0 = 不缓存，动态页面建议 0"><input type="number" min={0} className={inputCls} value={edit.cfg.cache.default_minutes} onChange={(e) => set({ cache: { ...edit.cfg.cache, default_minutes: +e.target.value || 0 } })} /></Field>
+                <Field label="其余内容缓存（分钟）" hint="0 = 不缓存，动态页面建议 0；带登录信息的请求不会缓存"><input type="number" min={0} className={inputCls} value={edit.cfg.cache.default_minutes} onChange={(e) => set({ cache: { ...edit.cfg.cache, default_minutes: +e.target.value || 0 } })} /></Field>
                 <Field label="缓存空间上限（GB）"><input type="number" min={1} className={inputCls} value={edit.cfg.cache.max_size_gb} onChange={(e) => set({ cache: { ...edit.cfg.cache, max_size_gb: +e.target.value || 10 } })} /></Field>
                 <div className="flex items-end pb-2"><Toggle checked={edit.cfg.cache.ignore_query} onChange={(v) => set({ cache: { ...edit.cfg.cache, ignore_query: v } })} label="忽略 URL 参数" /></div>
                 <div className="flex items-end pb-2"><Toggle checked={edit.cfg.cache.force} onChange={(v) => set({ cache: { ...edit.cfg.cache, force: v } })} label="强制缓存（忽略源站的不缓存头）" /></div>

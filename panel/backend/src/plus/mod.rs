@@ -475,6 +475,7 @@ pub async fn background(db: sqlx::PgPool, agents: crate::services::agent::AgentR
         let (db, agents) = (db.clone(), agents.clone());
         let done = tokio::spawn(async move {
             edge::reconcile(&db, &agents).await;
+            edge::share_addresses(&db, &agents).await;
             if round % 5 == 0 {
                 watch::check(&db, &agents).await;
             }

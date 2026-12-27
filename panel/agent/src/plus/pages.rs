@@ -138,20 +138,24 @@ fn clean(s: &str) -> bool {
 }
 
 /// `from to [status]` per line. `*` at the end of `from` is a prefix match and
-/// `:splat` in `to` receives what it matched. A 200 rule is a rewrite.
-fn redirects(text: &str) -> String {
-    let mut out = String::new();
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).take(500) {
+/// `:splat` in `to` receives what it matched. A 200 rule is a rewrite. Also
+/// returns the numbers of the lines that were left out.
+fn redirects(text: &str) -> (String, Vec<usize>) {
+    let (mut out, mut skipped) = (String::new(), Vec::new());
+    for (i, line) in text.lines().enumerate().map(|(i, l)| (i, l.trim())).filter(|(_, l)| !l.is_empty() && !l.starts_with('#')).take(500) {
         let f: Vec<&str> = line.split_whitespace().collect();
         if f.len() < 2 || !f[0].starts_with('/') || !clean(f[0]) || !clean(f[1]) {
+            skipped.push(i + 1);
             continue;
         }
         let code: u16 = f.get(2).and_then(|c| c.trim_end_matches('!').parse().ok()).unwrap_or(302);
         if ![200, 301, 302, 303, 307, 308].contains(&code) {
+            skipped.push(i + 1);
             continue;
         }
         let to = f[1];
         if !(to.starts_with('/') || to.starts_with("https://") || to.starts_with("http://")) {
+            skipped.push(i + 1);
             continue;
         }
         let (loc, target) = match f[0].strip_suffix('*') {
@@ -169,23 +173,28 @@ fn redirects(text: &str) -> String {
             let target = if target.ends_with('/') { format!("{target}index.html") } else { target };
             if target.starts_with('/') && !(f[0] == "/*" && target == "/index.html") {
                 out.push_str(&format!("    {loc} {{ try_files $uri $uri/index.html {target} =404; }}\n"));
+            } else if !target.starts_with('/') {
+                skipped.push(i + 1);
             }
         } else {
             out.push_str(&format!("    {loc} {{ return {code} {target}; }}\n"));
         }
     }
-    out
+    (out, skipped)
 }
 
 /// A path line followed by indented `Name: value` lines.
 ///
 /// `/*` applies to the whole site, so its headers go on the server itself: a
-/// `location ^~ /` would collide with the project's own `location /`.
-fn headers(text: &str) -> String {
-    let mut out = String::new();
+/// `location ^~ /` would collide with the project's own `location /`. A path
+/// that says how long to cache it is freed from the default. Also returns the
+/// numbers of the lines that were left out.
+fn headers(text: &str) -> (String, Vec<usize>) {
+    let (mut out, mut skipped) = (String::new(), Vec::new());
     let mut open = false;
     let mut site_wide = false;
-    for line in text.lines().take(2000) {
+    let mut own_cache = false;
+    for (i, line) in text.lines().enumerate().take(2000) {
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
             continue;
         }
@@ -197,6 +206,7 @@ fn headers(text: &str) -> String {
             site_wide = false;
             let path = line.trim();
             if !path.starts_with('/') || !clean(path) {
+                skipped.push(i + 1);
                 continue;
             }
             if path == "/*" {
@@ -209,15 +219,25 @@ fn headers(text: &str) -> String {
             };
             out.push_str(&format!("    {loc} {{\n        try_files $uri $uri/ $uri.html =404;\n"));
             open = true;
+            own_cache = false;
         } else if open || site_wide {
-            let Some((name, value)) = line.trim().split_once(':') else { continue };
+            let Some((name, value)) = line.trim().split_once(':') else {
+                skipped.push(i + 1);
+                continue;
+            };
             let (name, value) = (name.trim(), value.trim());
             let ok = !name.is_empty()
                 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
                 && value.len() <= 2000
                 && !value.chars().any(|c| c.is_control() || matches!(c, '"' | '\\' | '$' | '{' | '}'));
-            if ok {
+            if !ok {
+                skipped.push(i + 1);
+            } else {
                 let pad = if site_wide { "    " } else { "        " };
+                if open && !own_cache && sets_caching(name) {
+                    own_cache = true;
+                    out.push_str("        expires off;\n");
+                }
                 out.push_str(&format!("{pad}add_header {name} \"{value}\" always;\n"));
             }
         }
@@ -225,7 +245,16 @@ fn headers(text: &str) -> String {
     if open {
         out.push_str("    }\n");
     }
-    out
+    (out, skipped)
+}
+
+fn sets_caching(header: &str) -> bool {
+    header.eq_ignore_ascii_case("cache-control") || header.eq_ignore_ascii_case("expires")
+}
+
+/// Whether `/*` in a rendered `_headers` decides about caching for the whole site.
+fn caches_site_wide(rendered: &str) -> bool {
+    rendered.lines().filter_map(|l| l.strip_prefix("    add_header ")).any(|l| l.split(' ').next().is_some_and(sets_caching))
 }
 
 fn bind_ip() -> String {
@@ -263,10 +292,23 @@ fn render(p: &Project, ip: &str, extra: &str) -> String {
         "    server_name {names};\n    root {}/current;\n    index index.html index.htm;\n    access_log /var/log/nginx/dpplus-pages-{id}.log;\n    error_page 404 /404.html;\n    gzip on;\n    gzip_types text/plain text/css application/javascript application/json image/svg+xml;\n",
         dir(id)
     ));
+    // Browsers ask each time whether a file changed (a 304 when it did not):
+    // published files keep their names, and a copy kept for days would mix an old
+    // stylesheet with a new page. `expires`, unlike `add_header`, leaves the
+    // headers of `_headers` in force.
+    let ours = !caches_site_wide(extra);
+    if ours {
+        s.push_str("    expires -1;\n");
+    }
     s.push_str(acme);
     s.push_str("    location ~ /\\.(?!well-known) { return 404; }\n    location ~ ^/_(?:redirects|headers)$ { return 404; }\n");
     s.push_str(extra);
-    s.push_str("    location ~* \\.(?:css|js|mjs|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|mp4|webm)$ {\n        expires 7d;\n        try_files $uri =404;\n    }\n");
+    let kinds = "(?:css|js|mjs|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|mp4|webm)";
+    if ours {
+        // A name with a hash of the content in it: another content has another name.
+        s.push_str(&format!("    location ~* \"[.-](?=[a-f]*[0-9])(?=[0-9]*[a-f])[0-9a-f]{{8,}}(?:\\.chunk)?\\.{kinds}$\" {{\n        expires 1y;\n        try_files $uri =404;\n    }}\n"));
+    }
+    s.push_str(&format!("    location ~* \\.{kinds}$ {{\n        try_files $uri =404;\n    }}\n"));
     let fallback = if p.spa { "/index.html" } else { "=404" };
     s.push_str(&format!("    location / {{\n        try_files $uri $uri/ $uri.html {fallback};\n    }}\n}}\n"));
     s
@@ -280,30 +322,76 @@ fn is_spa(text: &str) -> bool {
     })
 }
 
+fn left_out(file: &str, lines: &[usize]) -> Option<String> {
+    if lines.is_empty() {
+        return None;
+    }
+    let shown: Vec<String> = lines.iter().take(10).map(|n| n.to_string()).collect();
+    Some(format!("{file} 里有 {} 行的写法不支持，没有生效：第 {} 行{}", lines.len(), shown.join("、"), if lines.len() > 10 { "等" } else { "" }))
+}
+
 /// (Re)write the project's nginx file from its definition and its live tree.
-async fn install(p: &Project) -> Result<(), String> {
+/// Returns what the person should know about although the site is up.
+async fn install(p: &Project) -> Result<Option<String>, String> {
     let _guard = crate::site_lock::lock_site("dpplus-edge").await;
     let live = format!("{}/current", dir(&p.id));
-    let mut extra = String::new();
     let mut p = p.clone();
-    if let Ok(t) = std::fs::read_to_string(format!("{live}/_redirects")) {
-        extra.push_str(&redirects(&t));
+    let mut notes: Vec<String> = Vec::new();
+    let (mut moves, mut heads) = (String::new(), String::new());
+    if let Ok(t) = std::fs::read(format!("{live}/_redirects")) {
+        let t = String::from_utf8_lossy(&t);
+        let (rules, skipped) = redirects(&t);
+        moves = rules;
+        notes.extend(left_out("_redirects", &skipped));
         p.spa |= is_spa(&t);
     }
-    if let Ok(t) = std::fs::read_to_string(format!("{live}/_headers")) {
-        extra.push_str(&headers(&t));
+    if let Ok(t) = std::fs::read(format!("{live}/_headers")) {
+        let (rules, skipped) = headers(&String::from_utf8_lossy(&t));
+        heads = rules;
+        notes.extend(left_out("_headers", &skipped));
     }
     let conf = conf_file(&p.id);
     let put = || super::CertPair::put(&format!("{}/pages/{}.crt", super::ETC, p.id), &format!("{}/pages/{}.key", super::ETC, p.id), &p.ssl_cert, &p.ssl_key);
-    match super::install_nginx(&conf, &render(&p, &bind_ip(), &extra), &put()?).await {
-        Ok(()) => Ok(()),
-        // A `_redirects`/`_headers` line nginx dislikes must not block publishing.
-        Err(first) if !extra.is_empty() => {
-            super::install_nginx(&conf, &render(&p, &bind_ip(), ""), &put()?).await?;
-            tracing::warn!("plus: pages {} published without its _redirects/_headers: {first}", p.id);
-            Ok(())
+    // A line nginx dislikes must not block publishing: go without the file it is
+    // in, and only without both when neither will do.
+    let tries = [
+        (format!("{moves}{heads}"), ""),
+        (moves.clone(), "_headers"),
+        (heads.clone(), "_redirects"),
+        (String::new(), "_redirects 和 _headers"),
+    ];
+    let mut first: Option<String> = None;
+    for (i, (extra, without)) in tries.iter().enumerate() {
+        // Leaving out a file that has nothing in it changes nothing.
+        if i > 0 && (i == 1 && heads.is_empty() || i == 2 && moves.is_empty() || i == 3 && (heads.is_empty() || moves.is_empty())) {
+            continue;
         }
-        Err(e) => Err(e),
+        match super::install_nginx(&conf, &render(&p, &bind_ip(), extra), &put()?).await {
+            Ok(()) => {
+                if let Some(why) = first {
+                    tracing::warn!("plus: pages {} published without its {without}: {why}", p.id);
+                    let why = why.replace("nginx 配置检查未通过，未做任何改动：\n", "");
+                    notes.push(format!("网站已上线，但 {without} 整个没有生效，nginx 不接受其中的写法：{}", why.chars().take(500).collect::<String>()));
+                }
+                return Ok((!notes.is_empty()).then(|| notes.join("\n")));
+            }
+            Err(e) => {
+                first.get_or_insert(e);
+            }
+        }
+    }
+    Err(first.unwrap_or_default())
+}
+
+/// Bring every project's nginx file up to what this version renders.
+pub async fn refresh() {
+    let ids: Vec<String> = std::fs::read_dir(format!("{}/pages", super::ETC))
+        .map(|rd| rd.flatten().filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".json").map(str::to_string)).collect())
+        .unwrap_or_default();
+    for p in ids.iter().filter_map(|id| load(id)) {
+        if let Err(e) = install(&p).await {
+            tracing::warn!("plus: could not refresh pages {}: {e}", p.id);
+        }
     }
 }
 
@@ -352,7 +440,7 @@ struct DeployBody {
     note: String,
 }
 
-async fn deploy_inner(p: &Project, body: DeployBody) -> Result<Deployment, String> {
+async fn deploy_inner(p: &Project, body: DeployBody) -> Result<(Deployment, Option<String>), String> {
     let base = dir(&p.id);
     let work = format!("{base}/.work");
     let _ = std::fs::remove_dir_all(&work);
@@ -435,7 +523,7 @@ async fn deploy_inner(p: &Project, body: DeployBody) -> Result<Deployment, Strin
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(format!("{base}/deployments.jsonl")).map_err(|e| e.to_string())?;
         let _ = writeln!(f, "{}", serde_json::to_string(&d).unwrap_or_default());
     }
-    go_live(p, n).await?;
+    let warning = go_live(p, n).await?;
     // Keep the newest few, and always the live one.
     let all = deployments(&p.id);
     if all.len() > KEEP {
@@ -445,10 +533,10 @@ async fn deploy_inner(p: &Project, body: DeployBody) -> Result<Deployment, Strin
             }
         }
     }
-    Ok(d)
+    Ok((d, warning))
 }
 
-async fn go_live(p: &Project, n: u64) -> Result<(), String> {
+async fn go_live(p: &Project, n: u64) -> Result<Option<String>, String> {
     let base = dir(&p.id);
     if !std::path::Path::new(&format!("{base}/deployments/{n}")).is_dir() {
         return Err("这次发布的内容已被清理".into());
@@ -458,15 +546,15 @@ async fn go_live(p: &Project, n: u64) -> Result<(), String> {
     let _ = std::fs::remove_file(&tmp);
     std::os::unix::fs::symlink(format!("deployments/{n}"), &tmp).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, format!("{base}/current")).map_err(|e| e.to_string())?;
-    if let Err(e) = install(p).await {
+    let done = install(p).await;
+    if done.is_err() {
         // Put the previous tree back so a refused config never leaves a half state.
         if let Some(old) = prev {
             let _ = std::os::unix::fs::symlink(format!("deployments/{old}"), &tmp);
             let _ = std::fs::rename(&tmp, format!("{base}/current"));
         }
-        return Err(e);
     }
-    Ok(())
+    done
 }
 
 // ── HTTP API ────────────────────────────────────────────────────────────────
@@ -489,7 +577,7 @@ async fn upsert(Path(id): Path<String>, Json(mut p): Json<Project>) -> Result<Js
     p.id = id;
     p.domains = p.domains.iter().map(|d| d.trim().to_ascii_lowercase()).filter(|d| !d.is_empty()).collect();
     validate(&p).map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
-    std::fs::create_dir_all(format!("{}/deployments", dir(&p.id))).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+    std::fs::create_dir_all(format!("{}/deployments", dir(&p.id))).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()))?;
     if current(&p.id).is_none() {
         // Something to serve before the first deployment, so the name answers.
         let d0 = format!("{}/deployments/0", dir(&p.id));
@@ -500,10 +588,10 @@ async fn upsert(Path(id): Path<String>, Json(mut p): Json<Project>) -> Result<Js
         let _ = std::os::unix::fs::symlink("deployments/0", &tmp);
         let _ = std::fs::rename(&tmp, format!("{}/current", dir(&p.id)));
     }
-    install(&p).await.map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
-    let body = serde_json::to_string_pretty(&p).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
-    super::write_atomic(&def_file(&p.id), body.as_bytes(), 0o600).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
-    Ok(Json(serde_json::json!({ "ok": true, "view": view(&p) })))
+    let warning = install(&p).await.map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
+    let body = serde_json::to_string_pretty(&p).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()))?;
+    super::write_atomic(&def_file(&p.id), body.as_bytes(), 0o600).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
+    Ok(Json(serde_json::json!({ "ok": true, "view": view(&p), "warning": warning })))
 }
 
 fn need(id: &str) -> Result<Project, ApiErr> {
@@ -513,18 +601,18 @@ fn need(id: &str) -> Result<Project, ApiErr> {
 async fn deploy(Path(id): Path<String>, Json(body): Json<DeployBody>) -> Result<Json<serde_json::Value>, ApiErr> {
     let p = need(&id)?;
     let _guard = crate::site_lock::lock_site(&format!("dpplus-pages-{id}")).await;
-    let d = deploy_inner(&p, body).await.map_err(|e| {
+    let (d, warning) = deploy_inner(&p, body).await.map_err(|e| {
         let _ = std::fs::remove_dir_all(format!("{}/.work", dir(&p.id)));
         err(StatusCode::UNPROCESSABLE_ENTITY, &e)
     })?;
-    Ok(Json(serde_json::json!({ "ok": true, "deployment": d })))
+    Ok(Json(serde_json::json!({ "ok": true, "deployment": d, "warning": warning })))
 }
 
 async fn rollback(Path((id, n)): Path<(String, u64)>) -> Result<Json<serde_json::Value>, ApiErr> {
     let p = need(&id)?;
     let _guard = crate::site_lock::lock_site(&format!("dpplus-pages-{id}")).await;
-    go_live(&p, n).await.map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
-    Ok(Json(serde_json::json!({ "ok": true, "current": n })))
+    let warning = go_live(&p, n).await.map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
+    Ok(Json(serde_json::json!({ "ok": true, "current": n, "warning": warning })))
 }
 
 async fn remove(Path(id): Path<String>) -> Result<Json<serde_json::Value>, ApiErr> {
@@ -583,7 +671,8 @@ mod tests {
 
     #[test]
     fn redirects_cover_exact_prefix_and_rewrite() {
-        let r = redirects("# c\n/old /new 301\n/blog/* https://blog.example.com/:splat\n/app/* /index.html 200\n/x /y; evil 301\nnope /a\n/z ftp://x 301\n");
+        let (r, skipped) = redirects("# c\n/old /new 301\n/blog/* https://blog.example.com/:splat\n/app/* /index.html 200\n/x /y; evil 301\nnope /a\n/z ftp://x 301\n");
+        assert_eq!(skipped, [5, 6, 7]);
         assert!(r.contains("location = /old { return 301 /new; }"));
         assert!(r.contains("location ~ ^/blog/(.*)$ { return 302 https://blog.example.com/$1; }"));
         assert!(r.contains("location ~ ^/app/(.*)$ { try_files $uri $uri/index.html /index.html =404; }"));
@@ -595,8 +684,8 @@ mod tests {
         // The line most single-page apps ship: handled as the SPA switch.
         assert!(is_spa("# spa\n/*   /index.html   200\n") && is_spa("/* / 200"));
         assert!(!is_spa("/* /index.html 302") && !is_spa("/app/* /index.html 200") && !is_spa(""));
-        assert_eq!(redirects("/* /index.html 200\n"), "");
-        let r = redirects("/docs/* /docs/ 200\n/one /two?x=1 200\n");
+        assert_eq!(redirects("/* /index.html 200\n"), (String::new(), vec![]));
+        let (r, _) = redirects("/docs/* /docs/ 200\n/one /two?x=1 200\n");
         assert!(!r.contains("rewrite"), "{r}");
         assert!(r.contains("try_files $uri $uri/index.html /docs/index.html =404;") && r.contains("location = /one { try_files $uri $uri/index.html /two =404; }"));
         crate::plus::ngx::scan(&r).expect("balanced");
@@ -604,12 +693,28 @@ mod tests {
 
     #[test]
     fn headers_group_under_their_path() {
-        let h = headers("/*\n  X-Site: 1\n/static/*\n  X-Frame-Options: DENY\n  Bad\"Name: x\n/a.js\n  Cache-Control: public, max-age=60\n  X: \"}; evil\n");
+        let (h, skipped) = headers("/*\n  X-Site: 1\n/static/*\n  X-Frame-Options: DENY\n  Bad\"Name: x\n/a.js\n  Cache-Control: public, max-age=60\n  X: \"}; evil\n");
+        assert_eq!(skipped, [5, 8]);
+        // This file says itself how long to keep it; the rest stays with the default.
+        assert_eq!(h.matches("expires off;").count(), 1);
+        assert!(!caches_site_wide(&h) && caches_site_wide(&headers("/*\n  cache-control: max-age=9\n").0));
         assert!(h.starts_with("    add_header X-Site \"1\" always;\n") && !h.contains("location ^~ / {"));
         assert!(h.contains("location ^~ /static/ {") && h.contains("add_header X-Frame-Options \"DENY\" always;"));
         assert!(h.contains("location = /a.js {") && h.contains("add_header Cache-Control \"public, max-age=60\" always;"));
         assert!(!h.contains("evil") && !h.contains("Bad"));
         crate::plus::ngx::scan(&h).expect("balanced");
+    }
+
+    #[test]
+    fn a_new_version_is_seen_at_once() {
+        let p = Project { id: "pages00001".into(), name: "docs".into(), domains: vec!["docs.example.com".into()], ..Default::default() };
+        let c = render(&p, "", "");
+        crate::plus::ngx::scan(&c).expect("balanced");
+        assert!(c.contains("\n    expires -1;\n") && !c.contains("7d"));
+        assert!(c.find("expires 1y;").unwrap() < c.find("location ~* \\.(?:css").unwrap(), "the first matching pattern wins");
+        let own = render(&p, "", &headers("/*\n  Cache-Control: public, max-age=60\n").0);
+        assert!(!own.contains("expires"), "{own}");
+        assert!(left_out("_headers", &[]).is_none() && left_out("_headers", &[3, 9]).unwrap().contains("第 3、9 行"));
     }
 
     #[test]

@@ -159,6 +159,85 @@ pub async fn reconcile(db: &sqlx::PgPool, agents: &crate::services::agent::Agent
     }
 }
 
+type Addrs = std::collections::BTreeSet<std::net::IpAddr>;
+
+fn addrs(v: &Value) -> Addrs {
+    v.as_array().map(|a| a.iter().filter_map(|x| x.as_str()?.trim().parse().ok()).filter(usable).collect()).unwrap_or_default()
+}
+
+/// As the agent sees it: it refuses anything else.
+fn usable(ip: &std::net::IpAddr) -> bool {
+    !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast())
+}
+
+/// The addresses a node should take visitors' addresses from. `edges` holds, for
+/// every node with edge sites on it, the address the panel knows and what the
+/// node said (`None` when it did not answer). While one is silent nothing is
+/// taken back: it may well be serving, only the panel cannot see it.
+fn to_trust(edges: &[(Option<String>, Option<Value>)], now: &Addrs) -> Addrs {
+    let mut want = Addrs::new();
+    for (ip, said) in edges {
+        want.extend(ip.as_deref().and_then(|i| i.trim().parse().ok()).filter(usable));
+        match said {
+            Some(v) => want.extend(addrs(&v["sources"])),
+            None => want.extend(now),
+        }
+    }
+    want
+}
+
+/// Tell every node which addresses its owner's edge nodes send from, so that the
+/// sites behind them see the visitor and not the edge.
+pub async fn share_addresses(db: &sqlx::PgPool, agents: &crate::services::agent::AgentRegistry) {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    // Nothing to give and nothing to take back: leave the nodes in peace.
+    static IDLE: AtomicBool = AtomicBool::new(false);
+    // What a node refused, and when: its own nginx configuration decides about
+    // this already, and asking every minute will not change that.
+    static REFUSED: std::sync::Mutex<Option<HashMap<Uuid, (Addrs, Instant)>>> = std::sync::Mutex::new(None);
+
+    let Ok(sites) = sqlx::query_as::<_, (Uuid, Vec<Uuid>)>("SELECT user_id, server_ids FROM plus_edge_sites").fetch_all(db).await else { return };
+    if sites.is_empty() && IDLE.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(servers) = sqlx::query_as::<_, (Uuid, Uuid, Option<String>)>("SELECT id, user_id, ip_address FROM servers").fetch_all(db).await else { return };
+    let mut said: HashMap<Uuid, Value> = HashMap::new();
+    let online = agents.online_fleet().await;
+    for m in &online {
+        if let Ok(v) = m.agent.get("/plus/realip").await {
+            said.insert(m.id, v);
+        }
+    }
+    let mut settled = servers.iter().all(|s| said.contains_key(&s.0));
+    for m in &online {
+        let Some(mine) = said.get(&m.id) else { continue };
+        let edge_ids: HashSet<Uuid> = sites.iter().filter(|s| s.0 == m.user_id).flat_map(|s| s.1.iter().copied()).collect();
+        let edges: Vec<(Option<String>, Option<Value>)> = servers.iter().filter(|s| s.1 == m.user_id && edge_ids.contains(&s.0)).map(|s| (s.2.clone(), said.get(&s.0).cloned())).collect();
+        let now = addrs(&mine["trusted"]);
+        let want = to_trust(&edges, &now);
+        if want == now {
+            continue;
+        }
+        settled = false;
+        let refused = REFUSED.lock().ok().and_then(|r| r.as_ref()?.get(&m.id).cloned());
+        if refused.is_some_and(|(w, at)| w == want && at.elapsed() < Duration::from_secs(3600)) {
+            continue;
+        }
+        match m.agent.put("/plus/realip", json!({ "trusted": want })).await {
+            Ok(_) => tracing::info!("plus: {} takes visitors' addresses from {} edge node address(es)", m.name, want.len()),
+            Err(e) => {
+                tracing::warn!("plus: {} does not take visitors' addresses from the edge nodes: {e}", m.name);
+                if let Ok(mut r) = REFUSED.lock() {
+                    r.get_or_insert_with(HashMap::new).insert(m.id, (want, Instant::now()));
+                }
+            }
+        }
+    }
+    IDLE.store(sites.is_empty() && settled, Ordering::Relaxed);
+}
+
 #[derive(sqlx::FromRow)]
 struct Row {
     id: String,
@@ -400,6 +479,18 @@ pub fn router() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_edge_nodes_are_trusted_and_a_silent_one_is_not_forgotten() {
+        let now = addrs(&json!(["10.0.0.9", "203.0.113.1"]));
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        let said = |s: &[&str]| Some(json!({ "sources": s, "trusted": [] }));
+        let got = to_trust(&[(Some(" 203.0.113.1 ".into()), said(&["10.0.0.5"])), (None, said(&["127.0.0.1", "nonsense"]))], &now);
+        assert_eq!(got, [ip("203.0.113.1"), ip("10.0.0.5")].into_iter().collect());
+        let got = to_trust(&[(Some("203.0.113.1".into()), None), (Some("edge.example.com".into()), said(&["10.0.0.5"]))], &now);
+        assert_eq!(got, [ip("203.0.113.1"), ip("10.0.0.5"), ip("10.0.0.9")].into_iter().collect());
+        assert!(to_trust(&[], &now).is_empty(), "no edge nodes, nobody to trust");
+    }
 
     #[test]
     fn a_node_that_missed_an_update_is_noticed() {

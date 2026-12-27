@@ -22,6 +22,9 @@ try:
     ck('没有手动触发也自动同步了', ran is not None and ran['state']['files'] > 0 and ran['state']['last_error'] == '', ran and ran['state'])
     ck('文件真的到了目的地', os.path.isfile(DST + '/dpplus-panel-test/site.tar.gz') and os.path.getsize(DST + '/dpplus-panel-test/site.tar.gz') == 20000, os.listdir(DST))
     s, j = call('GET', f'/api/plus/offsite/{did}/files'); ck('已上传文件列表', s == 200 and j['total'] > 0 and all(f['local'] for f in j['files']), (s, str(j)[:200]))
+    os.remove(SRC + '/site.tar.gz')
+    s, j = call('POST', f'/api/plus/offsite/{did}/fetch', {'path': 'dpplus-panel-test/site.tar.gz'}); ck('取回丢失的本机备份', s == 200 and j.get('ok') and os.path.getsize(SRC + '/site.tar.gz') == 20000, (s, j))
+    s, j = call('POST', f'/api/plus/offsite/{did}/fetch', {'path': 'dpplus-panel-test/site.tar.gz'}); ck('本机已有时说明不覆盖', s == 409 and '不会覆盖' in j.get('error', ''), (s, j))
 finally:
     # 收尾：只清这次测试自己建的东西
     if did: s, j = call('DELETE', f'/api/plus/offsite/{did}'); ck('删除目的地', s == 200, (s, j))

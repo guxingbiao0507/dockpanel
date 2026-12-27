@@ -511,6 +511,7 @@ fn render_proxies(domain: &str, cfg: &VhostPlus, p: &mut Parts) {
             "proxy_cache_path {}/cache/px_{s} levels=1:2 keys_zone=dpp_px_{s}:10m max_size=1g inactive=7d use_temp_path=off;",
             super::VAR
         ));
+        p.http.push(super::login_map(&format!("dpp_login_{s}")));
     }
     for r in active {
         let Ok((scheme, authority, _)) = split_target(&r.target) else { continue };
@@ -546,6 +547,8 @@ fn render_proxies(domain: &str, cfg: &VhostPlus, p: &mut Parts) {
             p.head.push(format!("        proxy_cache_valid 200 301 302 {}m;", r.cache_minutes));
             p.head.push("        proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;".into());
             p.head.push("        proxy_cache_lock on;".into());
+            p.head.push(format!("        proxy_cache_bypass $http_authorization $dpp_login_{s};"));
+            p.head.push(format!("        proxy_no_cache $http_authorization $dpp_login_{s};"));
             p.head.push("        add_header X-Cache-Status $upstream_cache_status;".into());
         }
         if !r.sub_filters.is_empty() {
@@ -880,7 +883,23 @@ pub async fn apply(domain: &str, cfg: &VhostPlus) -> Result<(), String> {
         let _ = upstream::reload().await;
         return Err(msg);
     }
+    super::caches::sweep_soon();
     Ok(())
+}
+
+/// Bring vhosts with a proxy cache up to what this version renders.
+pub async fn refresh() {
+    let names: Vec<String> = std::fs::read_dir(std::path::Path::new(&cfg_path("x")).parent().unwrap_or(std::path::Path::new("/nonexistent")))
+        .map(|rd| rd.flatten().filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".json").map(str::to_string)).collect())
+        .unwrap_or_default();
+    for domain in names.iter().filter(|d| is_valid_domain(d)) {
+        let Some(cfg) = load(domain).filter(|c| c.proxies.iter().any(|p| p.enabled && p.cache_minutes > 0)) else { continue };
+        if upstream::vhost_target(domain).is_live() {
+            if let Err(e) = apply(domain, &cfg).await {
+                tracing::warn!("plus: could not refresh the vhost of {domain}: {e}");
+            }
+        }
+    }
 }
 
 /// Whether nginx refuses PHP under wp-content/uploads on this site, by the rule
@@ -918,6 +937,7 @@ pub fn on_site_removed(domain: &str) {
         }
     }
     let _ = std::fs::remove_file(cfg_path(domain));
+    super::caches::sweep_soon();
 }
 
 /// Upstream's rename rewrites the old name into the new one across the vhost,
@@ -1020,7 +1040,7 @@ async fn put_vhost(
     if cfg.is_noop() && cfg == VhostPlus::default() {
         let _ = std::fs::remove_file(cfg_path(&domain));
     } else {
-        save(&domain, &cfg).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("保存设置失败：{e}")))?;
+        save(&domain, &cfg).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &format!("保存设置失败：{e}")))?;
     }
     Ok(Json(serde_json::json!({ "ok": true, "config": cfg })))
 }

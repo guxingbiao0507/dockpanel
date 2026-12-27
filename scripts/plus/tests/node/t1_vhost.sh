@@ -48,6 +48,10 @@ LAB=$(curl -s -m 10 -H 'Host: lab.dockpanel.test' http://$IP/ | head -c 200)
 C=$(web $D /remote/); has "代理 200" "$C" 200
 [ "$(head -c 200 $WORK/web.out)" = "$LAB" ] && ok "代理内容=目标站点内容" || bad "代理内容=目标站点内容" "$(head -c 200 $WORK/web.out)"
 web $D /cached/ >/dev/null; H=$(curl -s -m 10 -o /dev/null -D - -H "Host: $D" http://$IP/cached/ | tr -d '\r'); has "第二次命中缓存" "$H" 'X-Cache-Status: HIT'
+for h in "Authorization: Basic eDp5" "Cookie: _ga=1; PHPSESSID=abc"; do
+  hasnt "带登录信息的请求不走缓存（${h%%:*}）" "$(curl -s -m 10 -o /dev/null -D - -H "Host: $D" -H "$h" http://$IP/cached/)" 'X-Cache-Status: HIT'
+done
+PX=/var/lib/dockpanel/plus/cache/px_php83_dockpanel_test; [ -d $PX ] && ok "缓存目录已建立" || bad "缓存目录已建立"
 C=$(web $D /index.php/x); has "代理与 PHP 并存" "$(cat $WORK/web.out)" 'PI=/x'
 
 echo "[5] 防火墙"
@@ -66,6 +70,7 @@ sleep 1.2; C=$(web $D /a.jpg -e 'http://evil.example.net/'); has "盗链 403" "$
 sleep 1.2; C=$(web $D /a.jpg -e 'http://good.example.com/x'); has "白名单来源 200" "$C" 200
 sleep 1.2; C=$(web $D /a.jpg); has "空来源 200" "$C" 200
 sleep 2; CODES=""; for i in $(seq 1 12); do CODES="$CODES $(web $D /a.jpg)"; done; has "超频触发 429" "$CODES" 429; has "未超频部分 200" "$CODES" 200
+[ ! -d $PX ] && ok "不再用缓存后目录被清掉" || bad "不再用缓存后目录被清掉"
 has "拦截日志有记录" "$(ag GET "/plus/waf/log?domain=$D&limit=50")" '"reason":"ua"'
 has "日志含 CC 记录" "$(ag GET "/plus/waf/log?domain=$D&limit=50")" '"reason":"cc"'
 # IP 黑/白名单

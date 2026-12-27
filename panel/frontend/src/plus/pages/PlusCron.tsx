@@ -55,6 +55,8 @@ export default function PlusCron() {
   };
   const openHist = (job: Job) => api.get<{ runs: Run[] }>(`/plus/cron/${job.id}/history`).then((r) => setHist({ job, runs: r.runs })).catch((e) => setError(errText(e)));
   const openLog = (file: string) => hist && api.get<{ text: string }>(`/plus/cron/${hist.job.id}/log?file=${encodeURIComponent(file)}`).then((r) => setHist({ ...hist, log: { file, text: r.text } })).catch((e) => setError(errText(e)));
+  // 没能运行起来的那次没有日志文件，原因就在记录里
+  const openRun = (r: Run) => (r.log ? openLog(r.log) : hist && setHist({ ...hist, log: { file: "", text: r.tail } }));
 
   return (
     <Page title="计划任务" subtitle="服务器级的定时任务：以 root 或指定用户运行脚本、定时访问 URL。每次执行都有日志、超时保护，失败状态一目了然。"
@@ -117,7 +119,7 @@ export default function PlusCron() {
           {hist.runs.length === 0 && <p className="text-dark-300 text-sm">还没有执行记录。</p>}
           <div className="flex flex-wrap gap-2">
             {hist.runs.map((r) => (
-              <button key={r.log} onClick={() => openLog(r.log)} className={`px-2 py-1 rounded border text-xs ${hist.log?.file === r.log ? "border-rust-500" : "border-dark-600"} hover:bg-dark-700`} data-no-i18n>
+              <button key={r.start_ms} onClick={() => openRun(r)} className={`px-2 py-1 rounded border text-xs ${hist.log?.file === r.log ? "border-rust-500" : "border-dark-600"} hover:bg-dark-700`} data-no-i18n>
                 <Badge tone={tone(r.status)}>{word(r.status)}</Badge> <span className="text-dark-100">{when(r.start_ms)}</span> <span className="text-dark-400">退出码 {r.exit_code}</span>
               </button>
             ))}

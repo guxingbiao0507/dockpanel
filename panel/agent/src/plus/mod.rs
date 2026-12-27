@@ -7,6 +7,7 @@
 
 pub mod btapi;
 pub mod btimport;
+pub mod caches;
 pub mod cron;
 pub mod edge;
 pub mod guard;
@@ -17,6 +18,7 @@ pub mod ngx;
 pub mod pages;
 pub mod php;
 pub mod predeploy;
+pub mod realip;
 pub mod vhost;
 pub mod workers;
 pub mod wp;
@@ -67,6 +69,12 @@ pub async fn run(binary: &str, args: &[&str], timeout_secs: u64) -> Result<Strin
 
 /// Write through a temporary file and a rename, creating parent directories.
 pub fn write_atomic(path: &str, bytes: &[u8], mode: u32) -> Result<(), String> {
+    write_atomic_as(path, bytes, mode, None)
+}
+
+/// [`write_atomic`] for a file that belongs to another account. It is that
+/// account's from the moment it appears under its name.
+pub fn write_atomic_as(path: &str, bytes: &[u8], mode: u32, owner: Option<(u32, u32)>) -> Result<(), String> {
     use std::io::Write;
     let p = std::path::Path::new(path);
     if let Some(dir) = p.parent() {
@@ -79,7 +87,13 @@ pub fn write_atomic(path: &str, bytes: &[u8], mode: u32) -> Result<(), String> {
         .create_new(true)
         .mode(mode)
         .open(&tmp)
-        .and_then(|mut f| f.write_all(bytes).and_then(|_| f.sync_all()))
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            if let Some((uid, gid)) = owner {
+                std::os::unix::fs::fchown(&f, Some(uid), Some(gid))?;
+            }
+            f.sync_all()
+        })
         .and_then(|_| std::fs::rename(&tmp, path));
     res.map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
@@ -193,6 +207,16 @@ pub fn tail_file(path: &str, max: u64) -> String {
     }
 }
 
+/// An nginx `map` that sets `var` to 1 for a request that carries a login or
+/// session cookie, unless it is for a static file. What such a visitor is shown
+/// may be theirs alone, so it is neither stored in a shared cache nor answered
+/// from one.
+pub fn login_map(var: &str) -> String {
+    format!(
+        "map \"$uri|$http_cookie\" ${var} {{ default 0; \"~*^[^|]*\\.(?:css|js|mjs|map|png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|webm)\\|\" 0; \"~*[|;] *[^=;|]*(?:sess|sid|login|logged|auth|token|jwt|remember)[^=;]*=\" 1; }}"
+    )
+}
+
 /// `--plus-*` command-line modes. `Some(code)` means the flag was handled and
 /// the process should exit with it; `None` means it is not one of ours.
 pub fn oneshot(argv: &[String]) -> Option<i32> {
@@ -234,6 +258,7 @@ pub fn router() -> Router<AppState> {
         .merge(btapi::router())
         .merge(offsite::router())
         .merge(dbconf::router())
+        .merge(realip::router())
 }
 
 /// Background work started with the daemon.
@@ -248,6 +273,17 @@ pub async fn startup() {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(btimport::INBOX, std::fs::Permissions::from_mode(0o700));
     }
+    workers::lock_down();
+    tokio::spawn(guard::move_env_out_of_units());
+    tokio::spawn(caches::sweep_loop());
+    tokio::spawn(async {
+        // What an earlier version rendered, rendered again: an update of the
+        // agent reaches sites that nobody saves or publishes.
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        edge::refresh().await;
+        pages::refresh().await;
+        vhost::refresh().await;
+    });
     tokio::spawn(edge::health_loop());
     tokio::spawn(guard::log_trim_loop());
     tokio::spawn(php::keep_running_loop());
@@ -301,6 +337,15 @@ mod tests {
         first.undo();
         assert!(!std::path::Path::new(crt).exists() && !std::path::Path::new(key).exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_login_map_is_complete_and_puts_files_first() {
+        // What nginx makes of the patterns is checked by the node test t4_edge.
+        let m = login_map("dpp_login_x");
+        crate::plus::ngx::scan(&m).expect("balanced");
+        assert!(m.starts_with("map \"$uri|$http_cookie\" $dpp_login_x { default 0; "));
+        assert!(m.find("css|js").unwrap() < m.find("sess|sid").unwrap());
     }
 
     #[test]

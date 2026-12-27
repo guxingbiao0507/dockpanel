@@ -159,6 +159,22 @@ fn valid_addr(a: &str) -> bool {
         && !a.starts_with('-')
 }
 
+/// `addr` with its port. nginx takes 80 for an upstream without one, also when
+/// it then speaks HTTPS to it.
+fn with_port(addr: &str, scheme: &str) -> String {
+    let after = addr.rfind(']').map_or(0, |i| i + 1);
+    if addr[after..].contains(':') {
+        addr.to_string()
+    } else {
+        format!("{addr}:{}", if scheme == "https" { 443 } else { 80 })
+    }
+}
+
+/// Every backend this node sends traffic to, as `host:port`.
+pub fn backend_addrs() -> std::collections::BTreeSet<String> {
+    all().iter().flat_map(|e| e.backends.iter().filter(|b| b.enabled).map(|b| with_port(&b.addr, &e.scheme))).collect()
+}
+
 fn is_pem(s: &str, what: &str) -> bool {
     s.len() < 64 * 1024 && s.contains(&format!("-----BEGIN {what}")) || (what == "PRIVATE KEY" && s.len() < 64 * 1024 && s.contains("PRIVATE KEY-----"))
 }
@@ -260,7 +276,9 @@ fn listen(port: u16, ssl: bool, ip: &str) -> String {
     format!("{first}    listen [::]:{port}{tail};\n")
 }
 
-fn proxy_block(e: &Edge, minutes: Option<u32>, pad: &str) -> String {
+/// `files`: the location holds static files only, so a login says nothing about
+/// what is in them.
+fn proxy_block(e: &Edge, minutes: Option<u32>, files: bool, pad: &str) -> String {
     let id = &e.id;
     let host = if e.host_header.is_empty() { "$host" } else { e.host_header.as_str() };
     let mut s = String::new();
@@ -298,8 +316,10 @@ fn proxy_block(e: &Edge, minutes: Option<u32>, pad: &str) -> String {
             l("proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;");
             l("proxy_cache_background_update on;");
             l("proxy_cache_lock on;");
-            l("proxy_cache_bypass $http_upgrade;");
-            l("proxy_no_cache $http_upgrade;");
+            // An answer to somebody who signed in is theirs, not everybody's.
+            let personal = if files { "$http_upgrade $http_authorization".to_string() } else { format!("$http_upgrade $http_authorization $dpp_login_{id}") };
+            l(&format!("proxy_cache_bypass {personal};"));
+            l(&format!("proxy_no_cache {personal};"));
             if e.cache.force {
                 l("proxy_ignore_headers Cache-Control Expires Set-Cookie Vary;");
                 l("proxy_hide_header Set-Cookie;");
@@ -332,7 +352,7 @@ pub fn render(e: &Edge, down: &[String], ip: &str) -> String {
     // request, which is worse than trying a backend the probe distrusts.
     let all_down = live.iter().filter(|b| !b.backup).all(|b| down.contains(&b.addr));
     for b in &live {
-        let mut line = format!("    server {} weight={} max_fails=3 fail_timeout=10s", b.addr, b.weight);
+        let mut line = format!("    server {} weight={} max_fails=3 fail_timeout=10s", if e.scheme == "https" { with_port(&b.addr, &e.scheme) } else { b.addr.clone() }, b.weight);
         if b.backup {
             line.push_str(" backup");
         }
@@ -349,6 +369,8 @@ pub fn render(e: &Edge, down: &[String], ip: &str) -> String {
             cache_dir(id),
             e.cache.max_size_gb
         ));
+        s.push_str(&super::login_map(&format!("dpp_login_{id}")));
+        s.push('\n');
     }
     s.push_str(&format!(
         "log_format dpp_edge_{id} '$time_iso8601\\t$remote_addr\\t$host\\t$request_method\\t$request_uri\\t$status\\t$body_bytes_sent\\t$upstream_cache_status\\t$upstream_addr\\t$request_time';\n"
@@ -372,12 +394,12 @@ pub fn render(e: &Edge, down: &[String], ip: &str) -> String {
         for r in &e.cache.rules {
             let head = if r.exts.is_empty() { format!("    location ^~ {} {{\n", r.prefix) } else { format!("    location ~* \\.(?:{})$ {{\n", r.exts.join("|")) };
             s.push_str(&head);
-            s.push_str(&proxy_block(e, Some(r.minutes), "        "));
+            s.push_str(&proxy_block(e, Some(r.minutes), !r.exts.is_empty(), "        "));
             s.push_str("    }\n");
         }
     }
     s.push_str("    location / {\n");
-    s.push_str(&proxy_block(e, Some(e.cache.default_minutes), "        "));
+    s.push_str(&proxy_block(e, Some(e.cache.default_minutes), false, "        "));
     s.push_str("    }\n");
     for l in e.extra.trim_matches('\n').lines() {
         if !l.trim().is_empty() {
@@ -450,13 +472,33 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-async fn probe_once(client: &reqwest::Client, e: &Edge, b: &Backend) -> Result<(), String> {
+/// Ask one backend the way a visitor's request would: by the site's name, which
+/// an HTTPS origin needs to see in the handshake to pick the right certificate.
+async fn probe_once(e: &Edge, b: &Backend) -> Result<(), String> {
+    let limit = std::time::Duration::from_secs(e.health.timeout_secs);
     let host = if e.host_header.is_empty() { e.domains.first().cloned().unwrap_or_default() } else { e.host_header.clone() };
+    let host = host.trim_start_matches("*.");
+    let addr = with_port(&b.addr, &e.scheme);
+    let port = addr.rsplit(':').next().unwrap_or("80");
+    let at: Vec<std::net::SocketAddr> = match tokio::time::timeout(limit, tokio::net::lookup_host(&addr)).await {
+        Err(_) => return Err("超时".into()),
+        Ok(Err(_)) => return Err("域名解析失败".into()),
+        Ok(Ok(l)) => l.collect(),
+    };
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .resolve_to_addrs(host, &at)
+        .build()
+        .map_err(|x| x.to_string())?;
+    // A name that is itself an address is dialled as it stands, so go by the backend then.
+    let to = if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() { addr.clone() } else { format!("{host}:{port}") };
     let res = client
-        .get(format!("{}://{}{}", e.scheme, b.addr, e.health.path))
-        .header("Host", host.trim_start_matches("*."))
+        .get(format!("{}://{to}{}", e.scheme, e.health.path))
+        .header("Host", host)
         .header("User-Agent", "DockPanel-Plus-HealthCheck")
-        .timeout(std::time::Duration::from_secs(e.health.timeout_secs))
+        .timeout(limit)
         .send()
         .await
         .map_err(|x| {
@@ -467,17 +509,81 @@ async fn probe_once(client: &reqwest::Client, e: &Edge, b: &Backend) -> Result<(
     if code < 500 { Ok(()) } else { Err(format!("HTTP {code}")) }
 }
 
-/// Probe every due backend; re-render the sites whose set of dead backends changed.
+/// Probes under way at once, over all sites.
+static PROBING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
+
+/// Probe the backends of one site together, then bring its file in line. `said`
+/// is the error the last round ended with, so that it is logged once.
+async fn health_round(e: Edge, said: Option<String>) -> Option<String> {
+    let before = down_list(&e.id);
+    let mut set = tokio::task::JoinSet::new();
+    for b in e.backends.iter().filter(|b| b.enabled) {
+        let (e, b) = (e.clone(), b.clone());
+        set.spawn(async move {
+            let _permit = PROBING.acquire().await;
+            let r = probe_once(&e, &b).await;
+            (b.addr, r)
+        });
+    }
+    let mut results = Vec::new();
+    while let Some(r) = set.join_next().await {
+        results.extend(r.ok());
+    }
+    if let Ok(mut p) = probes().lock() {
+        let m = p.entry(e.id.clone()).or_default();
+        m.retain(|addr, _| e.backends.iter().any(|b| &b.addr == addr && b.enabled));
+        for (addr, r) in results {
+            let st = m.entry(addr).or_default();
+            st.last_ms = now_ms();
+            match r {
+                Ok(()) => {
+                    st.fails = 0;
+                    st.down = false;
+                    st.last_error.clear();
+                }
+                Err(why) => {
+                    st.fails = st.fails.saturating_add(1);
+                    st.last_error = why;
+                    if st.fails >= e.health.fails {
+                        st.down = true;
+                    }
+                }
+            }
+        }
+    }
+    let mut after = down_list(&e.id);
+    let mut b4 = before;
+    after.sort();
+    b4.sort();
+    if after != b4 {
+        tracing::warn!("plus: edge site {} backends out of rotation: {:?}", e.id, after);
+    } else if undecided(&e.id) {
+        // Failing, but not often enough yet: leave the file as it is. After a
+        // restart this keeps a dead backend out until it has been judged again.
+        return said;
+    }
+    // Every round, not only on a change: the file may still say `down` from
+    // before a restart, or an earlier attempt may have been refused.
+    let _guard = crate::site_lock::lock_site("dpplus-edge").await;
+    let now_saved = load(&e.id)?;
+    match install(&now_saved).await {
+        Ok(()) => None,
+        Err(x) => {
+            if said.as_deref() != Some(&x) {
+                tracing::error!("plus: could not update edge site {} after a health change: {x}", e.id);
+            }
+            Some(x)
+        }
+    }
+}
+
+/// Probe every site when it is due; re-render the ones whose set of dead backends
+/// changed. Each site's round is a task of its own: one origin that takes a
+/// minute to time out must not keep the others from being looked at.
 pub async fn health_loop() {
-    let Ok(client) = reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    else {
-        return;
-    };
     let mut due: HashMap<String, i64> = HashMap::new();
     let mut said: HashMap<String, String> = HashMap::new();
+    let mut busy: HashMap<String, tokio::task::JoinHandle<Option<String>>> = HashMap::new();
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         let edges = all();
@@ -485,65 +591,34 @@ pub async fn health_loop() {
         if let Ok(mut p) = probes().lock() {
             p.retain(|id, _| edges.iter().any(|e| &e.id == id && e.health.enabled));
         }
+        let ready: Vec<String> = busy.iter().filter(|(_, t)| t.is_finished()).map(|(id, _)| id.clone()).collect();
+        for id in ready {
+            if let Some(t) = busy.remove(&id) {
+                match t.await.ok().flatten() {
+                    Some(x) => said.insert(id, x),
+                    None => said.remove(&id),
+                };
+            }
+        }
         for e in edges.iter().filter(|e| e.health.enabled) {
             let now = now_ms();
-            if due.get(&e.id).is_some_and(|t| *t > now) {
+            if busy.contains_key(&e.id) || due.get(&e.id).is_some_and(|t| *t > now) {
                 continue;
             }
             due.insert(e.id.clone(), now + e.health.interval_secs as i64 * 1000);
-            let before = down_list(&e.id);
-            let mut results = Vec::new();
-            for b in e.backends.iter().filter(|b| b.enabled) {
-                results.push((b.addr.clone(), probe_once(&client, e, b).await));
-            }
-            if let Ok(mut p) = probes().lock() {
-                let m = p.entry(e.id.clone()).or_default();
-                m.retain(|addr, _| e.backends.iter().any(|b| &b.addr == addr && b.enabled));
-                for (addr, r) in results {
-                    let st = m.entry(addr).or_default();
-                    st.last_ms = now;
-                    match r {
-                        Ok(()) => {
-                            st.fails = 0;
-                            st.down = false;
-                            st.last_error.clear();
-                        }
-                        Err(why) => {
-                            st.fails = st.fails.saturating_add(1);
-                            st.last_error = why;
-                            if st.fails >= e.health.fails {
-                                st.down = true;
-                            }
-                        }
-                    }
-                }
-            }
-            let mut after = down_list(&e.id);
-            let mut b4 = before.clone();
-            after.sort();
-            b4.sort();
-            if after != b4 {
-                tracing::warn!("plus: edge site {} backends out of rotation: {:?}", e.id, after);
-            } else if undecided(&e.id) {
-                // Failing, but not often enough yet: leave the file as it is. After a
-                // restart this keeps a dead backend out until it has been judged again.
-                continue;
-            }
-            // Every round, not only on a change: the file may still say `down` from
-            // before a restart, or an earlier attempt may have been refused.
-            let _guard = crate::site_lock::lock_site("dpplus-edge").await;
-            let Some(now_saved) = load(&e.id) else { continue };
-            match install(&now_saved).await {
-                Ok(()) => {
-                    said.remove(&e.id);
-                }
-                Err(x) => {
-                    if said.get(&e.id) != Some(&x) {
-                        tracing::error!("plus: could not update edge site {} after a health change: {x}", e.id);
-                        said.insert(e.id.clone(), x);
-                    }
-                }
-            }
+            busy.insert(e.id.clone(), tokio::spawn(health_round(e.clone(), said.get(&e.id).cloned())));
+        }
+    }
+}
+
+/// Sites without health checks are not looked at by the loop above: bring their
+/// files up to what this version renders.
+pub async fn refresh() {
+    for e in all().into_iter().filter(|e| !e.health.enabled) {
+        let _guard = crate::site_lock::lock_site("dpplus-edge").await;
+        let Some(now) = load(&e.id) else { continue };
+        if let Err(x) = install(&now).await {
+            tracing::warn!("plus: could not refresh edge site {}: {x}", e.id);
         }
     }
 }
@@ -645,8 +720,10 @@ async fn upsert(Path(id): Path<String>, Json(mut e): Json<Edge>) -> Result<Json<
     // not put the previous one back.
     let _guard = crate::site_lock::lock_site("dpplus-edge").await;
     install(&e).await.map_err(|x| err(StatusCode::UNPROCESSABLE_ENTITY, &x))?;
-    let body = serde_json::to_string_pretty(&e).map_err(|x| err(StatusCode::INTERNAL_SERVER_ERROR, &x.to_string()))?;
-    super::write_atomic(&def_file(&e.id), body.as_bytes(), 0o600).map_err(|x| err(StatusCode::INTERNAL_SERVER_ERROR, &x))?;
+    let body = serde_json::to_string_pretty(&e).map_err(|x| err(StatusCode::UNPROCESSABLE_ENTITY, &x.to_string()))?;
+    super::write_atomic(&def_file(&e.id), body.as_bytes(), 0o600).map_err(|x| err(StatusCode::UNPROCESSABLE_ENTITY, &x))?;
+    // Caching may just have been switched off.
+    super::caches::sweep_soon();
     Ok(Json(serde_json::json!({ "ok": true, "status": status_of(&e) })))
 }
 
@@ -774,6 +851,33 @@ mod tests {
         // The catch-all is not cached when its lifetime is 0.
         let tail = c.rsplit("location / {").next().unwrap();
         assert!(!tail.contains("proxy_cache "));
+    }
+
+    #[test]
+    fn answers_to_somebody_signed_in_are_never_shared() {
+        let mut e = sample();
+        e.cache = Cache { enabled: true, default_minutes: 10, rules: vec![CacheRule { exts: vec!["jpg".into()], minutes: 60, ..Default::default() }], force: true, ..Default::default() };
+        let c = render(&e, &[], "");
+        crate::plus::ngx::scan(&c).expect("balanced");
+        assert!(c.contains("$dpp_login_edge000001 { default 0;"));
+        let blocks: Vec<&str> = c.split("    location ").filter(|b| b.contains("proxy_cache ")).collect();
+        assert_eq!(blocks.len(), 2);
+        for b in &blocks {
+            assert!(b.contains("proxy_cache_bypass $http_upgrade $http_authorization") && b.contains("proxy_no_cache $http_upgrade $http_authorization"), "{b}");
+            // Pictures are the same for everybody, pages are not.
+            assert_eq!(b.contains("$dpp_login_"), b.starts_with("/ {"), "{b}");
+        }
+    }
+
+    #[test]
+    fn an_address_without_a_port_gets_the_one_of_its_protocol() {
+        for (a, s, want) in [("10.0.0.2", "https", "10.0.0.2:443"), ("o.example.com", "http", "o.example.com:80"), ("10.0.0.2:8080", "https", "10.0.0.2:8080"), ("[2001:db8::1]", "https", "[2001:db8::1]:443"), ("[2001:db8::1]:81", "http", "[2001:db8::1]:81")] {
+            assert_eq!(with_port(a, s), want);
+        }
+        let mut e = sample();
+        e.scheme = "https".into();
+        e.backends[0].addr = "10.0.0.2".into();
+        assert!(render(&e, &[], "").contains("server 10.0.0.2:443 weight=3"));
     }
 
     #[test]

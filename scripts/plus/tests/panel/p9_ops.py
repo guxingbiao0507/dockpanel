@@ -7,6 +7,7 @@ import lib
 D = 'dpplus-ops.test'; E1, E2 = 'dpplus-ops-one.test', 'dpplus-ops-two.test'; TASK = 'dpplus-ops-task'
 ROOT = '/var/www/' + D; BK = '/var/backups/dockpanel/' + D
 login(); no_site(D); raise_site_limit()
+ip = sh('hostname', '-I').split()[0]
 
 
 def wait(fn, seconds=60):
@@ -33,7 +34,7 @@ def served():
 
 
 def edge(domain, cert=('', '')):
-    return {'name': domain, 'kind': 'lb', 'domains': [domain], 'backends': [{'addr': '127.0.0.1:18991', 'weight': 1, 'backup': False, 'enabled': True}], 'algorithm': 'round_robin',
+    return {'name': domain, 'kind': 'lb', 'domains': [domain], 'backends': [{'addr': ip + ':18991', 'weight': 1, 'backup': False, 'enabled': True}], 'algorithm': 'round_robin',
             'scheme': 'http', 'host_header': '', 'ssl_cert': cert[0], 'ssl_key': cert[1], 'force_https': False, 'websocket': True, 'health': {'enabled': False}, 'cache': {'enabled': False}, 'extra': ''}
 
 
@@ -106,9 +107,11 @@ try:
     restart_panel()
     ck('失败的任务发了告警', wait(lambda: alert() == 'firing', 100), alert())
     msg = db(f"SELECT message FROM alerts WHERE state_key = 'plus:{job}' LIMIT 5") or ''; ck('告警里有原因', '退出码 3' in msg, msg)
-    ck('错过的改动自动补上', wait(lambda: '18991' in json.dumps(on_node(e1)) or '127.0.0.1:18991' in open(f'/etc/nginx/conf.d/dpplus-edge-{e1}.conf').read(), 20), on_node(e1))
+    ck('错过的改动自动补上', wait(lambda: '18991' in json.dumps(on_node(e1)) or ':18991' in open(f'/etc/nginx/conf.d/dpplus-edge-{e1}.conf').read(), 20), on_node(e1))
     ck('旧入口自动撤下，待办清空', wait(lambda: on_node(e2) is None and not edges().get('withdrawing'), 20), edges().get('withdrawing'))
     n = next(x for x in edges()['edges'] if x['id'] == e1)['nodes'][0]; ck('页面恢复为已生效', n['ok'] is True, n); e2 = None
+    trusted = lambda: agent('GET', '/plus/realip')[1].get('trusted')
+    ck('入口所在节点的地址自动告诉了源站节点', wait(lambda: ip in (trusted() or []), 70), agent('GET', '/plus/realip'))
     s, j = call('PUT', f'/api/plus/cron/{job}', {'name': TASK, 'schedule': '0 0 1 1 *', 'script': 'echo fine'}); call('POST', f'/api/plus/cron/{job}/run'); time.sleep(3)
     restart_panel(); ck('任务恢复后告警自动解除', s == 200 and wait(lambda: alert() == 'resolved', 100), (s, j, alert()))
 
@@ -130,5 +133,6 @@ finally:
     if job: ck('删除测试任务', delete_cron(TASK) == 1); db(f"DELETE FROM alerts WHERE state_key = 'plus:{job}'")
     for e in (e1, e2):
         if e: s, j = call('DELETE', f'/api/plus/edge/{e}'); ck('删除测试入口', s == 200, (s, j))
+    if e1 and not edges()['edges']: ck('入口都删掉后不再信任任何地址', wait(lambda: agent('GET', '/plus/realip')[1].get('trusted') == [], 70), agent('GET', '/plus/realip'))
     if sid: s, j = call('DELETE', f'/api/sites/{sid}', None, 300); ck('删除测试站点', s == 200, (s, j))
 summary()

@@ -178,6 +178,48 @@ fn render_pool(ver: &str, domain: &str, uid: u32, gid: u32, o: &PhpOpts) -> Stri
     s
 }
 
+/// PHP appends to a site's error log for ever. Over `max` bytes, keep the last
+/// `keep` of them.
+///
+/// The directory belongs to the site, so whatever lies there may be a trap for a
+/// process running as root: every step is taken without following a link, and
+/// the file must be a plain one of the site's own.
+fn trim_site_log(site: &std::path::Path, max: u64, keep: u64) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(site)?;
+    let owner = dir.metadata()?.uid();
+    let below = |at: &std::fs::File, name: &std::ffi::CStr, flags: i32| {
+        // SAFETY: `at` is open, `name` is NUL-terminated, and the new descriptor is owned here.
+        let fd = unsafe { libc::openat(at.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK) };
+        if fd < 0 { Err(std::io::Error::last_os_error()) } else { Ok(unsafe { std::fs::File::from_raw_fd(fd) }) }
+    };
+    let tmp = below(&dir, c".dpplus-tmp", libc::O_RDONLY | libc::O_DIRECTORY)?;
+    let mut f = below(&tmp, c"php-error.log", libc::O_RDWR)?;
+    let m = f.metadata()?;
+    if !m.is_file() || m.nlink() != 1 || m.uid() != owner || m.len() <= max {
+        return Ok(false);
+    }
+    f.seek(SeekFrom::Start(m.len() - keep.min(m.len())))?;
+    let mut tail = Vec::new();
+    (&mut f).take(keep).read_to_end(&mut tail)?;
+    let from = tail.iter().position(|c| *c == b'\n').map_or(0, |i| i + 1);
+    // In place: php-fpm keeps the file open.
+    f.set_len(0)?;
+    f.seek(SeekFrom::Start(0))?;
+    f.write_all(&tail[from..])?;
+    Ok(true)
+}
+
+pub fn trim_logs() {
+    let mut sites: Vec<String> = VERSIONS.iter().flat_map(|v| pools_of(v)).collect();
+    sites.dedup();
+    for d in sites.iter().filter(|d| crate::routes::is_valid_domain(d)) {
+        let _ = trim_site_log(&std::path::Path::new("/var/www").join(d), 20 * 1024 * 1024, 2 * 1024 * 1024);
+    }
+}
+
 async fn container_state(ver: &str) -> Option<String> {
     run("docker", &["inspect", "-f", "{{.State.Status}}", &container(ver)], 20)
         .await
@@ -401,7 +443,7 @@ async fn restart(Path(ver): Path<String>) -> Result<Json<serde_json::Value>, Api
     known(&ver)?;
     run("docker", &["restart", "-t", "10", &container(&ver)], 90)
         .await
-        .map_err(|e| err(StatusCode::BAD_GATEWAY, &format!("重启失败：{e}")))?;
+        .map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &format!("重启失败：{e}")))?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -417,7 +459,7 @@ async fn uninstall(Path(ver): Path<String>) -> Result<Json<serde_json::Value>, A
     if container_state(&ver).await.is_some() {
         run("docker", &["rm", "-f", &container(&ver)], 60)
             .await
-            .map_err(|e| err(StatusCode::BAD_GATEWAY, &format!("移除容器失败：{e}")))?;
+            .map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &format!("移除容器失败：{e}")))?;
     }
     if let Ok(mut p) = progress().lock() {
         p.remove(&ver);
@@ -430,7 +472,7 @@ async fn info(Path(ver): Path<String>) -> Result<Json<serde_json::Value>, ApiErr
     let name = container(&ver);
     let version = run("docker", &["exec", &name, "php", "-r", "echo PHP_VERSION;"], 30)
         .await
-        .map_err(|e| err(StatusCode::BAD_GATEWAY, &format!("PHP {ver} 未在运行：{e}")))?;
+        .map_err(|e| err(StatusCode::CONFLICT, &format!("PHP {ver} 未在运行：{e}")))?;
     let modules = run("docker", &["exec", &name, "php", "-m"], 30).await.unwrap_or_default();
     let modules: Vec<&str> = modules.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('[')).collect();
     Ok(Json(serde_json::json!({ "version": version.trim(), "modules": modules })))
@@ -452,12 +494,12 @@ async fn put_ini(Path(ver): Path<String>, Json(body): Json<IniBody>) -> Result<J
     if body.ini.len() > 32 * 1024 || body.ini.contains('\0') {
         return Err(err(StatusCode::BAD_REQUEST, "配置内容过长或含有非法字符"));
     }
-    ensure_layout(&ver).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+    ensure_layout(&ver).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
     let path = format!("{}/zz-dpplus.ini", vdir(&ver));
     let prev = std::fs::read_to_string(&path).ok();
     // In place, not through a rename: the container has this very file mounted and
     // would go on reading the old one.
-    let write = |text: &str| std::fs::write(&path, text).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("写入 {path} 失败：{e}")));
+    let write = |text: &str| std::fs::write(&path, text).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &format!("写入 {path} 失败：{e}")));
     write(&body.ini)?;
     if container_state(&ver).await.as_deref() == Some("running") {
         // A bad ini line makes php-fpm refuse to reload: check before trusting it.
@@ -473,9 +515,9 @@ async fn put_ini(Path(ver): Path<String>, Json(body): Json<IniBody>) -> Result<J
         // the container sees; only a restart mounts the current one.
         let seen = run("docker", &["exec", &container(&ver), "cat", "/usr/local/etc/php/conf.d/zz-dpplus.ini"], 20).await.unwrap_or_default();
         if seen == body.ini {
-            reload(&ver).await.map_err(|e| err(StatusCode::BAD_GATEWAY, &e))?;
+            reload(&ver).await.map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
         } else {
-            run("docker", &["restart", "-t", "10", &container(&ver)], 90).await.map_err(|e| err(StatusCode::BAD_GATEWAY, &format!("重启 PHP {ver} 失败：{e}")))?;
+            run("docker", &["restart", "-t", "10", &container(&ver)], 90).await.map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &format!("重启 PHP {ver} 失败：{e}")))?;
         }
     }
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -513,6 +555,39 @@ mod tests {
         let m = pull_failed("chialab/php:7.4-fpm", "Error response from daemon: not in the allowlist\n");
         assert!(m.contains("chialab/php:7.4-fpm") && m.contains("失败：not in the allowlist。") && m.contains("images.json"), "{m}");
         assert!(pull_failed("a", &"长".repeat(5000)).chars().count() < 600);
+    }
+
+    #[test]
+    fn a_sites_error_log_is_cut_and_a_trap_is_left_alone() {
+        let base = std::env::temp_dir().join(format!("dpplus-phplog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let tmp = base.join("site/.dpplus-tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (site, log) = (base.join("site"), tmp.join("php-error.log"));
+        let text: String = (0..1000).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(&log, &text).unwrap();
+        assert!(!trim_site_log(&site, 100_000, 100).unwrap());
+        assert!(trim_site_log(&site, 5000, 100).unwrap());
+        let left = std::fs::read_to_string(&log).unwrap();
+        assert!(left.len() <= 100 && left.starts_with("line ") && left.ends_with("line 999\n"), "{left}");
+
+        // Links, to the file or on the way to it, reach nothing.
+        let victim = base.join("victim");
+        std::fs::write(&victim, &text).unwrap();
+        std::fs::remove_file(&log).unwrap();
+        std::os::unix::fs::symlink(&victim, &log).unwrap();
+        assert!(trim_site_log(&site, 10, 5).is_err());
+        std::fs::remove_file(&log).unwrap();
+        std::fs::hard_link(&victim, &log).unwrap();
+        assert!(!trim_site_log(&site, 10, 5).unwrap());
+        std::fs::remove_dir_all(&tmp).unwrap();
+        std::fs::create_dir_all(base.join("other")).unwrap();
+        std::fs::write(base.join("other/php-error.log"), &text).unwrap();
+        std::os::unix::fs::symlink(base.join("other"), &tmp).unwrap();
+        assert!(trim_site_log(&site, 10, 5).is_err());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), text);
+        assert_eq!(std::fs::read_to_string(base.join("other/php-error.log")).unwrap(), text);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

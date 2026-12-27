@@ -39,6 +39,19 @@ mkdir -p $W/v3/real; echo '<h1>V3</h1>' > $W/v3/index.html; echo real > $W/v3/re
 agp /plus/pages/$P "{\"name\":\"实验站点\",\"domains\":[\"$H\"],\"spa\":false}" >/dev/null; mkzip $W/v3 $W/v3.zip third; R=$(dep $W/v3.zip.json); has "发布带 /* /index.html 200 的站点" "$R" '"ok":true'
 C=$(web $H /any/route); has "单页应用的写法返回 200 而不是 500" "$C" 200; has "内容是首页" "$(cat $WORK/web.out)" V3
 C=$(web $H /real/x.txt); has "真实存在的文件照常返回" "$(cat $WORK/web.out)" real
+echo "[*] 缓存与写错的规则"
+cc() { curl -s -o /dev/null -D - -H "Host: $H" "${@:2}" "http://$IP$1" | tr -d '\r'; }
+mkdir -p $W/v4/assets; echo '<h1>V4</h1>' > $W/v4/index.html; echo 'a{}' > $W/v4/a.css; echo 'b{}' > $W/v4/assets/app.3f2a91bc.css; echo x > $W/v4/keep.txt
+printf '/from /to 301\nnot-a-rule\n' > $W/v4/_redirects; printf '/keep.txt\n  Cache-Control: max-age=77\n' > $W/v4/_headers
+mkzip $W/v4 $W/v4.zip fourth; R=$(dep $W/v4.zip.json); has "发布成功" "$R" '"ok":true'; has "说明哪一行没有生效" "$R" '_redirects 里有 1 行的写法不支持，没有生效：第 2 行'
+O=$(cc /a.css); has "样式每次都确认有没有变" "$O" 'Cache-Control: no-cache'; ET=$(printf '%s' "$O" | grep -i '^etag:' | cut -d' ' -f2)
+has "没变时只回 304" "$(cc /a.css -H "If-None-Match: $ET")" ' 304 '; has "页面也是" "$(cc /)" 'Cache-Control: no-cache'
+has "文件名带内容哈希的长期缓存" "$(cc /assets/app.3f2a91bc.css)" 'max-age=31536000'
+O=$(cc /keep.txt); has "_headers 里自己定的算数" "$O" 'max-age=77'; hasnt "不会出现两个缓存头" "$O" 'no-cache'
+printf '/a.css\n  X-A: 1\n/a.css\n  X-B: 2\n' > $W/v4/_headers; mkzip $W/v4 $W/v5.zip fifth; R=$(dep $W/v5.zip.json)
+has "nginx 不接受的 _headers 不挡发布" "$R" '"ok":true'; has "并说明没有生效和原因" "$R" '_headers 整个没有生效'; has "原因来自 nginx" "$R" 'duplicate location'
+C=$(web $H /from); has "没问题的 _redirects 照常生效" "$C" 301
+has "切换版本时也说明" "$(ag POST /plus/pages/$P/rollback/4)" '"warning":"_redirects 里有'
 echo "[4] 恶意 zip（路径穿越）"
 python3 - "$W" <<'PY'
 import zipfile, base64, json, sys

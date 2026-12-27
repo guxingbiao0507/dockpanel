@@ -73,6 +73,8 @@ jobs:
         working-directory: panel/frontend
       - run: npx tsc --noEmit
         working-directory: panel/frontend
+      - name: 输入框逐键输入
+        run: node scripts/plus/tests/web/list-text.mjs
       - run: npm run build
         working-directory: panel/frontend
 

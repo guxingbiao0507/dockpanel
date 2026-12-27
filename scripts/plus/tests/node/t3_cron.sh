@@ -27,6 +27,9 @@ R=$(ag GET /plus/cron/$T/history); has "超时状态" "$R" '"status":"timeout"'
 [ -z "$(pgrep -f 'sleep 300')" ] && ok "超时后子进程全部清理" || bad "超时后子进程全部清理" "$(pgrep -af 'sleep 300')"
 R=$(ag GET /plus/cron/$U/history); has "以 www-data 运行" "$R" 'www-data'; [ ! -e /etc/dpplus-should-fail ] && ok "普通用户无 root 权限" || bad "普通用户无 root 权限"
 has "不存在的用户被拒" "$(ag PUT /plus/cron/labtask05 "$(mk x '* * * * *' 'true' 60 nosuchuser)")" 400
+mv /etc/dockpanel/plus/cron/$F.sh $WORK/$F.sh; ag POST /plus/cron/$F/run >/dev/null; sleep 2
+R=$(ag GET /plus/cron/$F/history); has "没能运行起来也留下失败记录" "$R" '任务没有运行：无法准备脚本'
+has "面板收集结果时看得到它" "$(ag GET "/plus/cron/results?since=0")" '任务没有运行'; mv $WORK/$F.sh /etc/dockpanel/plus/cron/$F.sh
 echo "[4] 到点自动执行（等待下一分钟）"
 rm -f $WORK/cron.stamp; sleep $((62 - 10#$(date +%S)))
 [ -s $WORK/cron.stamp ] && ok "定时器按时触发" || bad "定时器按时触发"

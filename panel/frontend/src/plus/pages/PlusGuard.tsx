@@ -2,7 +2,9 @@ import { useState } from "react";
 import { api } from "../../api";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { useServer } from "../../context/ServerContext";
-import { Badge, Btn, Card, Field, Notice, Page, Toggle, errText, inputCls, monoCls, toLines, useLoad } from "../ui";
+import { Badge, Btn, Card, Field, Notice, Page, Toggle, errText, inputCls, monoCls, useLoad } from "../ui";
+import ParsedInput from "../ParsedInput";
+import { LINES } from "../listText";
 
 interface Guard { id: string; name: string; command: string; cwd: string; user: string; env: string[]; enabled: boolean; restart_secs: number; max_restarts: number; memory_mb: number }
 interface State { active: string; sub: string; pid: number; restarts: number; since: string; memory_bytes: number; result: string }
@@ -49,7 +51,7 @@ export default function PlusGuard() {
           <Field label="启动命令" hint="需要在前台运行（不要加 & 或 nohup）。例如：java -Xmx512m -jar /www/app/app.jar"><input className={monoCls} value={edit.command} onChange={(e) => setEdit({ ...edit, command: e.target.value })} /></Field>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Field label="运行目录" hint="留空为根目录"><input className={monoCls} value={edit.cwd} onChange={(e) => setEdit({ ...edit, cwd: e.target.value.trim() })} /></Field>
-            <Field label="环境变量" hint="每行一个 KEY=value"><textarea className={monoCls} rows={3} value={edit.env.join("\n")} onChange={(e) => setEdit({ ...edit, env: toLines(e.target.value) })} /></Field>
+            <Field label="环境变量" hint="每行一个 KEY=value"><ParsedInput className={monoCls} rows={3} shape={LINES} value={edit.env} onChange={(v) => setEdit({ ...edit, env: v })} /></Field>
             <Field label="退出后几秒重启"><input type="number" min={1} className={inputCls} value={edit.restart_secs} onChange={(e) => setEdit({ ...edit, restart_secs: +e.target.value || 3 })} /></Field>
             <Field label="十分钟内最多重启次数" hint="0 = 一直重试"><input type="number" min={0} className={inputCls} value={edit.max_restarts} onChange={(e) => setEdit({ ...edit, max_restarts: +e.target.value || 0 })} /></Field>
             <Field label="内存上限（MB）" hint="0 = 不限制；超过会被系统结束并重启"><input type="number" min={0} className={inputCls} value={edit.memory_mb} onChange={(e) => setEdit({ ...edit, memory_mb: +e.target.value || 0 })} /></Field>

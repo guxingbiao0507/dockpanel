@@ -626,7 +626,7 @@ async fn start(Json(b): Json<PullBody>) -> Result<Json<Value>, ApiErr> {
         if let Some(free) = free_bytes(FsPath::new(INBOX)).or_else(|| free_bytes(FsPath::new("/var/backups"))) {
             fits(free, 0).map_err(|_| err(StatusCode::BAD_REQUEST, &format!("备份目录所在磁盘只剩 {:.1} GB，不足 1 GB，先腾出空间再拉取", free as f64 / 1073741824.0)))?;
         }
-        std::fs::create_dir_all(&dir).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        std::fs::create_dir_all(&dir).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()))?;
         let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
         let job = Job { id: id.clone(), state: "running", log: Vec::new(), dir: dir.clone() };
         record(&job);
