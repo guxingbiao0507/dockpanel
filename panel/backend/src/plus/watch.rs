@@ -149,6 +149,7 @@ fn reason(r: &str) -> &str {
         "traversal" => "目录穿越",
         "sensitive" => "敏感文件",
         "scanner" => "扫描工具",
+        "region" => "地区限制",
         other => other,
     }
 }
@@ -158,7 +159,8 @@ fn attack_text(node: &str, v: &Value) -> String {
         let rows = v[k].as_array().into_iter().flatten().take(3);
         rows.map(|r| {
             let name = r["name"].as_str().unwrap_or("");
-            format!("{}（{} 次）", if k == "reasons" { reason(name) } else { name }, r["count"])
+            let from = r["geo"].as_str().filter(|g| !g.is_empty()).map(|g| format!("{g}，")).unwrap_or_default();
+            format!("{}（{from}{} 次）", if k == "reasons" { reason(name) } else { name }, r["count"])
         })
         .collect::<Vec<_>>()
         .join("、")
@@ -209,9 +211,9 @@ mod tests {
 
     #[test]
     fn the_attack_alert_names_who_where_and_what() {
-        let v = json!({ "minutes": 10, "blocked": 640, "more": false, "ips": [{ "name": "203.0.113.5", "count": 600 }], "sites": [{ "name": "a.example.com", "count": 640 }], "reasons": [{ "name": "sqli", "count": 640 }] });
+        let v = json!({ "minutes": 10, "blocked": 640, "more": false, "ips": [{ "name": "203.0.113.5", "geo": "中国 广东", "count": 600 }], "sites": [{ "name": "a.example.com", "count": 640 }], "reasons": [{ "name": "sqli", "count": 640 }] });
         let t = attack_text("node1", &v);
-        for part in ["640 次", "203.0.113.5（600 次）", "a.example.com", "SQL 注入"] {
+        for part in ["640 次", "203.0.113.5（中国 广东，600 次）", "a.example.com", "SQL 注入"] {
             assert!(t.contains(part), "{part}: {t}");
         }
     }

@@ -134,6 +134,8 @@ struct Day {
     devices: Counts,
     spiders: Counts,
     refs: Counts,
+    /// Page views, or hits of the firewall, by [`super::geo::Place::region`].
+    regions: Counts,
     ips: HashMap<String, Sum>,
     uris: HashMap<String, Sum>,
 }
@@ -332,7 +334,7 @@ impl Day {
         }
         self.visitors.merge(&o.visitors);
         self.addresses.merge(&o.addresses);
-        for (a, b) in [(&mut self.status, &o.status), (&mut self.clients, &o.clients), (&mut self.devices, &o.devices), (&mut self.spiders, &o.spiders), (&mut self.refs, &o.refs)] {
+        for (a, b) in [(&mut self.status, &o.status), (&mut self.clients, &o.clients), (&mut self.devices, &o.devices), (&mut self.spiders, &o.spiders), (&mut self.refs, &o.refs), (&mut self.regions, &o.regions)] {
             for (k, v) in b {
                 *a.entry(k.clone()).or_default() += v;
             }
@@ -418,6 +420,15 @@ fn load_day(site: &str, day: &str) -> Day {
 /// Fold what was added to `log` into the days of `site`.
 fn collect(site: &str, log: &str, keep_from: &str, exclude: &[String]) -> Result<(), String> {
     let mut latest = days_of(site).pop();
+    let geo = super::geo::dbs();
+    let mut places: HashMap<String, Option<String>> = HashMap::new();
+    let mut place = |ip: &str| -> Option<String> {
+        let db = geo.as_ref()?;
+        if places.len() > 100_000 {
+            places.clear();
+        }
+        places.entry(ip.to_string()).or_insert_with(|| db.find(ip).map(|p| p.region())).clone()
+    };
     let mut pos = latest.as_deref().map(|d| load_day(site, d).pos).unwrap_or_default();
     while let Some((buf, next)) = next_lines(log, pos) {
         let mut days: BTreeMap<String, Day> = BTreeMap::new();
@@ -426,13 +437,21 @@ fn collect(site: &str, log: &str, keep_from: &str, exclude: &[String]) -> Result
                 let Some(h) = Hit::parse(line) else { continue };
                 let (Some(day), Some(hour)) = (h.time.get(..10).filter(|d| is_day(d)), h.time.get(11..13).and_then(|h| h.parse().ok())) else { continue };
                 if day >= keep_from {
-                    days.entry(day.to_string()).or_insert_with(|| load_day(site, day)).add_hit(hour, &h);
+                    let d = days.entry(day.to_string()).or_insert_with(|| load_day(site, day));
+                    d.add_hit(hour, &h);
+                    if let Some(r) = place(h.ip) {
+                        *d.regions.entry(r).or_default() += 1;
+                    }
                 }
             } else {
                 let Some(q) = Req::parse(line) else { continue };
                 let Some((day, hour)) = q.when() else { continue };
                 if day.as_str() >= keep_from && !exclude.iter().any(|x| x == q.ip) {
-                    days.entry(day.clone()).or_insert_with(|| load_day(site, &day)).add(hour, &q, site);
+                    let d = days.entry(day.clone()).or_insert_with(|| load_day(site, &day));
+                    d.add(hour, &q, site);
+                    if let Some(r) = if q.is_page() { place(q.ip) } else { None } {
+                        *d.regions.entry(r).or_default() += 1;
+                    }
                 }
             }
         }
@@ -620,6 +639,13 @@ fn ranked(m: &Counts) -> Vec<serde_json::Value> {
     v.into_iter().take(100).map(|(k, n)| serde_json::json!({ "name": k, "count": n })).collect()
 }
 
+/// The busiest addresses, and where they are from.
+fn top_ips(m: &HashMap<String, Sum>) -> Vec<serde_json::Value> {
+    let mut v = top(m);
+    super::geo::mark(&mut v, "name");
+    v
+}
+
 /// Different visitors in the last ten minutes, requests a second in the last one.
 fn live(site: &str) -> (usize, f64) {
     let text = super::tail_file(&format!("{LOGS}/{site}.access.log"), 1024 * 1024);
@@ -686,7 +712,7 @@ async fn site(Path(domain): Path<String>, Query(r): Query<Range>) -> Result<Json
             "from": days.first(), "to": days.last(), "begun": begun(&days), "totals": totals(&now), "prev": totals(&prev),
             "series": series(&days, &now), "prev_series": series(&before, &prev),
             "days": by_day, "status": ranked(&sum.status), "clients": ranked(&sum.clients), "devices": ranked(&sum.devices),
-            "spiders": ranked(&sum.spiders), "refs": ranked(&sum.refs), "ips": top(&sum.ips), "uris": top(&sum.uris),
+            "spiders": ranked(&sum.spiders), "refs": ranked(&sum.refs), "regions": ranked(&sum.regions), "geo": super::geo::dbs().is_some(), "ips": top_ips(&sum.ips), "uris": top(&sum.uris),
             "active": active, "qps": qps, "slow_secs": super::vhost::load(&domain).map_or(0, |c| c.slow_secs), "settings": settings(),
         }))
     })
@@ -716,7 +742,7 @@ async fn waf_report(Query(r): Query<Range>) -> Result<Json<serde_json::Value>, A
         Json(serde_json::json!({
             "from": days.first(), "to": days.last(), "begun": begun(&days), "requests": count(&all), "blocked": count(&hits), "addresses": sum.addresses.count(),
             "series": series(&days, &all), "blocked_series": series(&days, &hits),
-            "reasons": ranked(&sum.status), "sites": ranked(&sum.clients), "ips": top(&sum.ips), "uris": top(&sum.uris),
+            "reasons": ranked(&sum.status), "sites": ranked(&sum.clients), "regions": ranked(&sum.regions), "geo": super::geo::dbs().is_some(), "ips": top_ips(&sum.ips), "uris": top(&sum.uris),
             "counting": settings().enabled,
         }))
     })
@@ -738,7 +764,7 @@ async fn log(Path(domain): Path<String>, Query(q): Query<LogQuery>) -> Result<Js
     let kind = q.kind.unwrap_or_default();
     blocking(move || {
         let hit = |f: &[&str]| want.is_empty() || f.iter().any(|x| x.to_lowercase().contains(&want));
-        let rows: Vec<serde_json::Value> = if kind == "slow" {
+        let mut rows: Vec<serde_json::Value> = if kind == "slow" {
             let text = super::tail_file(super::vhost::SLOW_LOG, 4 * 1024 * 1024);
             text.lines()
                 .rev()
@@ -763,6 +789,7 @@ async fn log(Path(domain): Path<String>, Query(q): Query<LogQuery>) -> Result<Js
                 .map(|r| serde_json::json!({ "time": r.time, "ip": r.ip, "method": r.method, "uri": r.uri, "status": r.status.to_string(), "bytes": r.bytes, "referer": r.referer, "ua": r.ua, "spider": spider(r.ua) }))
                 .collect()
         };
+        super::geo::mark(&mut rows, "ip");
         Json(serde_json::json!({ "rows": rows }))
     })
     .await

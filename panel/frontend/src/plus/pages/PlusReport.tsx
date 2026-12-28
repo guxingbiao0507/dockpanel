@@ -5,7 +5,7 @@ import { useServer } from "../../context/ServerContext";
 import { LINES } from "../listText";
 import ParsedInput from "../ParsedInput";
 import { Btn, Card, Field, Notice, Toggle, errText, inputCls, monoCls, useLoad } from "../ui";
-import { Rank, SpanPicker, Stats, TODAY, TabPage, Trend, banResult, bytes, linkCls, num, spanQuery, tdRow, thRow, type Span } from "../traffic";
+import { NoGeo, Rank, SpanPicker, Stats, TODAY, TabPage, Trend, banResult, bytes, linkCls, num, spanQuery, tdRow, thRow, type Span } from "../traffic";
 
 interface Totals { requests: number; pv: number; uv: number; ip: number; bytes: number; spider: number; errors: number }
 type SiteRow = Totals & { domain: string; qps: number; slow_secs: number };
@@ -13,14 +13,14 @@ interface Settings { enabled: boolean; keep_days: number; exclude_ips: string[] 
 interface Overview { totals: Totals; sites: SiteRow[]; settings: Settings }
 interface Point { t: string; requests: number; pv: number; bytes: number; spider: number; errors: number; uv?: number; ip?: number }
 interface Named { name: string; count: number }
-interface Top { name: string; requests: number; pv: number; bytes: number; errors: number }
+interface Top { name: string; geo?: string; requests: number; pv: number; bytes: number; errors: number }
 interface Report {
   begun: number | null; totals: Totals; prev: Totals; series: Point[]; prev_series: Point[]; days: { day: string; status: Record<string, number>; spiders: Record<string, number> }[];
-  status: Named[]; clients: Named[]; devices: Named[]; spiders: Named[]; refs: Named[]; ips: Top[]; uris: Top[]; active: number; qps: number; slow_secs: number; settings: Settings;
+  status: Named[]; clients: Named[]; devices: Named[]; spiders: Named[]; refs: Named[]; regions: Named[]; geo: boolean; ips: Top[]; uris: Top[]; active: number; qps: number; slow_secs: number; settings: Settings;
 }
-interface LogRow { time: string; ip: string; method: string; uri: string; status: string; bytes?: number; referer?: string; ua?: string; spider?: string | null; secs?: string; upstream?: string }
+interface LogRow { time: string; ip: string; geo?: string; method: string; uri: string; status: string; bytes?: number; referer?: string; ua?: string; spider?: string | null; secs?: string; upstream?: string }
 
-const TABS = [["sites", "网站列表"], ["overview", "概览"], ["ips", "访问 IP"], ["uris", "网址与来源"], ["spiders", "蜘蛛"], ["clients", "客户端"], ["status", "状态码"], ["logs", "访问日志"], ["slow", "慢请求"], ["settings", "设置"]].map(([key, label]) => ({ key, label }));
+const TABS = [["sites", "网站列表"], ["overview", "概览"], ["ips", "访问 IP"], ["regions", "地区"], ["uris", "网址与来源"], ["spiders", "蜘蛛"], ["clients", "客户端"], ["status", "状态码"], ["logs", "访问日志"], ["slow", "慢请求"], ["settings", "设置"]].map(([key, label]) => ({ key, label }));
 
 const HINT = {
   pv: "打开页面的次数：成功返回的网页请求，不含图片、样式、脚本和蜘蛛", uv: "按 IP 加浏览器区分的访客；人数多时有约 1% 的误差", ip: "打开过页面的不同 IP；数量多时有约 1% 的误差",
@@ -133,7 +133,8 @@ function Detail({ server, site, span, tab, onBan, busy }: { server: string | nul
         lines={[{ name: "本时段", values: values(d.series.slice(0, d.begun ?? undefined)) }, ...(compare ? [{ name: "上一时段", values: values(d.prev_series), dashed: true }] : [])]} />
     </>
   );
-  if (tab === "ips") return <TopTable rows={d.ips} head="IP" empty="这段时间没有访问" act={(ip) => <button className={linkCls} disabled={busy} onClick={() => onBan(ip)}>封禁 IP</button>} />;
+  if (tab === "regions") return <>{!d.geo && <NoGeo />}<Rank title="访客地区（按浏览量）" rows={d.regions} empty="这段时间没有地区数据" /><p className="text-sm text-dark-300">国内按省份，国外按国家。只统计下载归属地库之后的访问；IP 归属地是估计值，手机网络和代理可能不准。</p></>;
+  if (tab === "ips") return <TopTable geo={d.geo} rows={d.ips} head="IP" empty="这段时间没有访问" act={(ip) => <button className={linkCls} disabled={busy} onClick={() => onBan(ip)}>封禁 IP</button>} />;
   if (tab === "uris") return (
     <div className="grid grid-cols-1 xl:grid-cols-[2fr_1fr] gap-6">
       <section className="min-w-0"><h2 className="text-dark-50 font-semibold mb-2">网址（前 100）</h2><TopTable rows={d.uris} head="网址" empty="这段时间没有访问" /></section>
@@ -145,13 +146,13 @@ function Detail({ server, site, span, tab, onBan, busy }: { server: string | nul
   return <><Rank title="状态码" rows={d.status} empty="这段时间没有访问" /><ByDay days={d.days} pick="status" /></>;
 }
 
-function TopTable({ rows, head, empty, act }: { rows: Top[]; head: string; empty: string; act?: (n: string) => React.ReactNode }) {
+function TopTable({ rows, head, empty, act, geo }: { rows: Top[]; head: string; geo?: boolean; empty: string; act?: (n: string) => React.ReactNode }) {
   return (
     <div className="overflow-x-auto"><table className="w-full min-w-[34rem] text-sm">
-      <thead><tr className={thRow}><th>{head}</th><th>请求数</th><th>浏览量</th><th>流量</th><th>错误数</th>{act && <th className="text-right">操作</th>}</tr></thead>
+      <thead><tr className={thRow}><th>{head}</th>{geo && <th>归属地</th>}<th>请求数</th><th>浏览量</th><th>流量</th><th>错误数</th>{act && <th className="text-right">操作</th>}</tr></thead>
       <tbody>
-        {rows.map((r) => <tr key={r.name} className={tdRow}><td className="font-mono text-xs break-all">{r.name || "（空）"}</td><td>{num(r.requests)}</td><td>{num(r.pv)}</td><td className="whitespace-nowrap">{bytes(r.bytes)}</td><td>{num(r.errors)}</td>{act && <td className="text-right !pr-0">{act(r.name)}</td>}</tr>)}
-        {rows.length === 0 && <tr><td colSpan={6} className="py-6 text-center text-dark-300">{empty}</td></tr>}
+        {rows.map((r) => <tr key={r.name} className={tdRow}><td className="font-mono text-xs break-all">{r.name || "（空）"}</td>{geo && <td>{r.geo || "—"}</td>}<td>{num(r.requests)}</td><td>{num(r.pv)}</td><td className="whitespace-nowrap">{bytes(r.bytes)}</td><td>{num(r.errors)}</td>{act && <td className="text-right !pr-0">{act(r.name)}</td>}</tr>)}
+        {rows.length === 0 && <tr><td colSpan={7} className="py-6 text-center text-dark-300">{empty}</td></tr>}
       </tbody>
     </table></div>
   );
@@ -196,7 +197,7 @@ function Logs({ server, site, slow, onBan, busy, act, secs, reload }: {
         <tbody>
           {(r.data?.rows ?? []).map((x, i) => (
             <tr key={i} className={tdRow}>
-              <td className="whitespace-nowrap">{slow ? x.time.slice(0, 19).replace("T", " ") : x.time.split(" ")[0]}</td><td className="font-mono">{x.ip}</td>
+              <td className="whitespace-nowrap">{slow ? x.time.slice(0, 19).replace("T", " ") : x.time.split(" ")[0]}</td><td><span className="font-mono">{x.ip}</span>{x.geo && <div className="text-xs text-dark-300">{x.geo}</div>}</td>
               <td className="font-mono text-xs max-w-md truncate" title={x.uri}>{x.method} {x.uri}</td><td className={+x.status >= 400 ? "text-danger-400" : ""}>{x.status}</td>
               {slow ? <><td>{x.secs} 秒</td><td>{x.upstream && x.upstream !== "-" ? `${x.upstream} 秒` : "—"}</td></> : <td className="whitespace-nowrap">{bytes(x.bytes)}</td>}
               <td className="text-right space-x-3 whitespace-nowrap !pr-0"><button className={linkCls} disabled={busy} onClick={() => onBan(x.ip)}>封禁 IP</button>{!slow && <button className={linkCls} onClick={() => setOpen(x)}>详情</button>}</td>
@@ -208,7 +209,7 @@ function Logs({ server, site, slow, onBan, busy, act, secs, reload }: {
       <p className="text-sm text-dark-300">最多显示最近 300 条{slow ? "" : "，来自当前的访问日志"}。</p>
       {open && <Card dialog={() => setOpen(null)} title="请求详情" actions={<Btn kind="ghost" onClick={() => setOpen(null)}>关闭</Btn>}>
         <dl className="text-sm space-y-2">
-          {([["时间", open.time], ["IP", open.ip], ["请求", `${open.method} ${open.uri}`], ["返回状态", open.status], ["来源", open.referer || "-"], ["User-Agent", open.ua || "-"], ["蜘蛛", open.spider || "不是"]] as const).map(([k, v]) => (
+          {([["时间", open.time], ["IP", open.geo ? `${open.ip}（${open.geo}）` : open.ip], ["请求", `${open.method} ${open.uri}`], ["返回状态", open.status], ["来源", open.referer || "-"], ["User-Agent", open.ua || "-"], ["蜘蛛", open.spider || "不是"]] as const).map(([k, v]) => (
             <div key={k} className="flex gap-3"><dt className="w-24 shrink-0 text-dark-300">{k}</dt><dd className="text-dark-50 break-all">{v}</dd></div>
           ))}
         </dl>

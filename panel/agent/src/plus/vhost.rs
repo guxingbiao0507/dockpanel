@@ -112,6 +112,8 @@ pub struct Waf {
     pub hotlink_exts: Vec<String>,
     pub hotlink_allow: Vec<String>,
     pub hotlink_allow_empty: bool,
+    /// Visitors from everywhere, whatever the shared region rule says.
+    pub no_region: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -499,6 +501,9 @@ fn render_waf(domain: &str, w: &Waf, has_limit_req_status: bool, p: &mut Parts) 
     p.head.push("    if ($dpp_guri) { set $dpp_reason $dpp_guri; }".into());
     p.head.push(format!("    if ($dpp_ua_{s}) {{ set $dpp_reason \"ua\"; }}"));
     p.head.push(format!("    if ($dpp_uri_{s}) {{ set $dpp_reason \"uri\"; }}"));
+    if !w.no_region {
+        p.head.push("    if ($dpp_region) { set $dpp_reason \"region\"; }".into());
+    }
     p.head.push("    if ($dpp_guw) { set $dpp_reason \"\"; }".into());
     p.head.push(format!("    if ($dpp_ip_{s}) {{ set $dpp_reason \"ip\"; }}"));
     if !w.hotlink_exts.is_empty() {

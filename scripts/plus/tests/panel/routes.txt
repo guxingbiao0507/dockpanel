@@ -58,6 +58,9 @@ GET /api/plus/sites/{id}/vhost
 PUT /api/plus/sites/{id}/vhost
 POST /api/plus/sites/{id}/vhost/preview
 GET /api/plus/vhosts
+GET /api/plus/geo
+GET /api/plus/geo/lookup
+POST /api/plus/geo/download
 GET /api/plus/waf
 PUT /api/plus/waf
 POST /api/plus/waf/ip/{action}

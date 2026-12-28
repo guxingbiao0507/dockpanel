@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../../api";
 import ConfirmDialog from "../../components/ConfirmDialog";
@@ -6,24 +6,26 @@ import { useServer } from "../../context/ServerContext";
 import { LINES } from "../listText";
 import ParsedInput from "../ParsedInput";
 import { Btn, Card, Field, Notice, Toggle, errText, inputCls, monoCls, useLoad } from "../ui";
-import { Rank, SpanPicker, Stats, TODAY, TabPage, Trend, banResult, linkCls, num, spanQuery, tdRow, thRow } from "../traffic";
+import { Rank, SpanPicker, Stats, TODAY, TabPage, Trend, banResult, bytes, linkCls, num, spanQuery, tdRow, thRow } from "../traffic";
 
 interface Global {
   enabled: boolean; sqli: boolean; xss: boolean; traversal: boolean; sensitive: boolean; scanner: boolean;
   ip_white: string[]; ip_black: string[]; ua_black: string[]; uri_black: string[]; uri_white: string[]; alert_hits: number;
+  region_mode: "off" | "allow" | "deny"; region_list: string[];
 }
-interface SiteRow { domain: string; enabled: boolean; cc_rate: number; cc_burst: number }
-interface Item { name: string; requests: number }
+interface Geo { ready: boolean; size: number; made: number | null; running: boolean; fetched: number; error: string; dir: string; provinces: string[]; mainland: string; countries: { code: string; name: string }[] }
+interface SiteRow { domain: string; enabled: boolean; cc_rate: number; cc_burst: number; region: boolean }
+interface Item { name: string; geo?: string; requests: number }
 interface Point { t: string; requests: number }
 interface Report {
   requests: number; blocked: number; addresses: number; counting: boolean; begun: number | null; series: Point[]; blocked_series: Point[];
-  reasons: { name: string; count: number }[]; sites: { name: string; count: number }[]; ips: Item[]; uris: Item[];
+  reasons: { name: string; count: number }[]; sites: { name: string; count: number }[]; ips: Item[]; uris: Item[]; regions: { name: string; count: number }[]; geo: boolean;
 }
-interface Hit { time: string; ip: string; host: string; site: string; method: string; uri: string; status: string; reason: string; ua: string }
+interface Hit { time: string; ip: string; geo?: string; host: string; site: string; method: string; uri: string; status: string; reason: string; ua: string }
 
 const REASON: Record<string, string> = {
   cc: "访问太频繁（CC）", ip: "IP 黑名单", ua: "User-Agent 规则", uri: "URL 规则", hotlink: "盗链", "php-dir": "禁止执行 PHP 的目录",
-  sqli: "SQL 注入", xss: "跨站脚本（XSS）", traversal: "目录穿越", sensitive: "敏感文件", scanner: "扫描工具",
+  sqli: "SQL 注入", xss: "跨站脚本（XSS）", traversal: "目录穿越", sensitive: "敏感文件", scanner: "扫描工具", region: "地区限制",
 };
 const reason = (r: string) => REASON[r] ?? r;
 
@@ -35,7 +37,7 @@ const RULES: [keyof Pick<Global, "sqli" | "xss" | "traversal" | "sensitive" | "s
   ["scanner", "扫描工具", "拦截自称 sqlmap、nikto、nuclei 等扫描器的访问"],
 ];
 
-const TABS = [["overview", "概览"], ["sites", "网站防护"], ["events", "拦截记录"], ["lists", "黑白名单"], ["rules", "全局规则"]].map(([key, label]) => ({ key, label }));
+const TABS = [["overview", "概览"], ["sites", "网站防护"], ["events", "拦截记录"], ["lists", "黑白名单"], ["region", "地区限制"], ["rules", "全局规则"]].map(([key, label]) => ({ key, label }));
 
 export default function PlusWaf() {
   const { activeServerId } = useServer();
@@ -72,6 +74,7 @@ export default function PlusWaf() {
       {tab === "sites" && <Sites rows={waf.data?.sites} busy={busy} set={site} />}
       {tab === "events" && <Events server={activeServerId} sites={waf.data?.sites ?? []} onBan={ban} busy={busy} />}
       {tab === "lists" && g && <Lists key={JSON.stringify(g)} g={g} busy={busy} save={(n) => store(n, "黑白名单已保存并生效。")} />}
+      {tab === "region" && g && <Region server={activeServerId} g={g} sites={waf.data!.sites} busy={busy} act={act} save={(n) => store(n, n.region_mode === "off" ? "地区限制已关闭。" : "地区限制已保存并生效。")} set={site} />}
       {tab === "rules" && g && <Rules key={JSON.stringify(g)} g={g} busy={busy} save={(n) => store(n, "规则已保存并生效。")} />}
       {confirmOff && g && <ConfirmDialog label="关闭防火墙？这台服务器上所有网站的频率限制、黑名单和攻击规则都会立即停用，直到重新开启。各网站自己的设置不会丢。" confirmLabel="关闭防火墙"
         onCancel={() => setConfirmOff(false)} onConfirm={() => { setConfirmOff(false); void store({ ...g, enabled: false }, "防火墙已关闭。"); }} />}
@@ -97,7 +100,8 @@ function Overview({ server, onBan, busy }: { server: string | null | undefined; 
         <Trend label="拦截趋势" x={d.blocked_series.map((p) => p.t)} lines={[{ name: "拦截次数", values: d.blocked_series.slice(0, d.begun ?? undefined).map((p) => p.requests) }]} />
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <Rank title="拦截类型" rows={d.reasons} name={reason} empty="这段时间没有拦截" />
-          <Rank title="攻击来源 IP" rows={rows(d.ips)} empty="这段时间没有拦截" action={(ip) => <button className={linkCls} disabled={busy} onClick={() => onBan(ip)}>封禁</button>} />
+          <Rank title="攻击来源 IP" rows={rows(d.ips)} name={(ip) => { const from = d.ips.find((i) => i.name === ip)?.geo; return from ? `${ip}（${from}）` : ip; }} empty="这段时间没有拦截" action={(ip) => <button className={linkCls} disabled={busy} onClick={() => onBan(ip)}>封禁</button>} />
+          {d.geo && <Rank title="攻击来源地区" rows={d.regions.slice(0, 20)} empty="这段时间没有拦截" />}
           <Rank title="被攻击的网站" rows={d.sites} empty="这段时间没有拦截" />
           <Rank title="被攻击的网址" rows={rows(d.uris)} empty="这段时间没有拦截" />
         </div>
@@ -170,7 +174,7 @@ function Events({ server, sites, onBan, busy }: { server: string | null | undefi
         <tbody>
           {(r.data?.rows ?? []).map((h, i) => (
             <tr key={i} className={tdRow}>
-              <td className="whitespace-nowrap">{h.time.slice(0, 19).replace("T", " ")}</td><td className="font-mono">{h.ip}</td><td className="font-mono">{h.host}</td><td className="whitespace-nowrap">{reason(h.reason)}</td>
+              <td className="whitespace-nowrap">{h.time.slice(0, 19).replace("T", " ")}</td><td><span className="font-mono">{h.ip}</span>{h.geo && <div className="text-xs text-dark-300">{h.geo}</div>}</td><td className="font-mono">{h.host}</td><td className="whitespace-nowrap">{reason(h.reason)}</td>
               <td className="font-mono text-xs max-w-xs truncate" title={h.uri}>{h.method} {h.uri}</td><td>{h.status}</td>
               <td className="text-right space-x-3 whitespace-nowrap !pr-0"><button className={linkCls} disabled={busy} onClick={() => onBan(h.ip)}>封禁 IP</button><button className={linkCls} onClick={() => setOpen(h)}>详情</button></td>
             </tr>
@@ -181,7 +185,7 @@ function Events({ server, sites, onBan, busy }: { server: string | null | undefi
       <p className="text-sm text-dark-300">最多显示最近 300 条；更早的记录按天统计在「概览」里。</p>
       {open && <Card dialog={() => setOpen(null)} title="拦截详情" actions={<Btn kind="ghost" onClick={() => setOpen(null)}>关闭</Btn>}>
         <dl className="text-sm space-y-2">
-          {([["时间", open.time], ["来源 IP", open.ip], ["访问的域名", open.host], ["所属网站", open.site], ["拦截类型", reason(open.reason)], ["请求", `${open.method} ${open.uri}`], ["返回状态", open.status], ["User-Agent", open.ua || "（空）"]] as const).map(([k, v]) => (
+          {([["时间", open.time], ["来源 IP", open.geo ? `${open.ip}（${open.geo}）` : open.ip], ["访问的域名", open.host], ["所属网站", open.site], ["拦截类型", reason(open.reason)], ["请求", `${open.method} ${open.uri}`], ["返回状态", open.status], ["User-Agent", open.ua || "（空）"]] as const).map(([k, v]) => (
             <div key={k} className="flex gap-3"><dt className="w-24 shrink-0 text-dark-300">{k}</dt><dd className="text-dark-50 break-all">{v}</dd></div>
           ))}
         </dl>
@@ -202,9 +206,86 @@ function Lists({ g, busy, save }: { g: Global; busy: boolean; save: (g: Global) 
         {box("ip_white", "IP 白名单", "优先级最高：名单里的 IP 不受任何规则和频率限制")}
         {box("ua_black", "User-Agent 黑名单", "每行一条正则，不区分大小写")}
         {box("uri_black", "URL 黑名单", "每行一条正则，匹配整个网址（含 ? 后面的参数）")}
-        {box("uri_white", "URL 白名单", "每行一个路径开头，例如 /api/callback；这些路径不受 URL、User-Agent 和攻击规则限制，IP 黑名单和频率限制仍有效")}
+        {box("uri_white", "URL 白名单", "每行一个路径开头，例如 /api/callback；这些路径不受 URL、User-Agent、攻击规则和地区限制，IP 黑名单和频率限制仍有效")}
       </div>
       <div className="flex items-center gap-3"><Btn disabled={busy} onClick={() => void save(v)}>保存</Btn><span className="text-sm text-dark-300">对所有开启防护的网站立即生效；保存前会先经过 nginx 检查，不通过则不改动。</span></div>
+    </>
+  );
+}
+
+function Region({ server, g, sites, busy, act, save, set }: {
+  server: string | null | undefined; g: Global; sites: SiteRow[]; busy: boolean; act: (fn: () => Promise<string>) => Promise<boolean>;
+  save: (g: Global) => Promise<boolean>; set: (d: string, body: object, done: string) => Promise<boolean>;
+}) {
+  const geo = useLoad(() => api.get<Geo>("/plus/geo"), [server]);
+  const d = geo.data;
+  const [mode, setMode] = useState(g.region_mode);
+  const [list, setList] = useState(g.region_list);
+  const [q, setQ] = useState("");
+  const [ip, setIp] = useState("");
+  const [found, setFound] = useState("");
+  const [confirm, setConfirm] = useState(false);
+  const running = d?.running;
+  const reload = geo.reload;
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => void reload(), 3000);
+    return () => clearInterval(t);
+  }, [running, reload]);
+  if (geo.error) return <Notice kind="error">{geo.error}</Notice>;
+  if (!d) return <p className="text-dark-300 text-sm">加载中…</p>;
+
+  const name = (k: string) => (k === d.mainland ? "中国（不含港澳台）" : k.startsWith("CN-") ? k.slice(3) : d.countries.find((c) => c.code === k)?.name ?? k);
+  const flip = (k: string) => setList(list.includes(k) ? list.filter((x) => x !== k) : [...list, k]);
+  const want = q.trim().toLowerCase();
+  const all = [d.mainland, ...d.countries.map((c) => c.code)];
+  const hits = all.filter((k) => !want || name(k).toLowerCase().includes(want) || k.toLowerCase() === want);
+  const chip = (k: string) => (
+    <button key={k} type="button" aria-pressed={list.includes(k)} onClick={() => flip(k)}
+      className={`px-2.5 py-1 rounded border text-sm ${list.includes(k) ? "border-rust-500 bg-rust-500/15 text-rust-400" : "border-dark-600 text-dark-200 hover:text-dark-50"}`}>{name(k)}</button>
+  );
+  const names = list.map(name).join("、");
+  const next: Global = { ...g, region_mode: mode, region_list: list };
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-4 rounded-lg border border-dark-600 px-4 py-3">
+        <b className="text-dark-50">IP 归属地库</b>
+        <span className="text-sm text-dark-200">{d.running ? `正在下载，已完成 ${bytes(d.fetched)}（共约 48 MB）` : d.ready ? `已安装 · ${bytes(d.size)}${d.made ? ` · 数据日期 ${new Date(d.made * 1000).toLocaleDateString("zh-CN")}` : ""}` : "未安装。下载后才能显示归属地和按地区限制，约 48 MB"}</span>
+        <span className="flex-1" />
+        <Btn kind={d.ready ? "ghost" : "primary"} disabled={busy || d.running} onClick={() => void act(async () => { await api.post("/plus/geo/download"); await geo.reload(); return "已开始下载，可以离开本页。"; })}>{d.running ? "下载中…" : d.ready ? "更新" : "下载"}</Btn>
+      </div>
+      {d.error && !d.running && <Notice kind="error">{d.error}</Notice>}
+      {d.ready && (
+        <form className="flex flex-wrap items-center gap-2" onSubmit={async (e) => { e.preventDefault(); try { const r = await api.get<{ geo: string }>(`/plus/geo/lookup?ip=${encodeURIComponent(ip.trim())}`); setFound(r.geo || "没有归属地（内网或保留地址）"); } catch (x) { setFound(errText(x)); } }}>
+          <input aria-label="查询 IP" className={inputCls.replace("w-full ", "") + " w-64"} placeholder="查询一个 IP 的归属地" value={ip} onChange={(e) => { setIp(e.target.value); setFound(""); }} />
+          <Btn kind="ghost" type="submit" disabled={!ip.trim()}>查询</Btn><span className="text-sm text-dark-100">{found}</span>
+        </form>
+      )}
+      <div role="radiogroup" aria-label="限制方式" className="flex flex-wrap gap-5 text-sm text-dark-100">
+        {([["off", "不限制"], ["allow", "只允许选中的地区访问"], ["deny", "禁止选中的地区访问"]] as const).map(([k, label]) => (
+          <label key={k} className="flex items-center gap-1.5 cursor-pointer"><input type="radio" name="region-mode" className="accent-rust-500" disabled={k !== "off" && !d.ready} checked={mode === k} onChange={() => setMode(k)} />{label}</label>
+        ))}
+      </div>
+      {mode !== "off" && <>
+        <p className="text-sm text-dark-200">已选 {list.length} 个：{names || "还没有选"}{list.length > 0 && <button type="button" className={linkCls + " ml-3"} onClick={() => setList([])}>清空</button>}</p>
+        <section><h2 className="text-dark-50 font-semibold mb-2">国家和地区</h2>
+          <input aria-label="搜索国家" className={inputCls + " max-w-xs mb-2"} placeholder="搜索国家名称或代码，例如 美国、US" value={q} onChange={(e) => setQ(e.target.value)} />
+          <div className="flex flex-wrap gap-2">{hits.slice(0, want ? 60 : 18).map(chip)}{hits.length === 0 && <span className="text-sm text-dark-300">没有找到</span>}{!want && <span className="text-sm text-dark-300 self-center">其他国家请搜索</span>}</div></section>
+        <section><h2 className="text-dark-50 font-semibold mb-2">中国各省份</h2><div className="flex flex-wrap gap-2">{d.provinces.map((p) => chip(`CN-${p}`))}</div></section>
+      </>}
+      <div className="flex items-center gap-3"><Btn disabled={busy || (mode !== "off" && list.length === 0)} onClick={() => (mode === "off" ? void save(next) : setConfirm(true))}>保存</Btn><span className="text-sm text-dark-300">只对开启了防护的网站生效</span></div>
+      {g.region_mode !== "off" && sites.some((s) => s.enabled) && (
+        <section><h2 className="text-dark-50 font-semibold mb-2">对哪些网站生效</h2>
+          <div className="flex flex-wrap gap-x-6 gap-y-2">{sites.filter((s) => s.enabled).map((s) => <Toggle key={s.domain} checked={s.region} label={s.domain} onChange={(v) => { if (!busy) void set(s.domain, { region: v }, `${s.domain} ${v ? "已启用" : "不再使用"}地区限制。`); }} />)}</div></section>
+      )}
+      <ul className="text-sm text-dark-300 list-disc pl-5 space-y-1">
+        <li>IP 归属地是估计值，手机网络、代理和跨省线路可能判断不准；被误拦的访客可以加进 IP 白名单。</li>
+        <li>只允许国内访问时，谷歌、必应等国外搜索引擎的蜘蛛也会被拦住，国外支付的回调地址请加进 URL 白名单。</li>
+        <li>内网地址、本面板自己的节点和证书签发的验证请求始终放行。</li>
+        <li>网站前面有其他公司的 CDN、又没有配置真实 IP 时，看到的是 CDN 的地址，不要开启。</li>
+        <li>服务器连不上 GitHub 时，可以手动把两个 .xdb 文件放到 {d.dir}。数据来自 <a className={linkCls} href="https://github.com/lionsoul2014/ip2region" target="_blank" rel="noreferrer">ip2region</a>。</li>
+      </ul>
+      {confirm && <ConfirmDialog label={`${mode === "allow" ? "只允许以下地区访问，其他地区全部拦截" : "禁止以下地区访问"}：${names}。对所有开启防护的网站立即生效。`} confirmLabel="保存并生效" onCancel={() => setConfirm(false)} onConfirm={() => { setConfirm(false); void save(next); }} />}
     </>
   );
 }

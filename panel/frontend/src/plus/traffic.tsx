@@ -1,7 +1,8 @@
 import { useId, useState, type ReactNode } from "react";
 import { BtPage, BtTabs } from "./bt/kit";
 import { getUiMode } from "./bt/mode";
-import { Page, inputCls } from "./ui";
+import { Link } from "react-router-dom";
+import { Notice, Page, inputCls } from "./ui";
 
 /** 「Nginx 防火墙」和「网站监控报表」共用的零件：带页签的页面、日期选择、曲线、排行表。 */
 
@@ -168,6 +169,11 @@ export function Rank({ title, rows, empty, name = (s) => s, action }: { title: s
       )}
     </section>
   );
+}
+
+/** 还没有归属地库时，说明去哪里下载 */
+export function NoGeo() {
+  return <Notice kind="info">还没有下载 IP 归属地库，看不到访客来自哪里。<Link className={linkCls} to="/plus/waf?tab=region">去下载</Link></Notice>;
 }
 
 export const thRow = "text-left text-dark-300 border-b border-dark-600 [&>th]:py-2 [&>th]:pr-4 [&>th]:whitespace-nowrap";

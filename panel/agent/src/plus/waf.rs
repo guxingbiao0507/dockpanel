@@ -25,7 +25,21 @@ use crate::routes::{is_valid_domain, AppState};
 use crate::services::nginx as upstream;
 
 const CONF: &str = "/etc/nginx/conf.d/dpplus-waf.conf";
+/// Which addresses are in the listed regions. Tens of thousands of lines at
+/// times, and only there while the region rule is on.
+const REGION: &str = "/etc/nginx/conf.d/dpplus-region.conf";
 pub const LOG: &str = "/var/log/nginx/dpplus-waf.log";
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RegionMode {
+    #[default]
+    Off,
+    /// Only visitors from the listed regions.
+    Allow,
+    /// Everybody but them.
+    Deny,
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -46,6 +60,9 @@ pub struct Global {
     /// Raise an alert once this many requests were stopped within
     /// [`ALERT_MINUTES`]. 0: never.
     pub alert_hits: u32,
+    pub region_mode: RegionMode,
+    /// See [`super::geo::is_region`].
+    pub region_list: Vec<String>,
 }
 
 const ALERT_MINUTES: i64 = 10;
@@ -65,6 +82,8 @@ impl Default for Global {
             uri_black: Vec::new(),
             uri_white: Vec::new(),
             alert_hits: 500,
+            region_mode: RegionMode::Off,
+            region_list: Vec::new(),
         }
     }
 }
@@ -116,6 +135,12 @@ fn validate(g: &Global) -> Result<(), String> {
             return Err(format!("网段范围太大，会影响几乎所有访客：{ip}"));
         }
     }
+    if let Some(k) = g.region_list.iter().find(|k| !super::geo::is_region(k)) {
+        return Err(format!("没有这个地区：{k}"));
+    }
+    if g.region_mode != RegionMode::Off && g.region_list.is_empty() {
+        return Err("开启地区限制时至少要选一个地区".into());
+    }
     if g.alert_hits != 0 && !(20..=20_000).contains(&g.alert_hits) {
         return Err("攻击告警的次数应为 20 到 20000，0 表示不告警".into());
     }
@@ -137,7 +162,27 @@ fn validate(g: &Global) -> Result<(), String> {
     Ok(())
 }
 
-fn render(g: &Global) -> String {
+/// Requests that no region rule turns away: from inside, from this panel's own
+/// nodes, and certificate checks, which come from all over the world.
+fn region_rule(g: &Global, own: &[String]) -> String {
+    let blocked = match g.region_mode {
+        RegionMode::Off => return "map $uri $dpp_region { default 0; }\n".into(),
+        RegionMode::Allow => "00",
+        RegionMode::Deny => "10",
+    };
+    let mut s = String::from("geo $dpp_lan {\n    default 0;\n");
+    let inside = ["10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7", "fe80::/10"];
+    for net in inside.into_iter().chain(own.iter().map(String::as_str)).collect::<std::collections::BTreeSet<_>>() {
+        s.push_str(&format!("    {net} 1;\n"));
+    }
+    s.push_str(&format!("}}\nmap \"$dpp_in$dpp_lan:$uri\" $dpp_region {{\n    default 0;\n    \"~^{blocked}:(?!/\\.well-known/acme-challenge/)\" 1;\n}}\n"));
+    s
+}
+
+/// `own`: addresses of this server and of the panel's own nodes. `None`: the
+/// file with the regions is missing, and nginx would not start with a rule that
+/// needs it.
+fn render(g: &Global, own: Option<&[String]>) -> String {
     let mut s = String::from("# DockPanel Plus — managed by the panel, do not edit. Firewall rules shared by all sites.\n");
     s.push_str(&format!("geo $dpp_on {{ default {}; }}\n", u8::from(g.enabled)));
     for (var, items) in [("dpp_gw", &g.ip_white), ("dpp_gb", &g.ip_black)] {
@@ -167,6 +212,10 @@ fn render(g: &Global) -> String {
         }
         s.push_str("}\n");
     }
+    s.push_str(&match own {
+        Some(own) => region_rule(g, own),
+        None => region_rule(&Global::default(), &[]),
+    });
     s.push_str("map $uri $dpp_guw {\n    default 0;\n");
     for p in &g.uri_white {
         s.push_str(&format!("    \"~^{}\" 1;\n", p.replace('.', "\\.")));
@@ -177,8 +226,40 @@ fn render(g: &Global) -> String {
 
 static CHANGING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// This server's addresses and those of the nodes in front of it.
+async fn own() -> Vec<String> {
+    let here = super::run("hostname", &["-I"], 10).await.unwrap_or_default();
+    let here = here.split_whitespace().filter(|a| a.parse::<std::net::IpAddr>().is_ok()).map(str::to_string);
+    super::realip::trusted().iter().map(|a| a.to_string()).chain(here).collect()
+}
+
+fn has_regions() -> bool {
+    std::path::Path::new(REGION).exists()
+}
+
 async fn install(g: &Global) -> Result<(), String> {
-    super::install_nginx(CONF, &render(g), &super::CertPair::put("", "", "", "")?).await
+    let own = if g.region_mode != RegionMode::Off && has_regions() { Some(own().await) } else { None };
+    super::install_nginx(CONF, &render(g, own.as_deref()), &super::CertPair::put("", "", "", "")?).await
+}
+
+/// Write down which addresses the listed regions have.
+async fn install_regions(g: &Global) -> Result<(), String> {
+    let keys = g.region_list.clone();
+    let text = tokio::task::spawn_blocking(move || super::geo::render(&keys)).await.map_err(|e| e.to_string())??;
+    super::install_nginx(REGION, &text, &super::CertPair::put("", "", "", "")?).await
+}
+
+/// Both files, in the order in which each step leaves nginx with a configuration
+/// that works: the regions before the rule that needs them, and gone after it.
+async fn install_all(g: &Global) -> Result<(), String> {
+    if g.region_mode != RegionMode::Off {
+        install_regions(g).await?;
+    }
+    install(g).await?;
+    if g.region_mode == RegionMode::Off {
+        let _ = std::fs::remove_file(REGION);
+    }
+    Ok(())
 }
 
 /// The sites' firewall lines name the variables this file sets: nginx would not
@@ -186,7 +267,7 @@ async fn install(g: &Global) -> Result<(), String> {
 pub fn ensure() {
     if !std::path::Path::new(CONF).exists() {
         let g = load().unwrap_or_default();
-        if let Err(e) = super::write_atomic(CONF, render(&g).as_bytes(), 0o644) {
+        if let Err(e) = super::write_atomic(CONF, render(&g, has_regions().then_some(&[])).as_bytes(), 0o644) {
             tracing::error!("plus: the shared firewall rules could not be written: {e}");
         }
     }
@@ -198,8 +279,12 @@ pub async fn refresh() {
     ensure();
     match load() {
         Ok(g) => {
-            if let Err(e) = install(&g).await {
+            if let Err(e) = install_all(&g).await {
                 tracing::warn!("plus: could not refresh the shared firewall rules: {e}");
+                // Without the regions everything else still holds.
+                if let Err(e) = install(&g).await {
+                    tracing::warn!("plus: could not refresh the shared firewall rules: {e}");
+                }
             }
         }
         Err(e) => tracing::error!("plus: {e}"),
@@ -213,9 +298,11 @@ async fn change(f: impl FnOnce(&mut Global) -> Result<(), String>) -> Result<Glo
     let mut new = old.clone();
     f(&mut new).map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
     validate(&new).map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
-    install(&new).await.map_err(bad)?;
-    if let Err(e) = save(&new) {
-        let _ = install(&old).await;
+    let on = new.region_mode != RegionMode::Off;
+    let regions = (old.region_mode, &old.region_list) != (new.region_mode, &new.region_list) || (on && super::geo::newer_than(REGION));
+    let done = if regions { install_all(&new).await } else { install(&new).await };
+    if let Err(e) = done.and_then(|()| save(&new)) {
+        let _ = if regions { install_all(&old).await } else { install(&old).await };
         return Err(bad(e));
     }
     Ok(new)
@@ -233,7 +320,7 @@ fn sites() -> Vec<serde_json::Value> {
         .into_iter()
         .map(|d| {
             let c = vhost::load(&d).unwrap_or_default();
-            serde_json::json!({ "domain": d, "enabled": c.waf.enabled, "cc_rate": c.waf.cc_rate, "cc_burst": c.waf.cc_burst, "slow_secs": c.slow_secs })
+            serde_json::json!({ "domain": d, "enabled": c.waf.enabled, "cc_rate": c.waf.cc_rate, "cc_burst": c.waf.cc_burst, "slow_secs": c.slow_secs, "region": !c.waf.no_region })
         })
         .collect()
 }
@@ -296,6 +383,7 @@ struct SiteSwitch {
     cc_rate: Option<u32>,
     cc_burst: Option<u32>,
     slow_secs: Option<u32>,
+    region: Option<bool>,
 }
 
 /// The switches of one site, leaving every other setting of it as it is.
@@ -307,6 +395,7 @@ async fn site(Path(domain): Path<String>, Json(b): Json<SiteSwitch>) -> Result<J
         c.waf.enabled = b.enabled.unwrap_or(c.waf.enabled);
         c.waf.cc_rate = b.cc_rate.unwrap_or(c.waf.cc_rate);
         c.waf.cc_burst = b.cc_burst.unwrap_or(c.waf.cc_burst);
+        c.waf.no_region = b.region.map_or(c.waf.no_region, |r| !r);
         c.slow_secs = b.slow_secs.unwrap_or(c.slow_secs);
     })
     .await
@@ -342,6 +431,7 @@ async fn log(Query(q): Query<LogQuery>) -> Json<serde_json::Value> {
             break;
         }
     }
+    super::geo::mark(&mut rows, "ip");
     Json(serde_json::json!({ "rows": rows }))
 }
 
@@ -397,10 +487,12 @@ async fn attack() -> Result<Json<serde_json::Value>, ApiErr> {
             break;
         }
     }
+    let mut ips = top(r.ips);
+    super::geo::mark(&mut ips, "name");
     Ok(Json(serde_json::json!({
         "limit": limit, "minutes": ALERT_MINUTES, "blocked": r.blocked, "more": r.more,
         "attack": limit > 0 && (r.more || r.blocked >= limit), "calm": !r.more && r.blocked * 2 < limit,
-        "ips": top(r.ips), "sites": top(r.sites), "reasons": top(r.reasons),
+        "ips": ips, "sites": top(r.sites), "reasons": top(r.reasons),
     })))
 }
 
@@ -447,17 +539,28 @@ mod tests {
     fn the_shared_file_always_sets_every_variable_the_sites_read() {
         let all = Global { sqli: true, xss: true, traversal: true, sensitive: true, scanner: true, ip_black: vec!["1.2.3.4".into(), "1.2.3.4".into()], uri_white: vec!["/api/v1.0".into()], uri_black: vec!["/old$".into()], ..Default::default() };
         for g in [Global::default(), all.clone()] {
-            let t = render(&g);
+            let t = render(&g, Some(&["203.0.113.9".into()]));
             crate::plus::ngx::scan(&t).expect("balanced");
-            for v in ["$dpp_on {", "$dpp_gw {", "$dpp_gb {", "$dpp_guri {", "$dpp_gua {", "$dpp_guw {"] {
+            for v in ["$dpp_on {", "$dpp_gw {", "$dpp_gb {", "$dpp_guri {", "$dpp_gua {", "$dpp_guw {", "$dpp_region {"] {
                 assert_eq!(t.matches(v).count(), 1, "{v}\n{t}");
             }
         }
-        let t = render(&all);
+        for (mode, blocked) in [(RegionMode::Allow, "\"~^00:"), (RegionMode::Deny, "\"~^10:")] {
+            let g = Global { region_mode: mode, region_list: vec!["CN".into()], ..Default::default() };
+            assert!(validate(&g).is_ok());
+            let t = render(&g, Some(&["203.0.113.9".into(), "10.0.0.0/8".into()]));
+            crate::plus::ngx::scan(&t).expect("balanced");
+            assert!(t.contains(blocked) && t.contains("    203.0.113.9 1;\n"), "{t}");
+            assert_eq!(t.matches("10.0.0.0/8 1;").count(), 1);
+            assert!(!render(&g, None).contains("$dpp_in"), "nothing refers to a file that is not there");
+        }
+        assert!(validate(&Global { region_mode: RegionMode::Allow, ..Default::default() }).is_err());
+        assert!(validate(&Global { region_list: vec!["XX".into()], ..Default::default() }).is_err());
+        let t = render(&all, None);
         assert_eq!(t.matches("1.2.3.4 1;").count(), 1);
         assert!(t.contains("\"~^/api/v1\\.0\" 1;"));
         assert!(!t.contains("unionS"), "every separator is spelled out");
-        assert!(render(&Global { enabled: false, ..Default::default() }).contains("$dpp_on { default 0; }"));
+        assert!(render(&Global { enabled: false, ..Default::default() }, None).contains("$dpp_on { default 0; }"));
     }
 
     #[test]

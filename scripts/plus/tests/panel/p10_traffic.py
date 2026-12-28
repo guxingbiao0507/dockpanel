@@ -20,6 +20,9 @@ c, r = call('GET', '/api/plus/waf/report?days=1'); ck('拦截报表', c == 200 a
 c, r = call('GET', '/api/plus/monitor?days=7'); ck('报表总览', c == 200 and 'pv' in r['totals'], r)
 c, r = call('GET', f'/api/plus/monitor/site/{D}?days=1&back=1'); ck('单个网站的昨日报表', c == 200 and r['from'] == r['to'], r)
 c, r = call('GET', f'/api/plus/monitor/site/{D}/log?q=a%26limit%3D1&limit=5'); ck('搜索内容原样传到节点', c == 200 and isinstance(r.get('rows'), list), r)
+c, r = call('GET', '/api/plus/geo'); ck('归属地库的状态和地区列表', c == 200 and len(r['provinces']) == 34 and len(r['countries']) > 200, str(r)[:300])
+c, r = call('GET', '/api/plus/geo/lookup?ip=8.8.8.8'); ck('查询 IP 归属地', c == 200 and '美国' in r['geo'] or c == 409, (c, r))
+c, r = call('PUT', '/api/plus/waf', {**before, 'region_mode': 'deny', 'region_list': ['XX']}); ck('不存在的地区说出是哪个', c == 400 and 'XX' in str(r), (c, r))
 for bad in ('..%2f..%2fetc', 'a%3Fb'):
     c, r = call('GET', f'/api/plus/monitor/site/{bad}'); ck(f'不合法的域名被拒绝 {bad}', c == 400, (c, r))
 summary()

@@ -87,8 +87,25 @@ async fn settings(State(state): State<AppState>, AdminUser(claims): AdminUser, S
     Ok(Json(out))
 }
 
+async fn geo(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope) -> R {
+    agent.get("/plus/geo").await.map(Json).map_err(|e| pass("IP regions", e))
+}
+
+async fn geo_lookup(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope, Query(q): Q) -> R {
+    agent.get(&query("/plus/geo/lookup", &q, &["ip"])).await.map(Json).map_err(|e| pass("IP regions", e))
+}
+
+async fn geo_download(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(on, agent): ServerScope) -> R {
+    let out = agent.post("/plus/geo/download", None).await.map_err(|e| pass("IP regions", e))?;
+    audit(&state, &claims, Some(on), "plus.geo.download", "geo", "ip2region").await;
+    Ok(Json(out))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/plus/geo", get(geo))
+        .route("/api/plus/geo/lookup", get(geo_lookup))
+        .route("/api/plus/geo/download", post(geo_download))
         .route("/api/plus/waf", get(waf_show).put(waf_store))
         .route("/api/plus/waf/log", get(waf_log))
         .route("/api/plus/waf/report", get(waf_report))

@@ -32,7 +32,7 @@ fn render(ips: &BTreeSet<IpAddr>) -> String {
     s
 }
 
-fn trusted() -> BTreeSet<IpAddr> {
+pub fn trusted() -> BTreeSet<IpAddr> {
     let text = std::fs::read_to_string(CONF).unwrap_or_default();
     text.lines().filter_map(|l| l.strip_prefix("set_real_ip_from ")?.strip_suffix(';')?.parse().ok()).collect()
 }
@@ -91,6 +91,8 @@ async fn put(Json(b): Json<Body>) -> Result<Json<serde_json::Value>, ApiErr> {
         let none = super::CertPair::put("", "", "", "").map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
         super::install_nginx(CONF, &render(&want), &none).await.map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
     }
+    // These are never turned away for where they are.
+    super::waf::refresh().await;
     Ok(Json(serde_json::json!({ "ok": true, "trusted": want })))
 }
 

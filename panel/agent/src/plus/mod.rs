@@ -11,6 +11,7 @@ pub mod caches;
 pub mod cron;
 pub mod domains;
 pub mod edge;
+pub mod geo;
 pub mod guard;
 pub mod dbconf;
 pub mod offsite;
@@ -326,6 +327,7 @@ pub fn router() -> Router<AppState> {
         .merge(dbconf::router())
         .merge(realip::router())
         .merge(waf::router())
+        .merge(geo::router())
         .merge(monitor::router())
 }
 
