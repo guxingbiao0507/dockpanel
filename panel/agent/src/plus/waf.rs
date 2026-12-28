@@ -9,6 +9,8 @@
 //! Only the request line, the User-Agent and the address are looked at. The
 //! body of a POST is not.
 
+use std::collections::HashMap;
+
 use axum::{
     extract::{Path, Query},
     http::StatusCode,
@@ -41,7 +43,12 @@ pub struct Global {
     pub uri_black: Vec<String>,
     /// Beginnings of paths that no URL or UA rule applies to.
     pub uri_white: Vec<String>,
+    /// Raise an alert once this many requests were stopped within
+    /// [`ALERT_MINUTES`]. 0: never.
+    pub alert_hits: u32,
 }
+
+const ALERT_MINUTES: i64 = 10;
 
 impl Default for Global {
     fn default() -> Self {
@@ -57,6 +64,7 @@ impl Default for Global {
             ua_black: Vec::new(),
             uri_black: Vec::new(),
             uri_white: Vec::new(),
+            alert_hits: 500,
         }
     }
 }
@@ -107,6 +115,9 @@ fn validate(g: &Global) -> Result<(), String> {
         if too_wide(ip) {
             return Err(format!("网段范围太大，会影响几乎所有访客：{ip}"));
         }
+    }
+    if g.alert_hits != 0 && !(20..=20_000).contains(&g.alert_hits) {
+        return Err("攻击告警的次数应为 20 到 20000，0 表示不告警".into());
     }
     if g.ua_black.len() + g.uri_black.len() + g.uri_white.len() > 500 {
         return Err("UA 与 URL 规则合计最多 500 条".into());
@@ -334,6 +345,65 @@ async fn log(Query(q): Query<LogQuery>) -> Json<serde_json::Value> {
     Json(serde_json::json!({ "rows": rows }))
 }
 
+#[derive(Default)]
+struct Recent {
+    blocked: u64,
+    /// The log reaches back further than was read: there were more than counted.
+    more: bool,
+    ips: HashMap<String, u64>,
+    sites: HashMap<String, u64>,
+    reasons: HashMap<String, u64>,
+}
+
+impl Recent {
+    /// Count the lines not older than `since`, newest first. Returns whether an
+    /// older one was met, that is, whether everything there is has been seen.
+    fn add(&mut self, text: &str, since: chrono::DateTime<chrono::Utc>) -> bool {
+        for h in text.lines().rev().filter_map(Hit::parse) {
+            let Ok(at) = chrono::DateTime::parse_from_rfc3339(h.time) else { continue };
+            if at < since {
+                return true;
+            }
+            self.blocked += 1;
+            for (m, k) in [(&mut self.ips, h.ip), (&mut self.sites, h.site), (&mut self.reasons, h.reason)] {
+                *m.entry(k.to_string()).or_default() += 1;
+            }
+        }
+        false
+    }
+}
+
+fn top(m: HashMap<String, u64>) -> Vec<serde_json::Value> {
+    let mut v: Vec<_> = m.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    v.into_iter().take(5).map(|(name, count)| serde_json::json!({ "name": name, "count": count })).collect()
+}
+
+/// Whether the sites are under attack right now, for the panel to tell somebody.
+/// `calm` only well below the limit: a number that hovers around it is one
+/// attack, not one every five minutes.
+async fn attack() -> Result<Json<serde_json::Value>, ApiErr> {
+    const MOST: u64 = 8 * 1024 * 1024;
+    let limit = u64::from(load().map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?.alert_hits);
+    let since = chrono::Utc::now() - chrono::Duration::minutes(ALERT_MINUTES);
+    let mut r = Recent::default();
+    // The log may have been rotated a minute ago.
+    for file in [LOG.to_string(), format!("{LOG}.1")] {
+        if limit == 0 || r.add(&super::tail_file(&file, MOST), since) {
+            break;
+        }
+        if std::fs::metadata(&file).is_ok_and(|m| m.len() > MOST) {
+            r.more = true;
+            break;
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "limit": limit, "minutes": ALERT_MINUTES, "blocked": r.blocked, "more": r.more,
+        "attack": limit > 0 && (r.more || r.blocked >= limit), "calm": !r.more && r.blocked * 2 < limit,
+        "ips": top(r.ips), "sites": top(r.sites), "reasons": top(r.reasons),
+    })))
+}
+
 /// One line of the firewall's log.
 pub struct Hit<'a> {
     pub time: &'a str,
@@ -366,6 +436,7 @@ pub fn router() -> Router<AppState> {
         .route("/plus/waf/unban", post(unban))
         .route("/plus/waf/site/{domain}", put(site))
         .route("/plus/waf/log", get(log))
+        .route("/plus/waf/attack", get(attack))
 }
 
 #[cfg(test)]
@@ -398,6 +469,22 @@ mod tests {
         assert!(with("not-an-ip").is_err());
         for p in ["/", "api", "/a b", "/x\"y"] {
             assert!(validate(&Global { uri_white: vec![p.into()], ..Default::default() }).is_err(), "{p}");
+        }
+    }
+
+    #[test]
+    fn only_what_was_stopped_lately_counts_as_an_attack() {
+        let now = chrono::Utc::now();
+        let line = |ago: i64, ip: &str| format!("{}\t{ip}\ta.com\tGET\t/x\t403\tsqli\tUA\ta.com\n", (now - chrono::Duration::minutes(ago)).to_rfc3339());
+        let since = now - chrono::Duration::minutes(ALERT_MINUTES);
+        let mut r = Recent::default();
+        assert!(r.add(&[line(30, "9.9.9.9"), line(9, "1.1.1.1"), line(2, "2.2.2.2"), line(1, "2.2.2.2")].concat(), since));
+        assert_eq!((r.blocked, r.sites["a.com"], r.ips.contains_key("9.9.9.9")), (3, 3, false));
+        assert_eq!(top(r.ips)[0]["name"], "2.2.2.2");
+        let mut r = Recent::default();
+        assert!(!r.add(&line(1, "1.1.1.1"), since), "nothing older: the rotated log may hold more");
+        for (n, ok) in [(0, true), (19, false), (20, true), (20_001, false)] {
+            assert_eq!(validate(&Global { alert_hits: n, ..Default::default() }).is_ok(), ok, "{n}");
         }
     }
 

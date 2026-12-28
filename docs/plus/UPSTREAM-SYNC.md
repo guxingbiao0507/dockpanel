@@ -22,6 +22,8 @@
 
 运行时的数据：`/etc/dockpanel/plus`（设置）、`/var/lib/dockpanel/plus`（状态与缓存）、`/var/log/dpplus`（日志）。
 
+面板自己的网页由代理程序放一个 `/etc/nginx/conf.d/dockpanel-panel.locations/dpplus-gzip.conf` 来压缩 JS 和 CSS，不改原版的面板配置；原版以后自己加了 `gzip`，代理程序就不再写这个文件（已有的要手动删除）。
+
 ## 钩子清单
 
 原版文件里一共只有下面这些改动。合并冲突时，保留原版的新内容，再把对应那一行加回去。

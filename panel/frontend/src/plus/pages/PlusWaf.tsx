@@ -10,7 +10,7 @@ import { Rank, SpanPicker, Stats, TODAY, TabPage, Trend, banResult, linkCls, num
 
 interface Global {
   enabled: boolean; sqli: boolean; xss: boolean; traversal: boolean; sensitive: boolean; scanner: boolean;
-  ip_white: string[]; ip_black: string[]; ua_black: string[]; uri_black: string[]; uri_white: string[];
+  ip_white: string[]; ip_black: string[]; ua_black: string[]; uri_black: string[]; uri_white: string[]; alert_hits: number;
 }
 interface SiteRow { domain: string; enabled: boolean; cc_rate: number; cc_burst: number }
 interface Item { name: string; requests: number }
@@ -220,6 +220,10 @@ function Rules({ g, busy, save }: { g: Global; busy: boolean; save: (g: Global) 
             <div className="shrink-0"><Toggle checked={v[k]} onChange={(x) => setV({ ...v, [k]: x })} label={v[k] ? "开启" : "关闭"} /></div>
           </div>
         ))}
+        <div className="flex items-center justify-between gap-6 px-4 py-3">
+          <div><div className="text-dark-50">攻击告警</div><div className="text-sm text-dark-300 mt-0.5">10 分钟内的拦截次数达到这个数时，按「告警」里设置的渠道通知，平息后自动解除；每 5 分钟检查一次，0 = 不告警</div></div>
+          <input type="number" min={0} max={20000} aria-label="10 分钟内的拦截次数" className={inputCls.replace("w-full ", "") + " w-28 shrink-0"} value={v.alert_hits} onChange={(e) => setV({ ...v, alert_hits: Math.max(0, Math.floor(+e.target.value) || 0) })} />
+        </div>
       </div>
       <div className="flex items-center gap-3"><Btn disabled={busy} onClick={() => void save(v)}>保存</Btn></div>
       <ul className="text-sm text-dark-300 list-disc pl-5 space-y-1">

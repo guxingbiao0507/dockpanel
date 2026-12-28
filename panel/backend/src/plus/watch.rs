@@ -1,6 +1,6 @@
-//! Tell someone when a Plus scheduled task or an off-site backup fails. Both run
-//! on the nodes on their own, so without this a failure showed up only when
-//! somebody opened the page.
+//! Tell someone when a Plus scheduled task or an off-site backup fails, or when
+//! the firewall stops an attack. All of it happens on the nodes on its own, so
+//! without this it showed up only when somebody opened the page.
 
 use serde_json::Value;
 use sqlx::PgPool;
@@ -38,7 +38,11 @@ async fn fire(db: &PgPool, m: &FleetMember, kind: &str, key: &str, title: &str, 
 /// will never succeed again, and an open alert is raised once more every half hour.
 pub async fn close(db: &PgPool, user_id: Uuid, server_id: Uuid, kind: &str, key: &str, what: &str) {
     resolve_alert(db, user_id, Some(server_id), None, kind, key, &format!("{what}已删除或停用，告警关闭"), "对应的任务已经删除或停用，不会再运行，告警随之关闭。").await;
-    // One that somebody acknowledged is not `firing`, and just as over.
+    over(db, server_id, kind, key).await;
+}
+
+/// One that somebody acknowledged is not `firing`, and just as over.
+async fn over(db: &PgPool, server_id: Uuid, kind: &str, key: &str) {
     let _ = sqlx::query("UPDATE alerts SET status = 'resolved', resolved_at = NOW() WHERE server_id = $1 AND alert_type = $2 AND state_key = $3 AND status <> 'resolved'").bind(server_id).bind(kind).bind(key).execute(db).await;
 }
 
@@ -130,10 +134,61 @@ async fn offsite(db: &PgPool, m: &FleetMember) {
     }
 }
 
+const ATTACK: (&str, &str) = ("security", "waf:attack");
+
+fn reason(r: &str) -> &str {
+    match r {
+        "cc" => "访问太频繁",
+        "ip" => "IP 黑名单",
+        "ua" => "User-Agent 规则",
+        "uri" => "URL 规则",
+        "hotlink" => "盗链",
+        "php-dir" => "禁止执行 PHP 的目录",
+        "sqli" => "SQL 注入",
+        "xss" => "跨站脚本",
+        "traversal" => "目录穿越",
+        "sensitive" => "敏感文件",
+        "scanner" => "扫描工具",
+        other => other,
+    }
+}
+
+fn attack_text(node: &str, v: &Value) -> String {
+    let list = |k: &str| {
+        let rows = v[k].as_array().into_iter().flatten().take(3);
+        rows.map(|r| {
+            let name = r["name"].as_str().unwrap_or("");
+            format!("{}（{} 次）", if k == "reasons" { reason(name) } else { name }, r["count"])
+        })
+        .collect::<Vec<_>>()
+        .join("、")
+    };
+    let least = if v["more"] == true { "超过 " } else { "" };
+    format!(
+        "{node} 上的 Nginx 防火墙在最近 {} 分钟里拦截了{least} {} 次请求。\n主要来源：{}\n被攻击的网站：{}\n拦截类型：{}\n这些请求已经被拦下；可以到「Nginx 防火墙 → 拦截记录」查看，并封禁来源 IP。",
+        v["minutes"], v["blocked"], list("ips"), list("sites"), list("reasons")
+    )
+}
+
+async fn attack(db: &PgPool, m: &FleetMember) {
+    let Ok(v) = m.agent.get("/plus/waf/attack").await else { return };
+    let (kind, key) = ATTACK;
+    if v["attack"] == true {
+        fire(db, m, kind, key, &format!("网站正在被攻击：{}", m.name), &attack_text(&m.name, &v)).await;
+    } else if v["limit"] == 0 {
+        close(db, m.user_id, m.id, kind, key, "攻击告警").await;
+    } else if v["calm"] == true {
+        resolve_alert(db, m.user_id, Some(m.id), None, kind, key, &format!("攻击已平息：{}", m.name), &format!("{} 最近 {} 分钟的拦截次数已降到 {} 次。", m.name, v["minutes"], v["blocked"])).await;
+        // Left acknowledged, it would keep the next attack quiet.
+        over(db, m.id, kind, key).await;
+    }
+}
+
 pub async fn check(db: &PgPool, agents: &AgentRegistry) {
     for m in agents.online_fleet().await {
         cron(db, &m).await;
         offsite(db, &m).await;
+        attack(db, &m).await;
         tidy(db, &m).await;
     }
 }
@@ -150,6 +205,15 @@ mod tests {
         assert_eq!(alive(&v, "destinations", "offsite:").unwrap(), ["offsite:d"]);
         assert_eq!(alive(&json!({ "jobs": [] }), "jobs", "plus:").unwrap().len(), 0);
         assert!(alive(&json!({ "error": "x" }), "jobs", "plus:").is_none());
+    }
+
+    #[test]
+    fn the_attack_alert_names_who_where_and_what() {
+        let v = json!({ "minutes": 10, "blocked": 640, "more": false, "ips": [{ "name": "203.0.113.5", "count": 600 }], "sites": [{ "name": "a.example.com", "count": 640 }], "reasons": [{ "name": "sqli", "count": 640 }] });
+        let t = attack_text("node1", &v);
+        for part in ["640 次", "203.0.113.5（600 次）", "a.example.com", "SQL 注入"] {
+            assert!(t.contains(part), "{part}: {t}");
+        }
     }
 
     #[test]

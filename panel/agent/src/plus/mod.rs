@@ -18,6 +18,7 @@ pub mod own;
 pub mod monitor;
 pub mod names;
 pub mod ngx;
+mod panelweb;
 pub mod pages;
 pub mod php;
 pub mod predeploy;
@@ -359,6 +360,7 @@ pub async fn startup() {
         // What an earlier version rendered, rendered again: an update of the
         // agent reaches sites that nobody saves or publishes.
         tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        panelweb::refresh().await;
         waf::refresh().await;
         edge::refresh().await;
         pages::refresh().await;

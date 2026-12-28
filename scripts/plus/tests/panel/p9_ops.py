@@ -50,7 +50,11 @@ def alert():
     return (db(f"SELECT status FROM alerts WHERE alert_type = 'cron_failure' AND state_key = 'plus:{job}' ORDER BY created_at DESC LIMIT 1") or '').strip()
 
 
-sid = e1 = e2 = job = None
+def attacked():
+    return (db("SELECT status FROM alerts WHERE state_key = 'waf:attack' ORDER BY created_at DESC LIMIT 1") or '').strip()
+
+
+sid = e1 = e2 = job = waf = None
 try:
     s, j = call('POST', '/api/sites', {'domain': D, 'runtime': 'static'}, 300); sid = j.get('id') if isinstance(j, dict) else None
     ck('建测试站点', s in (200, 201) and sid, (s, j))
@@ -106,9 +110,14 @@ try:
     s, j = call('POST', '/api/plus/cron', {'name': TASK, 'schedule': '0 0 1 1 *', 'script': 'echo boom-ops; exit 3'}); job = j['job']['id'] if s == 200 else None; ck('建一个会失败的计划任务', job, (s, j))
     db(f"INSERT INTO plus_watch (server_id, cron_since) VALUES ('{server}', {int(time.time() * 1000)}) ON CONFLICT (server_id) DO UPDATE SET cron_since = EXCLUDED.cron_since")
     call('POST', f'/api/plus/cron/{job}/run'); time.sleep(3)
+    waf = call('GET', '/api/plus/waf')[1]['global']; db("DELETE FROM alerts WHERE state_key = 'waf:attack'")
+    s, j = call('PUT', '/api/plus/waf', {**waf, 'enabled': True, 'alert_hits': 20, 'uri_black': ['^/ops-attack']}); s2, j2 = call('PUT', f'/api/plus/waf/site/{D}', {'enabled': True}); ck('打开防护和攻击告警', (s, s2) == (200, 200), (j, j2)); time.sleep(1)
+    codes = [sh('curl', '-s', '-o', '/dev/null', '-w', '%{http_code}', '-H', f'Host: {D}', f'http://{ip}/ops-attack') for _ in range(25)]; ck('测试攻击被拦下', '403' in str(codes[-1]), codes[-1])
     restart_panel()
     ck('失败的任务发了告警', wait(lambda: alert() == 'firing', 100), alert())
     msg = db(f"SELECT message FROM alerts WHERE state_key = 'plus:{job}' LIMIT 5") or ''; ck('告警里有原因', '退出码 3' in msg, msg)
+    ck('被攻击时发了告警', wait(lambda: attacked() == 'firing', 20), attacked()); msg = db("SELECT translate(message, chr(10), ' ') FROM alerts WHERE state_key = 'waf:attack' LIMIT 1") or ''; ck('写明网站和类型', D in msg and 'URL 规则' in msg, msg)
+    db("UPDATE alerts SET status = 'acknowledged' WHERE state_key = 'waf:attack'"); call('PUT', '/api/plus/waf', {**waf, 'alert_hits': 20000})
     ck('错过的改动自动补上', wait(lambda: '18991' in json.dumps(on_node(e1)) or ':18991' in open(f'/etc/nginx/conf.d/dpplus-edge-{e1}.conf').read(), 20), on_node(e1))
     ck('旧入口自动撤下，待办清空', wait(lambda: on_node(e2) is None and not edges().get('withdrawing'), 20), edges().get('withdrawing'))
     n = next(x for x in edges()['edges'] if x['id'] == e1)['nodes'][0]; ck('页面恢复为已生效', n['ok'] is True, n); e2 = None
@@ -121,6 +130,7 @@ try:
     s, j = call('PUT', f'/api/plus/cron/{job}', {'name': TASK, 'schedule': '0 0 1 1 *', 'script': 'echo fine'}); call('POST', f'/api/plus/cron/{job}/run'); time.sleep(3)
     db(f"INSERT INTO alerts (user_id, server_id, alert_type, state_key, severity, title, message, status) SELECT user_id, server_id, alert_type, 'plus:goneopstask', severity, title, message, 'firing' FROM alerts WHERE state_key = 'plus:{job}' LIMIT 1")
     restart_panel(); ck('任务恢复后告警自动解除', s == 200 and wait(lambda: alert() == 'resolved', 100), (s, j, alert()))
+    ck('攻击平息后告警关闭，确认过的也关', wait(lambda: attacked() == 'resolved', 20), attacked())
     gone = lambda: (db("SELECT status FROM alerts WHERE state_key = 'plus:goneopstask' LIMIT 1") or '').strip()
     ck('早已删除的任务，遗留的告警也会关闭', wait(lambda: gone() == 'resolved', 20), gone())
     db(f"UPDATE alerts SET status = 'firing', resolved_at = NULL WHERE state_key = 'plus:{job}'")
@@ -141,6 +151,7 @@ try:
 finally:
     print('[6] 清理')
     if job: ck('删除测试任务', delete_cron(TASK) == 1); ck('删除任务时告警随之关闭', alert() == 'resolved', alert()); db(f"DELETE FROM alerts WHERE state_key IN ('plus:{job}', 'plus:goneopstask')")
+    if waf: call('PUT', '/api/plus/waf', waf); db("DELETE FROM alerts WHERE state_key = 'waf:attack'")
     for e in (e1, e2):
         if e: s, j = call('DELETE', f'/api/plus/edge/{e}'); ck('删除测试入口', s == 200, (s, j))
     if e1 and not edges()['edges']: ck('入口都删掉后不再信任任何地址', wait(lambda: agent('GET', '/plus/realip')[1].get('trusted') == [], 70), agent('GET', '/plus/realip'))

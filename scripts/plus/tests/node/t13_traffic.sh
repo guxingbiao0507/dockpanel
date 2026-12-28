@@ -42,6 +42,20 @@ has "不能封本机" "$(ag POST /plus/waf/ban '{"ip":"127.0.0.1"}')" 400; has "
 cp $SHARED $WORK/shared; has "nginx 不接受的规则被退回" "$(ag PUT /plus/waf '{"uri_black":["(unclosed"]}')" 422
 cmp -s $SHARED $WORK/shared && nginx -t 2>/dev/null && ok "配置保持原样且可用" || bad "配置保持原样且可用"; hasnt "设置也没有保存" "$(cat $WAF)" unclosed
 
+ag PUT /plus/waf '{"alert_hits":20}' >/dev/null; web $D '/t13.php' >/dev/null
+at() { val "$(ag GET /plus/waf/attack)" "$1"; }
+N0=$(at "d['blocked']"); put '{"alert_hits":20,"ip_black":["'$IP'"]}' >/dev/null; for i in $(seq 22); do web $D /t13.php >/dev/null; done
+has "拦截次数够多算攻击" "$(at "d['attack'],d['calm']")" "True False"; has "说得出来源和网站" "$(at "d['ips'][0]['name'],[s['name'] for s in d['sites']]")" "$D"; N1=$(($(at "d['blocked']")-N0)); [ $N1 -gt 0 ] && [ $N1 -le 22 ] && ok "只加了这几次" || bad "只加了这几次" "$N1"
+put '{"alert_hits":20000}' >/dev/null; has "没到次数不算" "$(at "d['attack'],d['calm']")" "False True"; put '{"alert_hits":0}' >/dev/null; has "可以关掉" "$(at "d['attack'],d['limit']")" "False 0"
+has "次数有范围" "$(ag PUT /plus/waf '{"alert_hits":3}')" 400; put '{}' >/dev/null
+
+echo "[2.5] 面板自己的 JS/CSS 压缩传输"
+P=$(grep -oE 'listen [0-9]+ ssl' /etc/nginx/sites-enabled/dockpanel-panel.conf /etc/nginx/conf.d/dockpanel-panel.conf 2>/dev/null | grep -oE '[0-9]+' | head -1); J=$(ls /opt/dockpanel/frontend/dist/assets/index-*.js 2>/dev/null | head -1)
+if [ -n "$P" ] && [ -n "$J" ]; then
+  H=$(curl -sk -D - -o $WORK/js.gz -H 'Accept-Encoding: gzip' https://127.0.0.1:$P/assets/$(basename $J)); has "脚本是压缩的" "$H" 'Content-Encoding: gzip'; gunzip -c < $WORK/js.gz | cmp -s - $J && ok "解开后一字不差" || bad "解开后一字不差"
+  has "安全头还在" "$H" 'nosniff'; hasnt "接口不压缩" "$(curl -sk -D - -o /dev/null -H 'Accept-Encoding: gzip' https://127.0.0.1:$P/api/auth/setup-status)" 'gzip'
+fi
+
 echo "[3] 访问统计"
 ag GET "/plus/monitor/site/$D" >/dev/null; A=$(ag GET "/plus/monitor/site/$D?days=1")
 n() { val "$1" "d['totals']['$2']"; }; U="tst$RANDOM$RANDOM"

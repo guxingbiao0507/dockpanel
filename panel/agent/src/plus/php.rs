@@ -458,19 +458,28 @@ fn known(ver: &str) -> Result<(), ApiErr> {
 }
 
 async fn list() -> Json<serde_json::Value> {
+    // Two questions to Docker for each version: all at once, not one by one.
+    let asked: Vec<_> = VERSIONS
+        .iter()
+        .map(|ver| {
+            tokio::spawn(async move {
+                let image = image_for(ver);
+                let (state, present) = tokio::join!(container_state(ver), image_present(&image));
+                serde_json::json!({
+                    "version": ver,
+                    "image": image,
+                    "image_present": present,
+                    "container": container(ver),
+                    "state": state.unwrap_or_else(|| "absent".into()),
+                    "progress": progress().lock().ok().and_then(|p| p.get(*ver).cloned()),
+                    "sites": pools_of(ver),
+                })
+            })
+        })
+        .collect();
     let mut out = Vec::new();
-    for ver in VERSIONS {
-        let image = image_for(ver);
-        let state = container_state(ver).await;
-        out.push(serde_json::json!({
-            "version": ver,
-            "image": image,
-            "image_present": image_present(&image).await,
-            "container": container(ver),
-            "state": state.unwrap_or_else(|| "absent".into()),
-            "progress": progress().lock().ok().and_then(|p| p.get(*ver).cloned()),
-            "sites": pools_of(ver),
-        }));
+    for one in asked {
+        out.extend(one.await.ok());
     }
     Json(serde_json::json!({ "versions": out }))
 }
