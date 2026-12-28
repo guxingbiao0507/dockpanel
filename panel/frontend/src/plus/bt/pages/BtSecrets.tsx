@@ -122,7 +122,6 @@ export default function BtSecrets() {
   const copy = (s: Secret) => open && act(async () => {
     const value = shown[s.id] ?? (await readPlain(open.id, [s.id]))[s.id];
     if (!value || value === MASK) throw new Error(t("这个值解不开，没有复制", "This value could not be decrypted; nothing was copied"));
-    if (!navigator.clipboard) throw new Error(t("浏览器不允许复制（面板不是用 HTTPS 打开的），请点「显示」后手动复制", "The browser blocks copying (the panel is not on HTTPS); press Show and copy by hand"));
     await navigator.clipboard.writeText(value);
     return t(`${s.key} 的值已复制`, `Value of ${s.key} copied`);
   });

@@ -125,7 +125,6 @@ export default function BtAccount() {
     setDialog(d);
   };
   const copy = (text: string, done: string) => act(async () => {
-    if (!navigator.clipboard) throw new Error(t("浏览器不允许复制（面板不是用 HTTPS 打开的），请手动选中复制", "The browser blocks copying (the panel is not on HTTPS); select and copy by hand"));
     await navigator.clipboard.writeText(text);
     return done;
   });

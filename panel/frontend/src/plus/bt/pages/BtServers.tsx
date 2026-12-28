@@ -182,9 +182,10 @@ export default function BtServers() {
           footer={
             <>
               <BtBtn onClick={() => setScript(null)}>{t("关闭", "Close")}</BtBtn>
-              <BtBtn kind="primary" onClick={() => { navigator.clipboard.writeText(script.text).then(() => setCopied(true)).catch(() => setCopied(false)); }}>{copied ? t("已复制", "Copied") : t("复制命令", "Copy")}</BtBtn>
+              <BtBtn kind="primary" onClick={() => { navigator.clipboard.writeText(script.text).then(() => { setCopied(true); setError(""); }).catch((e) => { setCopied(false); setError(errText(e)); }); }}>{copied ? t("已复制", "Copied") : t("复制命令", "Copy")}</BtBtn>
             </>
           }>
+          {error && <div className="mb-3"><BtNotice kind="error" onClose={() => setError("")}>{error}</BtNotice></div>}
           <p className="mb-3">{t("在那台服务器上用 root 执行下面的命令，装好后回来点「测试」：", "Run this as root on that server, then come back and press Test:")}</p>
           <pre className="bt-pre" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{script.text}</pre>
           <ul className="bt-tips mt-3"><li>{t("命令里带着这个节点的接入令牌，只在这里显示一次，不要发到公开的地方。", "The command carries this node's token and is shown only once; keep it private.")}</li></ul>

@@ -189,9 +189,10 @@ fn redirects(text: &str) -> (String, Vec<usize>) {
 /// `location ^~ /` would collide with the project's own `location /`. nginx drops
 /// those for a location that sets any header of its own, so each path repeats
 /// them, except the ones it sets differently. A path that says how long to cache
-/// it is freed from the default. Also returns the numbers of the lines that were
+/// it is freed from the default. In a single-page app a path that is no file is a
+/// route of the app here too, unless it is named like an asset. Also returns the numbers of the lines that were
 /// left out.
-fn headers(text: &str) -> (String, Vec<usize>) {
+fn headers(text: &str, spa: bool) -> (String, Vec<usize>) {
     type Set = Vec<(String, String)>;
     let mut skipped = Vec::new();
     let mut site: Set = Vec::new();
@@ -239,7 +240,19 @@ fn headers(text: &str) -> (String, Vec<usize>) {
             Some(prefix) => format!("location ^~ {prefix}"),
             None => format!("location = {path}"),
         };
-        out.push_str(&format!("    {loc} {{\n        try_files $uri $uri/ $uri.html =404;\n"));
+        let prefix = path.ends_with('*');
+        // The fallback is not the last word of `try_files`: that one is looked up
+        // as a request of its own and would lose these headers. The same goes for
+        // the directory index behind `/`.
+        let files = match () {
+            _ if path == "/" => "/index.html /index.htm",
+            _ if spa && (prefix || !path.rsplit('/').next().is_some_and(|f| f.contains('.'))) => "$uri $uri/ $uri.html /index.html",
+            _ => "$uri $uri/ $uri.html",
+        };
+        out.push_str(&format!("    {loc} {{\n        try_files {files} =404;\n"));
+        if spa && prefix {
+            out.push_str(&format!("        location ~* \\.{KINDS}$ {{\n            try_files $uri =404;\n        }}\n"));
+        }
         let all: Vec<&(String, String)> = site.iter().filter(|(n, _)| !own.iter().any(|(o, _)| o.eq_ignore_ascii_case(n))).chain(own).collect();
         if all.iter().any(|(n, _)| sets_caching(n)) {
             out.push_str("        expires off;\n");
@@ -251,6 +264,9 @@ fn headers(text: &str) -> (String, Vec<usize>) {
     }
     (out, skipped)
 }
+
+/// Files a page asks for; one that is missing is missing, not a route.
+const KINDS: &str = "(?:css|js|mjs|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|mp4|webm)";
 
 fn sets_caching(header: &str) -> bool {
     header.eq_ignore_ascii_case("cache-control") || header.eq_ignore_ascii_case("expires")
@@ -303,12 +319,11 @@ fn render(p: &Project, ip: &str, extra: &str) -> String {
     s.push_str(acme);
     s.push_str("    location ~ /\\.(?!well-known) { return 404; }\n    location ~ ^/_(?:redirects|headers)$ { return 404; }\n");
     s.push_str(extra);
-    let kinds = "(?:css|js|mjs|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|mp4|webm)";
     if ours {
         // A name with a hash of the content in it: another content has another name.
-        s.push_str(&format!("    location ~* \"[.-](?=[a-f]*[0-9])(?=[0-9]*[a-f])[0-9a-f]{{8,}}(?:\\.chunk)?\\.{kinds}$\" {{\n        expires 1y;\n        try_files $uri =404;\n    }}\n"));
+        s.push_str(&format!("    location ~* \"[.-](?=[a-f]*[0-9])(?=[0-9]*[a-f])[0-9a-f]{{8,}}(?:\\.chunk)?\\.{KINDS}$\" {{\n        expires 1y;\n        try_files $uri =404;\n    }}\n"));
     }
-    s.push_str(&format!("    location ~* \\.{kinds}$ {{\n        try_files $uri =404;\n    }}\n"));
+    s.push_str(&format!("    location ~* \\.{KINDS}$ {{\n        try_files $uri =404;\n    }}\n"));
     let fallback = if p.spa { "/index.html" } else { "=404" };
     s.push_str(&format!("    location / {{\n        try_files $uri $uri/ $uri.html {fallback};\n    }}\n}}\n"));
     s
@@ -346,7 +361,7 @@ async fn install(p: &Project) -> Result<Option<String>, String> {
         p.spa |= is_spa(&t);
     }
     if let Ok(t) = std::fs::read(format!("{live}/_headers")) {
-        let (rules, skipped) = headers(&String::from_utf8_lossy(&t));
+        let (rules, skipped) = headers(&String::from_utf8_lossy(&t), p.spa);
         heads = rules;
         notes.extend(left_out("_headers", &skipped));
     }
@@ -741,18 +756,30 @@ mod tests {
     }
 
     #[test]
+    fn paths_with_headers_answer_like_the_rest_of_the_site() {
+        let text = "/\n  X-Home: 1\n/app/*\n  X-A: 1\n/login\n  X-L: 1\n/a.js\n  X-J: 1\n";
+        let (h, _) = headers(text, true);
+        assert!(h.contains("location = / {\n        try_files /index.html /index.htm =404;\n        add_header X-Home"), "{h}");
+        assert!(h.contains("location ^~ /app/ {\n        try_files $uri $uri/ $uri.html /index.html =404;\n        location ~* "));
+        assert!(h.contains("location = /login {\n        try_files $uri $uri/ $uri.html /index.html =404;\n"));
+        assert!(h.contains("location = /a.js {\n        try_files $uri $uri/ $uri.html =404;\n"));
+        assert!(!headers(text, false).0.contains("$uri.html /index.html"));
+        crate::plus::ngx::scan(&h).expect("balanced");
+    }
+
+    #[test]
     fn headers_group_under_their_path() {
-        let (h, skipped) = headers("/*\n  X-Site: 1\n/static/*\n  X-Frame-Options: DENY\n  Bad\"Name: x\n/a.js\n  Cache-Control: public, max-age=60\n  X: \"}; evil\n");
+        let (h, skipped) = headers("/*\n  X-Site: 1\n/static/*\n  X-Frame-Options: DENY\n  Bad\"Name: x\n/a.js\n  Cache-Control: public, max-age=60\n  X: \"}; evil\n", false);
         assert_eq!(skipped, [5, 8]);
         // This file says itself how long to keep it; the rest stays with the default.
         assert_eq!(h.matches("expires off;").count(), 1);
-        assert!(!caches_site_wide(&h) && caches_site_wide(&headers("/*\n  cache-control: max-age=9\n").0));
+        assert!(!caches_site_wide(&h) && caches_site_wide(&headers("/*\n  cache-control: max-age=9\n", false).0));
         assert!(h.starts_with("    add_header X-Site \"1\" always;\n") && !h.contains("location ^~ / {"));
         assert!(h.contains("location ^~ /static/ {") && h.contains("add_header X-Frame-Options \"DENY\" always;"));
         assert!(h.contains("location = /a.js {") && h.contains("add_header Cache-Control \"public, max-age=60\" always;"));
         assert!(!h.contains("evil") && !h.contains("Bad"));
         assert_eq!(h.matches("add_header X-Site \"1\" always;").count(), 3, "every path repeats what holds for the whole site");
-        let (own, _) = headers("/a/*\n  x-frame-options: SAMEORIGIN\n/*\n  X-Frame-Options: DENY\n");
+        let (own, _) = headers("/a/*\n  x-frame-options: SAMEORIGIN\n/*\n  X-Frame-Options: DENY\n", false);
         assert_eq!((own.matches("DENY").count(), own.matches("SAMEORIGIN").count()), (1, 1), "{own}");
         crate::plus::ngx::scan(&h).expect("balanced");
     }
@@ -764,7 +791,7 @@ mod tests {
         crate::plus::ngx::scan(&c).expect("balanced");
         assert!(c.contains("\n    expires -1;\n") && !c.contains("7d"));
         assert!(c.find("expires 1y;").unwrap() < c.find("location ~* \\.(?:css").unwrap(), "the first matching pattern wins");
-        let own = render(&p, "", &headers("/*\n  Cache-Control: public, max-age=60\n").0);
+        let own = render(&p, "", &headers("/*\n  Cache-Control: public, max-age=60\n", false).0);
         assert!(!own.contains("expires"), "{own}");
         assert!(left_out("_headers", &[]).is_none() && left_out("_headers", &[3, 9]).unwrap().contains("第 3、9 行"));
     }

@@ -135,6 +135,7 @@ pub struct VhostPlus {
     pub uploads_no_php: bool,
 }
 
+const CACHE_STATUS: &str = "add_header X-Cache-Status $upstream_cache_status;";
 const UPLOADS_RULE: &str = "location ~* ^/wp-content/uploads/.*\\.(?:php\\d?|phtml|pht|phar)(?:/|$) { return 403; }";
 
 impl VhostPlus {
@@ -466,6 +467,9 @@ fn render_waf(domain: &str, w: &Waf, has_limit_req_status: bool, p: &mut Parts) 
         "log_format dpp_waf_{s} '$time_iso8601\\t$remote_addr\\t$host\\t$request_method\\t$request_uri\\t$status\\t$dpp_reason\\t$http_user_agent';"
     ));
     p.http.push(format!("map \"$dpp_reason:$status\" $dpp_log_{s} {{ default 0; \"~^[a-z]\" 1; \"~:429$\" 1; }}"));
+    if !w.hotlink_exts.is_empty() {
+        p.http.push(format!("map \"$uri\" $dpp_hl_{s} {{ default 0; \"~*\\.(?:{})$\" 1; }}", w.hotlink_exts.join("|")));
+    }
     if w.cc_rate > 0 {
         p.http.push(format!("map $dpp_w_{s} $dpp_cck_{s} {{ default $binary_remote_addr; 1 \"\"; }}"));
         p.http.push(format!("limit_req_zone $dpp_cck_{s} zone=dpp_cc_{s}:10m rate={}r/s;", w.cc_rate));
@@ -475,6 +479,18 @@ fn render_waf(domain: &str, w: &Waf, has_limit_req_status: bool, p: &mut Parts) 
     p.head.push(format!("    if ($dpp_ip_{s}) {{ set $dpp_reason \"ip\"; }}"));
     p.head.push(format!("    if ($dpp_ua_{s}) {{ set $dpp_reason \"ua\"; }}"));
     p.head.push(format!("    if ($dpp_uri_{s}) {{ set $dpp_reason \"uri\"; }}"));
+    if !w.hotlink_exts.is_empty() {
+        // Not in a location of its own: that would take these files away from the
+        // reverse proxy or the rewrite rules that produce them.
+        let mut refs = String::from(if w.hotlink_allow_empty { "none blocked server_names" } else { "server_names" });
+        for d in &w.hotlink_allow {
+            refs.push(' ');
+            refs.push_str(d);
+        }
+        p.head.push(format!("    valid_referers {refs};"));
+        p.head.push(format!("    set $dpp_hot \"$dpp_hl_{s}:$invalid_referer\";"));
+        p.head.push("    if ($dpp_hot = \"1:1\") { set $dpp_reason \"hotlink\"; }".into());
+    }
     p.head.push("    if ($dpp_reason) { return 403; }".into());
     if w.cc_rate > 0 {
         let burst = if w.cc_burst == 0 { w.cc_rate * 2 } else { w.cc_burst };
@@ -490,23 +506,15 @@ fn render_waf(domain: &str, w: &Waf, has_limit_req_status: bool, p: &mut Parts) 
             quote_list(&w.no_php_dirs)
         ));
     }
-    if !w.hotlink_exts.is_empty() {
-        let mut refs = String::from(if w.hotlink_allow_empty { "none blocked server_names" } else { "server_names" });
-        for d in &w.hotlink_allow {
-            refs.push(' ');
-            refs.push_str(d);
-        }
-        p.head.push(format!("    location ~* \\.(?:{})$ {{", w.hotlink_exts.join("|")));
-        p.head.push(format!("        valid_referers {refs};"));
-        p.head.push("        if ($invalid_referer) { set $dpp_reason \"hotlink\"; return 403; }".into());
-        p.head.push("    }".into());
-    }
 }
 
 fn render_proxies(domain: &str, cfg: &VhostPlus, p: &mut Parts) {
     let s = slug(domain);
     let active: Vec<&ProxyRule> = cfg.proxies.iter().filter(|r| r.enabled).collect();
     if active.iter().any(|r| r.cache_minutes > 0) {
+        // On the server, where it is empty and not sent for anything else: a
+        // location with a header of its own loses the site's security headers.
+        p.head.push(format!("    {CACHE_STATUS}"));
         p.http.push(format!(
             "proxy_cache_path {}/cache/px_{s} levels=1:2 keys_zone=dpp_px_{s}:10m max_size=1g inactive=7d use_temp_path=off;",
             super::VAR
@@ -568,7 +576,9 @@ fn render_proxies(domain: &str, cfg: &VhostPlus, p: &mut Parts) {
             p.head.push("        proxy_cache_lock on;".into());
             p.head.push(format!("        proxy_cache_bypass $http_authorization $dpp_login_{s};"));
             p.head.push(format!("        proxy_no_cache $http_authorization $dpp_login_{s};"));
-            p.head.push("        add_header X-Cache-Status $upstream_cache_status;".into());
+            if r.extra.contains("add_header") {
+                p.head.push(format!("        {CACHE_STATUS}"));
+            }
         }
         if !r.sub_filters.is_empty() {
             p.head.push("        proxy_set_header Accept-Encoding \"\";".into());
@@ -1281,6 +1291,19 @@ mod tests {
             // serving block's own brace.
             assert_eq!(once.trim_end().chars().last(), Some('}'), "{name}");
         }
+    }
+
+    #[test]
+    fn hotlinks_and_caching_leave_files_and_headers_to_whoever_serves_them() {
+        let waf = Waf { enabled: true, hotlink_exts: vec!["jpg".into()], hotlink_allow: vec!["*.b.test".into()], ..Default::default() };
+        let proxies = vec![ProxyRule { target: "http://127.0.0.1:3000".into(), cache_minutes: 5, ..Default::default() }];
+        let out = apply_to_text("a.example.com", &site("php", false, None), &VhostPlus { waf, proxies: proxies.clone(), ..Default::default() }).unwrap();
+        assert!(!out.contains("location ~* \\.(?:jpg)$") && out.contains("    valid_referers server_names *.b.test;\n"), "{out}");
+        assert!(out.find("$dpp_hot = ").unwrap() < out.find("if ($dpp_reason)").unwrap());
+        assert_eq!(out.matches(CACHE_STATUS).count(), 1);
+        assert!(out.contains(&format!("\n    {CACHE_STATUS}")));
+        let own = vec![ProxyRule { extra: "add_header X-Mine 1;".into(), ..proxies[0].clone() }];
+        assert_eq!(apply_to_text("a.example.com", &site("php", false, None), &VhostPlus { proxies: own, ..Default::default() }).unwrap().matches(CACHE_STATUS).count(), 2);
     }
 
     #[test]

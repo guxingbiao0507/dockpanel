@@ -293,6 +293,44 @@ pub async fn upgrade_runtime() {
     }
 }
 
+/// Bring the runtime back when it was stopped or removed: every worker answers
+/// 502 without it, and nobody is told.
+pub async fn keep_running_loop() {
+    let mut give_up_until: Option<std::time::Instant> = None;
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        if all().is_empty() || give_up_until.is_some_and(|t| t > std::time::Instant::now()) {
+            continue;
+        }
+        let done = match container_state().await.0.as_str() {
+            "exited" | "created" => {
+                let _guard = crate::site_lock::lock_site("dpplus-workers").await;
+                run("docker", &["start", CONTAINER], 60).await.map(|_| ())
+            }
+            "" if super::container_gone(CONTAINER).await => bring_back().await,
+            _ => continue,
+        };
+        match done {
+            Ok(()) => tracing::warn!("plus: the Workers runtime was down and has been started again"),
+            Err(e) => {
+                tracing::error!("plus: the Workers runtime is down and could not be started: {e}");
+                give_up_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(600));
+            }
+        }
+    }
+}
+
+async fn bring_back() -> Result<(), String> {
+    // May take minutes; saving a worker need not wait for it.
+    build_image().await?;
+    let _guard = crate::site_lock::lock_site("dpplus-workers").await;
+    // Installed by hand in the meantime.
+    if container_state().await.0 == "running" {
+        return Ok(());
+    }
+    install_runtime().await
+}
+
 async fn runtime_state() -> Value {
     let image = run("docker", &["image", "inspect", "-f", "{{.Id}}", IMAGE], 20).await.is_ok();
     let (container, from) = container_state().await;

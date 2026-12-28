@@ -146,8 +146,6 @@ function SiteDeploy({ id }: { id: string }) {
     }),
   });
   const copy = (text: string) => { void act("copy", async () => {
-    // 不是 HTTPS 访问面板时浏览器不给剪贴板
-    if (!navigator.clipboard) throw new Error(t("浏览器不允许复制，请手动选中复制。", "The browser does not allow copying; select the text instead."));
     await navigator.clipboard.writeText(text);
     return t("已复制", "Copied");
   }); };

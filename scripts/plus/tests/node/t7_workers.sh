@@ -61,6 +61,10 @@ has "假令牌得到 Cloudflare 的报错" "$R" '422'; hasnt "报错里没有令
 echo "[7] 运行时重启后数据还在"
 docker restart dpplus-workers >/dev/null; for i in $(seq 30); do sleep 1; web $H / >/dev/null; grep -q '"v":1' $WORK/web.out && break; done
 has "重启后仍可访问且 KV 保留" "$(python3 -c "import json; d = json.load(open('$WORK/web.out')); print(d['v'], d['n'] > 6)")" "1 True"
+echo "[*] 运行时停了或没了会自己回来"
+back() { for i in $(seq 1 50); do sleep 1; web $H / >/dev/null; grep -q '"v":1' $WORK/web.out && return; done; }
+docker stop -t 3 dpplus-workers >/dev/null; back; has "停了会重新启动" "$(cat $WORK/web.out)" '"v":1'
+docker rm -f dpplus-workers >/dev/null; back; has "被删掉会重新创建，数据还在" "$(python3 -c "import json; d = json.load(open('$WORK/web.out')); print(d['v'], d['n'] > 6)")" '1 True'
 echo "[8] 删除"
 has "删除" "$(ag DELETE /plus/workers/$W)" '"ok":true'; sleep 1
 [ ! -e /etc/nginx/conf.d/dpplus-worker-$W.conf ] && [ ! -e /var/lib/dockpanel/plus/workers/workers/$W ] && [ ! -e /var/lib/dockpanel/plus/workers/state/$W ] && ok "配置、代码、数据已清理" || bad "配置、代码、数据已清理"

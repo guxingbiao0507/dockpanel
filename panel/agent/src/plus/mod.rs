@@ -71,6 +71,12 @@ pub async fn run(binary: &str, args: &[&str], timeout_secs: u64) -> Result<Strin
     }
 }
 
+/// Whether there really is no container of that name, as opposed to a Docker that
+/// does not answer.
+pub async fn container_gone(name: &str) -> bool {
+    run("docker", &["ps", "-a", "--format", "{{.Names}}"], 30).await.is_ok_and(|o| !o.lines().any(|l| l.trim() == name))
+}
+
 /// Write through a temporary file and a rename, creating parent directories.
 pub fn write_atomic(path: &str, bytes: &[u8], mode: u32) -> Result<(), String> {
     write_atomic_as(path, bytes, mode, None)
@@ -340,7 +346,10 @@ pub async fn startup() {
     workers::lock_down();
     tokio::spawn(guard::move_env_out_of_units());
     tokio::spawn(cron::watch_loop());
-    tokio::spawn(workers::upgrade_runtime());
+    tokio::spawn(async {
+        workers::upgrade_runtime().await;
+        workers::keep_running_loop().await;
+    });
     tokio::spawn(caches::sweep_loop());
     tokio::spawn(async {
         // What an earlier version rendered, rendered again: an update of the

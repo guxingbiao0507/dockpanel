@@ -70,6 +70,18 @@ has "跳转地址改写成本站路径" "$(curl -s -o /dev/null -D - -H "Host: $
 has "不带路径的目标也改写" "$(curl -s -o /dev/null -D - -H "Host: $D" http://$IP/app/go | tr -d '\r')" "Location: http://$D/app/next"
 has "解析不了的目标不接受" "$(agp /plus/vhost/$D '{"proxies":[{"path":"/x/","target":"http://no-such-host.invalid/"}]}')" 'host not found'; kill $PH
 
+echo "[*] 防盗链和缓存不改变文件由谁提供"
+mkdir -p $WORK/up; echo IMG > $WORK/up/only.jpg; echo '<p>x</p>' > $WORK/up/index.html
+python3 -m http.server 18811 --bind 127.0.0.1 --directory $WORK/up >/dev/null 2>&1 & UPH=$!; sleep 1
+HOT='"waf":{"enabled":true,"hotlink_exts":["jpg"],"hotlink_allow_empty":true}'; UP='"path":"/","target":"http://127.0.0.1:18811"'
+agp /plus/vhost/$D "{$HOT,\"proxies\":[{$UP}]}" >/dev/null; C=$(web $D /only.jpg); has "反代站的图片照常打开" "$C$(cat $WORK/web.out)" 200IMG
+has "盗链仍被拦" "$(web $D /only.jpg -e 'http://evil.example.net/')" 403; has "大小写不同也拦" "$(web $D /only.JPG -e 'http://evil.example.net/')" 403
+has "本站引用放行" "$(web $D /only.jpg -e "http://$D/page")" 200; has "其他文件不受影响" "$(web $D /index.html -e 'http://evil.example.net/')" 200
+agp /plus/vhost/$D "{$HOT,\"rewrite\":\"location / { try_files \$uri /a.jpg; }\"}" >/dev/null; has "伪静态给出的图片照常打开" "$(web $D /made/up.jpg)" 200
+agp /plus/vhost/$D "{\"proxies\":[{$UP,\"cache_minutes\":5}]}" >/dev/null; web $D / >/dev/null; O=$(curl -s -o /dev/null -D - -H "Host: $D" http://$IP/)
+has "开缓存后安全响应头还在" "$O" 'X-Frame-Options'; has "也有缓存状态" "$O" 'X-Cache-Status: HIT'; kill $UPH
+agp /plus/vhost/$D '{}' >/dev/null
+
 echo "[5] 防火墙"
 BODY=$(python3 - <<'P'
 import json

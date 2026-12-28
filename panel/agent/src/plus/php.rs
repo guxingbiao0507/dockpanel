@@ -345,13 +345,12 @@ async fn reload(ver: &str) -> Result<(), String> {
         .map_err(|e| format!("重载 PHP {ver} 失败：{e}"))
 }
 
-/// Whether there really is no container, as opposed to a Docker that does not
-/// answer or an installation that is under way.
+/// Whether the container is missing, and not just about to be installed.
 async fn gone(ver: &str) -> bool {
     if progress().lock().ok().and_then(|p| p.get(ver).cloned()).as_deref() == Some("pulling") {
         return false;
     }
-    run("docker", &["ps", "-a", "--format", "{{.Names}}"], 30).await.is_ok_and(|o| !o.lines().any(|l| l.trim() == container(ver)))
+    super::container_gone(&container(ver)).await
 }
 
 /// Start the containers that sites depend on. Docker does not bring back one it

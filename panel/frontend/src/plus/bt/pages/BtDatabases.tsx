@@ -101,10 +101,11 @@ function CredentialsDialog({ db, onClose }: { db: Database; onClose: () => void 
     api.get<Credentials>(`/databases/${db.id}/credentials`).then(setCred).catch((e) => setError(errText(e)));
   }, [db.id]);
   const copy = (key: string, text: string) => {
-    navigator.clipboard?.writeText(text).then(() => {
+    navigator.clipboard.writeText(text).then(() => {
+      setError("");
       setCopied(key);
       window.setTimeout(() => setCopied(""), 1500);
-    });
+    }).catch((e) => setError(errText(e)));
   };
   const line = (key: string, label: string, value: string) => (
     <BtRow label={label}>

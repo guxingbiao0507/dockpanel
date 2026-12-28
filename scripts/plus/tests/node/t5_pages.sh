@@ -78,6 +78,13 @@ BUILD='"output_dir":"out","build_command":"sleep 8; mkdir -p out; echo LATE > ou
 agp /plus/pages/$P "{\"name\":\"实验站点\",\"domains\":[\"$H\"],$BUILD}" >/dev/null; dep $W/v2.zip.json > $W/late & LATE=$!; sleep 3
 R=$(agp /plus/pages/$P "{\"name\":\"实验站点\",\"domains\":[\"$H2\"],$BUILD}"); has "构建途中能保存设置" "$R" '"ok":true'; wait $LATE; has "构建照常完成" "$(cat $W/late)" '"ok":true'
 C=$(web $H2 /); has "上线后用的是新域名" "$(cat $WORK/web.out)" LATE; hasnt "旧域名没有回来" "$(cat /etc/nginx/conf.d/dpplus-pages-$P.conf)" " $H;"
+echo "[*] _headers 里的路径与单页应用"
+mkdir -p $W/v7/app; echo APP > $W/v7/index.html; echo js > $W/v7/app/a.js
+printf '/\n  X-Home: 1\n/app/*\n  X-A: 1\n' > $W/v7/_headers; mkzip $W/v7 $W/v7.zip seventh
+agp /plus/pages/$P "{\"name\":\"实验站点\",\"domains\":[\"$H\"],\"spa\":true}" >/dev/null; has "发布" "$(dep $W/v7.zip.json)" '"ok":true'
+C=$(web $H /app/users); has "单页应用的路由不会 404" "$C$(cat $WORK/web.out)" 200APP; has "也带上自己的头" "$(cc /app/users)" 'X-A: 1'
+has "真实文件照常" "$(web $H /app/a.js)" 200; has "缺的脚本仍是 404，不会返回首页" "$(web $H /app/none.js)" 404
+O=$(cc /); has "首页自己的头生效" "$O" 'X-Home: 1'; has "首页正常" "$O" ' 200 '; hasnt "别的页面没有它" "$(cc /other)" 'X-Home'
 echo "[4] 恶意 zip（路径穿越）"
 python3 - "$W" <<'PY'
 import zipfile, base64, json, sys
