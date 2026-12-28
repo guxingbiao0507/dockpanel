@@ -37,6 +37,11 @@ fn trusted() -> BTreeSet<IpAddr> {
     text.lines().filter_map(|l| l.strip_prefix("set_real_ip_from ")?.strip_suffix(';')?.parse().ok()).collect()
 }
 
+/// Whether visitors of the sites here arrive through this address.
+pub fn is_own_node(ip: &IpAddr) -> bool {
+    trusted().contains(ip)
+}
+
 /// The local address the kernel picks to reach `to`. Nothing is sent.
 fn source_for(to: std::net::SocketAddr) -> Option<IpAddr> {
     let s = std::net::UdpSocket::bind(if to.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).ok()?;

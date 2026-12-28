@@ -25,6 +25,8 @@ export const btMain: BtEntry[] = [
 
 export const btFeatured: BtEntry[] = [
   { to: "/plus/sites", zh: "站点增强", en: "Site Tools" },
+  { to: "/plus/waf", zh: "Nginx 防火墙", en: "Nginx Firewall" },
+  { to: "/plus/report", zh: "网站监控报表", en: "Traffic Reports" },
   { to: "/plus/php", zh: "旧版 PHP", en: "Legacy PHP" },
   { to: "/plus/guard", zh: "进程守护", en: "Process Guard" },
   { to: "/plus/workers", zh: "Workers 脚本", en: "Workers" },

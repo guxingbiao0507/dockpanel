@@ -15,6 +15,7 @@ pub mod guard;
 pub mod dbconf;
 pub mod offsite;
 pub mod own;
+pub mod monitor;
 pub mod names;
 pub mod ngx;
 pub mod pages;
@@ -22,6 +23,7 @@ pub mod php;
 pub mod predeploy;
 pub mod realip;
 pub mod vhost;
+pub mod waf;
 pub mod workers;
 pub mod wp;
 
@@ -303,7 +305,7 @@ async fn info() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "plus": VERSION,
         "agent": env!("CARGO_PKG_VERSION"),
-        "features": ["vhost", "php-legacy", "cron", "edge", "pages", "guard", "workers", "bt-import", "bt-api", "offsite"],
+        "features": ["vhost", "php-legacy", "cron", "edge", "pages", "guard", "workers", "bt-import", "bt-api", "offsite", "waf", "monitor"],
     }))
 }
 
@@ -322,6 +324,8 @@ pub fn router() -> Router<AppState> {
         .merge(offsite::router())
         .merge(dbconf::router())
         .merge(realip::router())
+        .merge(waf::router())
+        .merge(monitor::router())
 }
 
 /// Background work started with the daemon.
@@ -333,7 +337,7 @@ pub async fn startup() {
     }
     // What tasks and guarded processes print may hold anything, and the last lines
     // of it are kept with their results: no business of the sites' accounts.
-    for d in [LOGS.to_string(), format!("{VAR}/cron"), format!("{VAR}/offsite")] {
+    for d in [LOGS.to_string(), format!("{VAR}/cron"), format!("{VAR}/offsite"), monitor::DIR.to_string()] {
         if let Err(e) = private_dir(&d) {
             tracing::warn!("plus: {d} is still open to other accounts: {e}");
         }
@@ -355,10 +359,12 @@ pub async fn startup() {
         // What an earlier version rendered, rendered again: an update of the
         // agent reaches sites that nobody saves or publishes.
         tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        waf::refresh().await;
         edge::refresh().await;
         pages::refresh().await;
         vhost::refresh().await;
     });
+    tokio::spawn(monitor::collect_loop());
     tokio::spawn(names::watch_loop());
     tokio::spawn(edge::health_loop());
     tokio::spawn(guard::log_trim_loop());

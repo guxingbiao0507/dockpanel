@@ -12,6 +12,7 @@ mod jobs;
 mod offsite;
 pub mod notify;
 mod presets;
+mod traffic;
 pub mod retention;
 pub mod safety;
 mod watch;
@@ -117,20 +118,6 @@ async fn vhost_preview(State(state): State<AppState>, AdminUser(claims): AdminUs
 
 async fn vhost_list(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope) -> R {
     agent.get("/plus/vhost").await.map(Json).map_err(|e| pass("Site additions", e))
-}
-
-#[derive(serde::Deserialize)]
-struct WafLogQuery {
-    domain: Option<String>,
-    limit: Option<u32>,
-}
-
-async fn waf_log(AdminUser(_): AdminUser, ServerScope(_, agent): ServerScope, Query(q): Query<WafLogQuery>) -> R {
-    let mut path = format!("/plus/waf/log?limit={}", q.limit.unwrap_or(200).min(2000));
-    if let Some(d) = q.domain.as_deref() {
-        path.push_str(&format!("&domain={}", seg(d)?));
-    }
-    agent.get(&path).await.map(Json).map_err(|e| pass("Firewall log", e))
 }
 
 // ── Legacy PHP ──────────────────────────────────────────────────────────────
@@ -427,7 +414,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/plus/vhosts", get(vhost_list))
         .route("/api/plus/sites/{id}/vhost", get(vhost_get).put(vhost_put))
         .route("/api/plus/sites/{id}/vhost/preview", post(vhost_preview))
-        .route("/api/plus/waf/log", get(waf_log))
         .route("/api/plus/php", get(php_list))
         .route("/api/plus/php/{ver}", axum::routing::delete(php_remove))
         .route("/api/plus/php/{ver}/info", get(php_info))
@@ -458,6 +444,7 @@ pub fn router() -> Router<AppState> {
         .merge(edge::router())
         .merge(btimport::router())
         .merge(offsite::router())
+        .merge(traffic::router())
 }
 
 /// Tables the fork owns. Created here, idempotently, so that upstream's

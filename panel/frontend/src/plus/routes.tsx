@@ -13,6 +13,8 @@ const PlusGuard = lazy(() => import("./pages/PlusGuard"));
 const PlusWorkers = lazy(() => import("./pages/PlusWorkers"));
 const PlusOffsite = lazy(() => import("./pages/PlusOffsite"));
 const PlusBtImport = lazy(() => import("./pages/PlusBtImport"));
+const PlusWaf = lazy(() => import("./pages/PlusWaf"));
+const PlusReport = lazy(() => import("./pages/PlusReport"));
 const PlusPlugins = lazy(() => import("./pages/PlusPlugins"));
 
 /** Rendered inside upstream's `<Route element={<LayoutShell />}>`. */
@@ -30,6 +32,8 @@ export const plusRoutes = (
     <Route path="/plus/workers" element={<PlusWorkers />} />
     <Route path="/plus/offsite" element={<PlusOffsite />} />
     <Route path="/plus/bt-import" element={<PlusBtImport />} />
+    <Route path="/plus/waf" element={<PlusWaf />} />
+    <Route path="/plus/report" element={<PlusReport />} />
     <Route path="/plus/plugins" element={<PlusPlugins />} />
   </>
 );

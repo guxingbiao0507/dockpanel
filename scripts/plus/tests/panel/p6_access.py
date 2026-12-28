@@ -5,7 +5,7 @@ import lib
 U = {'user': 'dpplus-user@dockpanel.test', 'reseller': 'dpplus-reseller@dockpanel.test'}
 ZERO = '00000000-0000-0000-0000-000000000000'
 # 占位符全部换成不存在的对象：万一某个接口没拦住，也不会动到任何东西
-FILL = {'{id}': ZERO, '{job}': 'nosuchjob', '{ver}': '0.0', '{action}': 'nosuch', '{name}': 'dpplus-nosuch', '{n}': '1'}
+FILL = {'{id}': ZERO, '{job}': 'nosuchjob', '{ver}': '0.0', '{action}': 'nosuch', '{name}': 'dpplus-nosuch', '{n}': '1', '{domain}': 'nosuch.invalid'}
 def fill(p):
     for k, v in FILL.items(): p = p.replace(k, v)
     return p

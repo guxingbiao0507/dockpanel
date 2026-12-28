@@ -133,9 +133,14 @@ pub struct VhostPlus {
     /// No PHP under wp-content/uploads. Apart from `waf`, so that it works with
     /// the site firewall off.
     pub uploads_no_php: bool,
+    /// Log requests that take at least this many seconds; 0 turns it off.
+    pub slow_secs: u32,
 }
 
 const CACHE_STATUS: &str = "add_header X-Cache-Status $upstream_cache_status;";
+pub const SLOW_LOG: &str = "/var/log/nginx/dpplus-slow.log";
+/// Seconds, and what `$request_time` looks like from there on.
+const SLOW: [(u32, &str); 5] = [(1, "^(?:[1-9]|\\d\\d+)\\."), (2, "^(?:[2-9]|\\d\\d+)\\."), (3, "^(?:[3-9]|\\d\\d+)\\."), (5, "^(?:[5-9]|\\d\\d+)\\."), (10, "^\\d\\d+\\.")];
 const UPLOADS_RULE: &str = "location ~* ^/wp-content/uploads/.*\\.(?:php\\d?|phtml|pht|phar)(?:/|$) { return 403; }";
 
 impl VhostPlus {
@@ -150,6 +155,7 @@ impl VhostPlus {
             && !self.proxies.iter().any(|p| p.enabled)
             && !self.waf.enabled
             && !self.uploads_no_php
+            && self.slow_secs == 0
     }
 }
 
@@ -180,7 +186,14 @@ pub fn load(domain: &str) -> Option<VhostPlus> {
     }
 }
 
+/// Settings that say nothing are not kept: the site counts as never set up.
 fn save(domain: &str, cfg: &VhostPlus) -> Result<(), String> {
+    if *cfg == VhostPlus::default() {
+        return match std::fs::remove_file(cfg_path(domain)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        };
+    }
     let body = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
     super::write_atomic(&cfg_path(domain), body.as_bytes(), 0o600)
 }
@@ -201,7 +214,7 @@ fn check_snippet(what: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn is_ip_or_cidr(s: &str) -> bool {
+pub fn is_ip_or_cidr(s: &str) -> bool {
     let (ip, mask) = match s.split_once('/') {
         Some((i, m)) => (i, Some(m)),
         None => (s, None),
@@ -217,7 +230,7 @@ fn is_ip_or_cidr(s: &str) -> bool {
     }
 }
 
-fn check_regex_fragment(what: &str, s: &str) -> Result<(), String> {
+pub fn check_regex_fragment(what: &str, s: &str) -> Result<(), String> {
     if s.is_empty() || s.len() > 300 {
         return Err(format!("{what}每条规则长度需在 1～300 字符之间"));
     }
@@ -342,6 +355,10 @@ pub fn validate(domain: &str, cfg: &VhostPlus) -> Result<(), String> {
         check_snippet("代理的附加配置", &r.extra)?;
     }
 
+    if !SLOW.iter().any(|(n, _)| *n == cfg.slow_secs) && cfg.slow_secs != 0 {
+        return Err("慢请求的时间只能是 1、2、3、5 或 10 秒".into());
+    }
+
     let w = &cfg.waf;
     if w.cc_rate > 100_000 || w.cc_burst > 1_000_000 {
         return Err("访问频率限制超出允许范围".into());
@@ -452,11 +469,13 @@ fn render_waf(domain: &str, w: &Waf, has_limit_req_status: bool, p: &mut Parts) 
     };
     p.http.push(geo("w", &w.ip_white));
     p.http.push(geo("b", &w.ip_black));
-    p.http.push(format!("map \"$dpp_w_{s}$dpp_b_{s}\" $dpp_ip_{s} {{ default 0; \"01\" 1; }}"));
+    // Variables without the site in their name are set for all sites, see `waf`.
+    p.http.push(format!("map \"$dpp_b_{s}$dpp_gb\" $dpp_ip_{s} {{ default 0; \"~1\" 1; }}"));
+    p.http.push(format!("map \"$dpp_w_{s}$dpp_gw$dpp_on\" $dpp_let_{s} {{ default 1; \"001\" 0; }}"));
     let rule_map = |name: &str, var: &str, items: &[String]| {
-        let mut l = format!("map \"$dpp_w_{s}:{var}\" $dpp_{name}_{s} {{ default 0;");
+        let mut l = format!("map \"{var}\" $dpp_{name}_{s} {{ default 0;");
         for r in items {
-            l.push_str(&format!(" \"~*^0:.*(?:{r})\" 1;"));
+            l.push_str(&format!(" \"~*(?:{r})\" 1;"));
         }
         l.push_str(" }");
         l
@@ -464,21 +483,24 @@ fn render_waf(domain: &str, w: &Waf, has_limit_req_status: bool, p: &mut Parts) 
     p.http.push(rule_map("ua", "$http_user_agent", &w.ua_black));
     p.http.push(rule_map("uri", "$request_uri", &w.uri_black));
     p.http.push(format!(
-        "log_format dpp_waf_{s} '$time_iso8601\\t$remote_addr\\t$host\\t$request_method\\t$request_uri\\t$status\\t$dpp_reason\\t$http_user_agent';"
+        "log_format dpp_waf_{s} '$time_iso8601\\t$remote_addr\\t$host\\t$request_method\\t$request_uri\\t$status\\t$dpp_reason\\t$http_user_agent\\t{domain}';"
     ));
     p.http.push(format!("map \"$dpp_reason:$status\" $dpp_log_{s} {{ default 0; \"~^[a-z]\" 1; \"~:429$\" 1; }}"));
     if !w.hotlink_exts.is_empty() {
         p.http.push(format!("map \"$uri\" $dpp_hl_{s} {{ default 0; \"~*\\.(?:{})$\" 1; }}", w.hotlink_exts.join("|")));
     }
     if w.cc_rate > 0 {
-        p.http.push(format!("map $dpp_w_{s} $dpp_cck_{s} {{ default $binary_remote_addr; 1 \"\"; }}"));
+        p.http.push(format!("map $dpp_let_{s} $dpp_cck_{s} {{ default \"\"; 0 $binary_remote_addr; }}"));
         p.http.push(format!("limit_req_zone $dpp_cck_{s} zone=dpp_cc_{s}:10m rate={}r/s;", w.cc_rate));
     }
 
     p.head.push("    set $dpp_reason \"\";".into());
-    p.head.push(format!("    if ($dpp_ip_{s}) {{ set $dpp_reason \"ip\"; }}"));
+    p.head.push("    if ($dpp_gua) { set $dpp_reason $dpp_gua; }".into());
+    p.head.push("    if ($dpp_guri) { set $dpp_reason $dpp_guri; }".into());
     p.head.push(format!("    if ($dpp_ua_{s}) {{ set $dpp_reason \"ua\"; }}"));
     p.head.push(format!("    if ($dpp_uri_{s}) {{ set $dpp_reason \"uri\"; }}"));
+    p.head.push("    if ($dpp_guw) { set $dpp_reason \"\"; }".into());
+    p.head.push(format!("    if ($dpp_ip_{s}) {{ set $dpp_reason \"ip\"; }}"));
     if !w.hotlink_exts.is_empty() {
         // Not in a location of its own: that would take these files away from the
         // reverse proxy or the rewrite rules that produce them.
@@ -491,6 +513,8 @@ fn render_waf(domain: &str, w: &Waf, has_limit_req_status: bool, p: &mut Parts) 
         p.head.push(format!("    set $dpp_hot \"$dpp_hl_{s}:$invalid_referer\";"));
         p.head.push("    if ($dpp_hot = \"1:1\") { set $dpp_reason \"hotlink\"; }".into());
     }
+    // An address let through, or the firewall switched off as a whole.
+    p.head.push(format!("    if ($dpp_let_{s}) {{ set $dpp_reason \"\"; }}"));
     p.head.push("    if ($dpp_reason) { return 403; }".into());
     if w.cc_rate > 0 {
         let burst = if w.cc_burst == 0 { w.cc_rate * 2 } else { w.cc_burst };
@@ -506,6 +530,16 @@ fn render_waf(domain: &str, w: &Waf, has_limit_req_status: bool, p: &mut Parts) 
             quote_list(&w.no_php_dirs)
         ));
     }
+}
+
+fn render_slow(domain: &str, secs: u32, p: &mut Parts) {
+    let Some((_, re)) = SLOW.iter().find(|(n, _)| *n == secs) else { return };
+    let s = slug(domain);
+    p.http.push(format!("map $request_time $dpp_slow_{s} {{ default 0; \"~{re}\" 1; }}"));
+    p.http.push(format!(
+        "log_format dpp_slow_{s} '$time_iso8601\\t$remote_addr\\t$host\\t$request_method\\t$request_uri\\t$status\\t$request_time\\t$upstream_response_time\\t{domain}';"
+    ));
+    p.head.push(format!("    access_log {SLOW_LOG} dpp_slow_{s} if=$dpp_slow_{s};"));
 }
 
 fn render_proxies(domain: &str, cfg: &VhostPlus, p: &mut Parts) {
@@ -802,6 +836,7 @@ pub fn apply_to_text(domain: &str, text: &str, cfg: &VhostPlus) -> Result<String
         indent(a, &mut parts.head);
     }
     render_waf(domain, &cfg.waf, has_limit_req_status, &mut parts);
+    render_slow(domain, cfg.slow_secs, &mut parts);
     if cfg.uploads_no_php {
         parts.head.push(format!("    {UPLOADS_RULE}"));
     }
@@ -886,6 +921,9 @@ pub fn decorate(domain: &str, rendered: String) -> String {
 }
 
 fn prepare_dirs(cfg: &VhostPlus) {
+    if cfg.waf.enabled {
+        super::waf::ensure();
+    }
     if cfg.proxies.iter().any(|p| p.enabled && p.cache_minutes > 0) {
         let _ = std::fs::create_dir_all(format!("{}/cache", super::VAR));
     }
@@ -959,9 +997,9 @@ async fn again(which: impl Fn(&VhostPlus) -> bool) -> Vec<String> {
     wrong
 }
 
-/// Bring vhosts with a proxy cache or their own PHP up to what this version renders.
+/// Bring vhosts with a firewall, a proxy cache or their own PHP up to what this version renders.
 pub async fn refresh() {
-    for e in again(|c| !c.php_version.is_empty() || c.proxies.iter().any(|p| p.enabled && p.cache_minutes > 0)).await {
+    for e in again(|c| c.waf.enabled || !c.php_version.is_empty() || c.proxies.iter().any(|p| p.enabled && p.cache_minutes > 0)).await {
         tracing::warn!("plus: could not refresh a vhost: {e}");
     }
 }
@@ -993,13 +1031,19 @@ pub fn uploads_locked(domain: &str) -> bool {
 
 /// Turn that rule on, leaving every other setting of the site as it is.
 pub async fn lock_uploads(domain: &str) -> Result<(), String> {
+    change(domain, |c| c.uploads_no_php = true).await
+}
+
+/// Change some settings of a site and leave the others as they are.
+pub async fn change(domain: &str, f: impl FnOnce(&mut VhostPlus)) -> Result<(), String> {
     let _changing = CHANGING.lock().await;
     let mut cfg = match load(domain) {
         Some(c) => c,
         None if std::path::Path::new(&cfg_path(domain)).exists() => return Err("站点的 Plus 设置文件损坏，没有做任何改动".into()),
         None => VhostPlus::default(),
     };
-    cfg.uploads_no_php = true;
+    f(&mut cfg);
+    validate(domain, &cfg)?;
     super::names::learn(names_in(&cfg).collect()).await;
     apply(domain, &cfg).await?;
     save(domain, &cfg)
@@ -1017,6 +1061,7 @@ pub fn on_site_removed(domain: &str) {
         }
     }
     let _ = std::fs::remove_file(cfg_path(domain));
+    super::monitor::forget(domain);
     super::caches::sweep_soon();
 }
 
@@ -1028,6 +1073,7 @@ pub fn on_site_renamed(old: &str, new: &str) {
     if !is_valid_domain(old) || !is_valid_domain(new) {
         return;
     }
+    super::monitor::rename(old, new);
     let Ok(raw) = std::fs::read_to_string(cfg_path(old)) else { return };
     let Ok(cfg) = serde_json::from_str::<VhostPlus>(&raw.replace(old, new)) else {
         tracing::warn!("plus: the plus settings of {old} could not follow it to {new}");
@@ -1119,11 +1165,7 @@ async fn put_vhost(
     if !old.php_version.is_empty() && old.php_version != cfg.php_version {
         super::php::remove_pool(&old.php_version, &domain).await;
     }
-    if cfg.is_noop() && cfg == VhostPlus::default() {
-        let _ = std::fs::remove_file(cfg_path(&domain));
-    } else {
-        save(&domain, &cfg).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &format!("保存设置失败：{e}")))?;
-    }
+    save(&domain, &cfg).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &format!("保存设置失败：{e}")))?;
     Ok(Json(serde_json::json!({ "ok": true, "config": cfg })))
 }
 
@@ -1162,42 +1204,11 @@ async fn list_vhosts() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "sites": out }))
 }
 
-#[derive(Deserialize)]
-struct WafLogQuery {
-    domain: Option<String>,
-    limit: Option<usize>,
-}
-
-/// Newest-first tail of the firewall log, optionally for one site.
-async fn waf_log(axum::extract::Query(q): axum::extract::Query<WafLogQuery>) -> Json<serde_json::Value> {
-    let limit = q.limit.unwrap_or(200).min(2000);
-    let text = super::tail_file("/var/log/nginx/dpplus-waf.log", 2 * 1024 * 1024);
-    let mut rows = Vec::new();
-    for line in text.lines().rev() {
-        let f: Vec<&str> = line.split('\t').collect();
-        if f.len() < 8 {
-            continue;
-        }
-        if q.domain.as_deref().is_some_and(|d| d != f[2]) {
-            continue;
-        }
-        rows.push(serde_json::json!({
-            "time": f[0], "ip": f[1], "host": f[2], "method": f[3], "uri": f[4],
-            "status": f[5], "reason": if f[6].is_empty() { "cc" } else { f[6] }, "ua": f[7],
-        }));
-        if rows.len() >= limit {
-            break;
-        }
-    }
-    Json(serde_json::json!({ "rows": rows }))
-}
-
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/plus/vhost", get(list_vhosts))
         .route("/plus/vhost/{domain}", get(get_vhost).put(put_vhost))
         .route("/plus/vhost/{domain}/preview", post(preview_vhost))
-        .route("/plus/waf/log", get(waf_log))
 }
 
 #[cfg(test)]

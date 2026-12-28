@@ -7,6 +7,8 @@ export const plusNavGroup: NavGroup = {
   label: "Plus 增强",
   items: [
     { to: "/plus/sites", label: "站点增强", iconName: "sites", adminOnly: true },
+    { to: "/plus/waf", label: "Nginx 防火墙", iconName: "security", adminOnly: true },
+    { to: "/plus/report", label: "网站监控报表", iconName: "monitoring", adminOnly: true },
     { to: "/plus/php", label: "旧版 PHP", iconName: "apps", adminOnly: true },
     { to: "/plus/cron", label: "计划任务", iconName: "crons", adminOnly: true },
     { to: "/plus/guard", label: "进程守护", iconName: "monitoring", adminOnly: true },

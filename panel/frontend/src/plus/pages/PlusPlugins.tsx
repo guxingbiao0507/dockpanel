@@ -8,13 +8,13 @@ type Kind = "builtin" | "plus" | "app" | "todo";
 interface Plugin { bt: string; what: string; kind: Kind; to?: string; note: string }
 
 const PLUGINS: Plugin[] = [
-  { bt: "Nginx 防火墙（btwaf）", what: "站点 WAF、CC 防护、IP 黑白名单", kind: "plus", to: "/plus/sites", note: "站点增强 → 防火墙；全局规则在「安全」里" },
+  { bt: "Nginx 防火墙（btwaf）", what: "站点 WAF、CC 防护、IP 黑白名单", kind: "plus", to: "/plus/waf", note: "Nginx 防火墙：全局规则、各站点开关、拦截记录；单个站点的细则在「站点增强」" },
   { bt: "伪静态 / 反向代理", what: "规则预设、跨主机代理", kind: "plus", to: "/plus/sites", note: "站点增强" },
   { bt: "PHP 多版本（5.6 – 8.0）", what: "老项目需要的旧版 PHP", kind: "plus", to: "/plus/php", note: "旧版 PHP；8.1 及以上用原版自带的" },
   { bt: "计划任务", what: "Shell 脚本、访问 URL、执行日志", kind: "plus", to: "/plus/cron", note: "计划任务" },
   { bt: "负载均衡", what: "多后端分发与健康检查", kind: "plus", to: "/plus/edge", note: "负载均衡与 CDN" },
   { bt: "网站加速 / 堡塔 CDN", what: "节点缓存、清缓存", kind: "plus", to: "/plus/edge", note: "负载均衡与 CDN" },
-  { bt: "网站监控报表", what: "流量、状态码、慢请求", kind: "builtin", to: "/monitoring", note: "监控；CDN 站点另有命中率统计" },
+  { bt: "网站监控报表", what: "访问量、来源、蜘蛛、状态码、慢请求", kind: "plus", to: "/plus/report", note: "网站监控报表；CDN 站点另有命中率统计" },
   { bt: "系统监控", what: "CPU / 内存 / 磁盘 / 告警", kind: "builtin", to: "/monitoring", note: "监控" },
   { bt: "宝塔 WebShell / SSH 终端", what: "网页终端", kind: "builtin", to: "/terminal", note: "终端" },
   { bt: "文件管理", what: "在线编辑、上传（单个文件不超过 1.5 MB，暂不支持解压）", kind: "builtin", to: "/sites", note: "站点 → 文件" },

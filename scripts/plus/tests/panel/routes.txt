@@ -58,7 +58,16 @@ GET /api/plus/sites/{id}/vhost
 PUT /api/plus/sites/{id}/vhost
 POST /api/plus/sites/{id}/vhost/preview
 GET /api/plus/vhosts
+GET /api/plus/waf
+PUT /api/plus/waf
+POST /api/plus/waf/ip/{action}
 GET /api/plus/waf/log
+GET /api/plus/waf/report
+PUT /api/plus/waf/site/{domain}
+GET /api/plus/monitor
+PUT /api/plus/monitor/settings
+GET /api/plus/monitor/site/{domain}
+GET /api/plus/monitor/site/{domain}/log
 GET /api/plus/workers
 POST /api/plus/workers-runtime/install
 DELETE /api/plus/workers/{name}
