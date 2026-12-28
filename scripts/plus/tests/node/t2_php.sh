@@ -46,6 +46,13 @@ has "重载不会被当成人为停止（重启服务器后容器能自己起来
 docker stop dpplus-php74 >/dev/null; for i in $(seq 1 45); do sleep 2; [ "$(docker inspect -f '{{.State.Status}}' dpplus-php74)" = running ] && break; done; sleep 2
 C=$(web $D /index.php/a/b); has "容器停了会自动拉起" "$(cat $WORK/web.out)" 'V=7.4.'
 
+echo "[*] 上传上限：nginx 跟着 PHP 的设置放宽"
+R=$(TMO=600 agp /plus/vhost/$D '{"php_version":"7.4","php":{"upload_max_mb":200}}'); has "保存" "$R" '"ok":true'
+echo '<?php echo "GOT=".($_FILES["f"]["size"]??"none");' > $ROOT/up.php; chown $OWNER $ROOT/up.php; truncate -s 150M $WORK/up.bin
+has "150 MB 的文件能传上去" "$(curl -s -m 100 -H "Host: $D" -F "f=@$WORK/up.bin" http://$IP/up.php)" "GOT=$((150*1048576))"
+R=$(TMO=600 agp /plus/vhost/$D '{"php_version":"7.4"}'); [ "$(grep -c '^ *client_max_body_size' $CONF)" = 1 ] && has "改小后回到网站自己的上限" "$(grep '^ *client_max_body_size' $CONF)" '128m' || bad "改小后回到网站自己的上限"
+rm -f $WORK/up.bin $ROOT/up.php
+
 echo "[4] 切到 PHP 5.6"
 R=$(TMO=600 agp /plus/vhost/$D '{"php_version":"5.6"}'); has "保存" "$R" '"ok":true'
 C=$(web $D /); O=$(cat $WORK/web.out); has "运行在 5.6" "$O" 'V=5.6.'; has "5.6 身份正确" "$O" "UID=$OUID"

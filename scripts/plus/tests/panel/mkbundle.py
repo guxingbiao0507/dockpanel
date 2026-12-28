@@ -38,7 +38,7 @@ manifest = {
     'export': {'with_files': True, 'with_db': True, 'with_secrets': False},
     'sites': [
         site(id=1, name='btshop.dockpanel.test', path='/www/wwwroot/btshop.dockpanel.test', php_version='74',
-             domains=[{'name': 'btshop.dockpanel.test', 'port': 80}, {'name': 'www.btshop.dockpanel.test', 'port': 80}],
+             domains=[{'name': 'btshop.dockpanel.test', 'port': 80}, {'name': 'www.btshop.dockpanel.test', 'port': 80}, {'name': 'btshop.dockpanel.test', 'port': 8080}],
              rewrite={'present': True, 'defines_root_location': True},
              proxies=[{'name': 'api', 'path': '/upstream/', 'target': 'http://127.0.0.1:18990/', 'host_header': '$host', 'websocket': False,
                        'cache': False, 'sub_filters': [], 'advanced': False, 'enabled': True, 'source': 'panel', 'file': None}],

@@ -151,7 +151,7 @@ export default function PlusBtImport() {
   return (
     <Page title="从宝塔导入" subtitle="把宝塔上的站点、数据库和计划任务重建到当前节点：可以通过宝塔 API 直接拉取，也可以先用导出脚本生成迁移包。">
       {error && <Notice kind="error">{error}</Notice>}
-      <Card title="方式一：通过宝塔 API 直接拉取" hint="先在宝塔「面板设置 → API 接口」里开启 API，并把本节点的 IP 加入白名单。配置只读取、不修改；站点文件和数据库取的是宝塔上已有的备份。密钥只在本次操作中使用，不会保存。">
+      <Card title="方式一：通过宝塔 API 直接拉取" hint="先在宝塔「面板设置 → API 接口」里开启 API，并把本节点的 IP 加入白名单。配置只读取、不修改；站点文件和数据库取的是宝塔上最新的一份备份，备份之后的改动不在里面。密钥只在本次操作中使用，不会保存。">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <Field label="宝塔面板地址" hint="例如 https://1.2.3.4:8888，不需要带安全入口"><input className={monoCls} value={bt.url} onChange={(e) => setBt({ ...bt, url: e.target.value })} placeholder="https://" /></Field>
           <Field label="API 密钥"><input className={monoCls} type="password" autoComplete="off" value={bt.key} onChange={(e) => setBt({ ...bt, key: e.target.value })} /></Field>
@@ -160,9 +160,9 @@ export default function PlusBtImport() {
           <Toggle checked={bt.insecure} onChange={(v) => setBt({ ...bt, insecure: v })} label="跳过证书校验（宝塔默认是自签名证书）" />
           <Toggle checked={bt.with_files} onChange={(v) => setBt({ ...bt, with_files: v })} label="拉取站点文件" />
           <Toggle checked={bt.with_db} onChange={(v) => setBt({ ...bt, with_db: v })} label="拉取数据库" />
-          <Toggle checked={bt.make_backups} onChange={(v) => setBt({ ...bt, make_backups: v })} label="没有备份时让宝塔新建" />
+          <Toggle checked={bt.make_backups} onChange={(v) => setBt({ ...bt, make_backups: v })} label="没有一天内的备份时让宝塔新建" />
         </div>
-        {bt.make_backups && <Notice kind="info">勾选后，对于没有现成备份的站点或数据库，会调用宝塔自己的「备份」功能新建一份。备份会占用宝塔主机的磁盘，并留在宝塔的备份列表里，不会自动删除。</Notice>}
+        {bt.make_backups && <Notice kind="info">勾选后，对于一天内没有备份过的站点或数据库，会调用宝塔自己的「备份」功能新建一份。备份会占用宝塔主机的磁盘，并留在宝塔的备份列表里，不会自动删除。</Notice>}
         <div className="flex items-center gap-3">
           <Btn kind="ghost" onClick={testBt} disabled={!!busy || !conn.url || !conn.key}>{busy === "bt-test" ? "连接中…" : "测试连接"}</Btn>
           <Btn onClick={pullBt} disabled={!!busy || !btSites || !btSites.some((n) => btPick[n])}>{busy === "bt-pull" ? "拉取中…" : "开始拉取"}</Btn>

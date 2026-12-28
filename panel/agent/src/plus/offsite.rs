@@ -478,6 +478,8 @@ struct Sent {
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct State {
+    /// Where these files were sent to, see [`place`].
+    place: String,
     files: BTreeMap<String, Sent>,
     last_run: i64,
     last_ok: i64,
@@ -485,8 +487,33 @@ struct State {
     last_summary: String,
 }
 
-fn load_state(id: &str) -> State {
+/// What decides where an uploaded file ends up. Not the way there: a password,
+/// TLS or the provider's internal address may change without moving anything.
+fn place(d: &Dest) -> String {
+    let parts: Vec<&str> = match d.kind.as_str() {
+        "ftp" => return format!("ftp {}:{} {} {}", d.host.to_ascii_lowercase(), d.port, d.user, d.path),
+        "webdav" => vec!["webdav", &d.url, &d.user, &d.path],
+        "oss" => vec!["oss", &d.region, &d.bucket, &d.endpoint, &d.path],
+        _ => vec!["dir", &d.path],
+    };
+    parts.join(" ")
+}
+
+/// The record as it applies to `d` today: files sent somewhere else are not there.
+fn settled(mut st: State, d: &Dest) -> State {
+    let now = place(d);
+    if !st.place.is_empty() && st.place != now {
+        st = State::default();
+    }
+    st.place = now;
+    st
+}
+
+fn read_state(id: &str) -> State {
     std::fs::read(format!("{}/{id}.json", state_dir())).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+fn load_state(d: &Dest) -> State {
+    settled(read_state(&d.id), d)
 }
 fn save_state(id: &str, s: &State) {
     if let Ok(b) = serde_json::to_vec(s) {
@@ -611,6 +638,14 @@ fn progress(id: &str, text: Option<String>) {
     }
 }
 
+/// Clears the mark of a running pass, however the pass ends.
+struct Busy(String);
+impl Drop for Busy {
+    fn drop(&mut self) {
+        progress(&self.0, None);
+    }
+}
+
 /// One pass for one destination: upload what is new, expire what is old.
 async fn sync(d: &Dest) {
     {
@@ -620,8 +655,9 @@ async fn sync(d: &Dest) {
         }
         r.insert(d.id.clone(), "正在检查…".into());
     }
+    let _busy = Busy(d.id.clone());
     let now = chrono::Utc::now().timestamp();
-    let mut st = load_state(&d.id);
+    let mut st = load_state(d);
     st.last_run = now;
     let (mut sent, mut bytes, mut failed, mut removed) = (0u32, 0u64, 0u32, 0u32);
     let mut error = String::new();
@@ -688,16 +724,16 @@ async fn sync(d: &Dest) {
         st.last_ok = now;
     }
     save_state(&d.id, &st);
-    progress(&d.id, None);
 }
 
 /// Background loop: run each enabled destination when its interval has passed.
+/// Each on its own, so that a slow one does not keep the others waiting.
 pub async fn sync_loop() {
     tokio::time::sleep(std::time::Duration::from_secs(90)).await;
     loop {
         for d in all().into_iter().filter(|d| d.enabled) {
-            if chrono::Utc::now().timestamp() - load_state(&d.id).last_run >= d.every_minutes as i64 * 60 {
-                sync(&d).await;
+            if chrono::Utc::now().timestamp() - load_state(&d).last_run >= d.every_minutes as i64 * 60 {
+                tokio::spawn(async move { sync(&d).await });
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(300)).await;
@@ -711,7 +747,7 @@ fn public(d: &Dest) -> Value {
         v[format!("has_{k}")] = json!(!v[k].as_str().unwrap_or("").is_empty());
         v[k] = json!("");
     }
-    let st = load_state(&d.id);
+    let st = load_state(d);
     let live: Vec<&Sent> = st.files.values().filter(|s| !s.expired).collect();
     v["state"] = json!({
         "last_run": st.last_run, "last_ok": st.last_ok, "last_error": st.last_error, "last_summary": st.last_summary,
@@ -746,10 +782,19 @@ async fn save(Path(id): Path<String>, Json(mut d): Json<Dest>) -> Result<Json<Va
         }
     }
     validate(&mut d).map_err(bad)?;
+    let mut moved = false;
+    if let Some(o) = &old {
+        moved = place(o) != place(&d);
+        let st = read_state(&o.id);
+        if moved && st.place.is_empty() && !st.files.is_empty() {
+            // Written before places were recorded: these files went to the old one.
+            save_state(&o.id, &settled(st, o));
+        }
+    }
     std::fs::create_dir_all(defs_dir()).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()))?;
     let _ = std::fs::set_permissions(defs_dir(), std::os::unix::fs::PermissionsExt::from_mode(0o700));
     write_atomic(&format!("{}/{}.json", defs_dir(), d.id), &serde_json::to_vec_pretty(&d).unwrap_or_default(), 0o600).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
-    Ok(Json(json!({ "ok": true, "destination": public(&d) })))
+    Ok(Json(json!({ "ok": true, "moved": moved, "destination": public(&d) })))
 }
 
 /// DELETE /plus/offsite/{id} — forget a destination. What is already on the
@@ -802,7 +847,7 @@ async fn run_now(Path(id): Path<String>) -> Result<Json<Value>, ApiErr> {
 /// GET /plus/offsite/{id}/files — what has been uploaded, newest first.
 async fn files(Path(id): Path<String>) -> Result<Json<Value>, ApiErr> {
     let d = need(&id)?;
-    let st = load_state(&d.id);
+    let st = load_state(&d);
     let mut rows: Vec<(&String, &Sent)> = st.files.iter().collect();
     rows.sort_by(|a, b| b.1.uploaded_at.cmp(&a.1.uploaded_at));
     let out: Vec<Value> = rows
@@ -822,7 +867,7 @@ struct FetchBody {
 /// was, when the local copy is gone. An existing file is never overwritten.
 async fn fetch_back(Path(id): Path<String>, Json(b): Json<FetchBody>) -> Result<Json<Value>, ApiErr> {
     let d = need(&id)?;
-    let st = load_state(&d.id);
+    let st = load_state(&d);
     if !rel_ok(&b.path) || !st.files.get(&b.path).is_some_and(|s| !s.expired) {
         return Err(err(StatusCode::NOT_FOUND, "远端没有这个文件的记录（可能已过期清理）"));
     }
@@ -944,6 +989,22 @@ mod tests {
         // The newest one is no use when it is no longer there.
         files.get_mut("a.com/a.com-20260102-030000.tar.gz").unwrap().expired = true;
         assert!(due(&files, 7, far).is_empty());
+    }
+
+    #[test]
+    fn files_sent_somewhere_else_do_not_count_as_sent() {
+        let sent = |d: &Dest| settled(State { files: [("a.gz".to_string(), Sent::default())].into(), last_run: 5, ..Default::default() }, d);
+        let d = oss();
+        // From before places were recorded: taken to be where the settings say.
+        let st = sent(&d);
+        assert!(st.files.len() == 1 && !st.place.is_empty());
+        for same in [Dest { secret_key: "new".into(), internal: true, keep_days: 9, name: "x".into(), ..d.clone() }, d.clone()] {
+            assert_eq!(settled(sent(&d), &same).files.len(), 1);
+        }
+        for other in [Dest { path: "b".into(), ..d.clone() }, Dest { bucket: "other".into(), ..d.clone() }, Dest { region: "cn-beijing".into(), ..d.clone() }] {
+            let st = settled(sent(&d), &other);
+            assert!(st.files.is_empty() && st.last_run == 0 && st.place == place(&other));
+        }
     }
 
     #[test]

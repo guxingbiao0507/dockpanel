@@ -225,8 +225,7 @@ impl Bt {
     }
 
     /// The newest usable local backup of a site (`kind` 0) or database (1):
-    /// `(file on the source, size)`.
-    async fn latest_backup(&self, kind: &str, id: &str) -> Result<Option<(String, u64)>, String> {
+    async fn latest_backup(&self, kind: &str, id: &str) -> Result<Option<Backup>, String> {
         let rows = self.rows(&[("table", "backup"), ("search", id), ("type", kind), ("limit", "50"), ("p", "1")]).await?;
         let s = |v: &Value| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
         Ok(rows
@@ -236,24 +235,63 @@ impl Bt {
             .filter(|r| r["filename"].as_str().is_some_and(|f| f.starts_with('/') && !f.contains('|')))
             .filter(|r| r["size"].as_u64().or_else(|| r["size"].as_str().and_then(|x| x.parse().ok())).unwrap_or(0) > 0)
             .max_by_key(|r| r["id"].as_i64().unwrap_or(0))
-            .map(|r| (r["filename"].as_str().unwrap_or("").to_string(), r["size"].as_u64().or_else(|| r["size"].as_str().and_then(|x| x.parse().ok())).unwrap_or(0))))
+            .map(|r| Backup {
+                file: r["filename"].as_str().unwrap_or("").to_string(),
+                size: r["size"].as_u64().or_else(|| r["size"].as_str().and_then(|x| x.parse().ok())).unwrap_or(0),
+                made: r["addtime"].as_str().and_then(|t| chrono::NaiveDateTime::parse_from_str(t.trim(), "%Y-%m-%d %H:%M:%S").ok()),
+            }))
     }
 
-    /// The backup to transfer; made on the source first when there is none and
-    /// the caller allowed it.
-    async fn backup(&self, kind: &str, id: &str, make: bool) -> Result<(String, u64), String> {
-        if let Some(b) = self.latest_backup(kind, id).await? {
-            return Ok(b);
+    /// The backup to transfer, and what to say about it when it is not a recent
+    /// one. The source makes a new one first if the caller allowed it.
+    async fn backup(&self, kind: &str, id: &str, make: bool) -> Result<(Backup, Option<String>), String> {
+        let have = self.latest_backup(kind, id).await?;
+        let recent = have.as_ref().is_some_and(|b| b.recent(chrono::Local::now().naive_local()));
+        match have {
+            Some(b) if recent => Ok((b, None)),
+            Some(b) if !make => {
+                let note = format!("用的是宝塔上{}，之后的改动不在里面。要最新的数据，请先在宝塔里备份一次，或勾选「没有一天内的备份时让宝塔新建」，再重新拉取", b.dated());
+                Ok((b, Some(note)))
+            }
+            None if !make => Err("宝塔上没有现成的本地备份（可以勾选「没有一天内的备份时让宝塔新建」，或先在宝塔里手动备份一次）".into()),
+            have => match (self.make_backup(kind, id).await, have) {
+                (Ok(b), _) => Ok((b, None)),
+                (Err(e), Some(b)) => {
+                    let note = format!("{e}。改用了宝塔上{}，之后的改动不在里面", b.dated());
+                    Ok((b, Some(note)))
+                }
+                (Err(e), None) => Err(e),
+            },
         }
-        if !make {
-            return Err("宝塔上没有现成的本地备份（可以勾选「没有备份时让宝塔新建」，或先在宝塔里手动备份一次）".into());
-        }
+    }
+
+    async fn make_backup(&self, kind: &str, id: &str) -> Result<Backup, String> {
         let path = if kind == "0" { "/site" } else { "/database" };
         let v = self.call(path, "ToBackup", &[("id", id)], 4 * 3600).await?;
         if v["status"] == false {
             return Err(format!("宝塔新建备份失败：{}", v["msg"].as_str().unwrap_or("未知原因")));
         }
         self.latest_backup(kind, id).await?.ok_or_else(|| "宝塔说备份成功，但备份列表里找不到可下载的文件".to_string())
+    }
+}
+
+/// A backup file on the source panel.
+struct Backup {
+    file: String,
+    size: u64,
+    /// By the source's own clock.
+    made: Option<chrono::NaiveDateTime>,
+}
+
+impl Backup {
+    /// Made within a day. The clocks may be in different time zones, which this
+    /// is too coarse to care about.
+    fn recent(&self, now: chrono::NaiveDateTime) -> bool {
+        self.made.is_some_and(|m| now - m < chrono::Duration::hours(24))
+    }
+
+    fn dated(&self) -> String {
+        self.made.map_or_else(|| "一份没有注明日期的备份".to_string(), |m| format!(" {} 的备份", m.format("%Y-%m-%d %H:%M")))
     }
 }
 
@@ -268,7 +306,7 @@ async fn settle_site_archive(got: &FsPath, remote: &str, out: &FsPath) -> Result
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
         // python's zipfile refuses absolute paths and `..` members on extraction.
         let r = async {
-            run("python3", &["-m", "zipfile", "-e", &g, &tmp], 3600).await.map_err(|e| format!("解压 zip 备份失败：{e}"))?;
+            run("python3", &["-I", "-c", super::pages::UNZIP, &g, &tmp], 3600).await.map_err(|e| format!("解压 zip 备份失败：{e}"))?;
             run("tar", &["-czf", &o, "-C", &tmp, "."], 3600).await.map_err(|e| format!("重新打包失败：{e}"))
         }
         .await;
@@ -490,7 +528,11 @@ async fn pull(bt: &Bt, b: &PullBody, dir: &FsPath) -> Result<(), String> {
         if b.with_files {
             say(format!("站点 {name}：准备站点文件"));
             match bt.backup("0", &id, b.make_backups).await {
-                Ok((remote, size)) => {
+                Ok((Backup { file: remote, size, .. }, old)) => {
+                    if let Some(old) = old {
+                        say(format!("站点 {name}：{old}"));
+                        notes.push(format!("站点文件{old}"));
+                    }
                     say(format!("站点 {name}：下载 {}（{} MB）", remote.rsplit('/').next().unwrap_or(""), size / 1048576));
                     let got = sdir.join("files.part");
                     let _ = std::fs::remove_file(&got);
@@ -509,13 +551,13 @@ async fn pull(bt: &Bt, b: &PullBody, dir: &FsPath) -> Result<(), String> {
                         Err(e) => {
                             let _ = std::fs::remove_file(&got);
                             say(format!("站点 {name}：文件没有拉取成功：{e}"));
-                            notes.push(format!("站点文件没有拉取成功：{e}"));
+                            bundle["files_error"] = json!(e);
                         }
                     }
                 }
                 Err(e) => {
                     say(format!("站点 {name}：{e}"));
-                    notes.push(format!("站点文件没有拉取：{e}"));
+                    bundle["files_error"] = json!(e);
                 }
             }
         }
@@ -527,7 +569,7 @@ async fn pull(bt: &Bt, b: &PullBody, dir: &FsPath) -> Result<(), String> {
             "project_type": row["project_type"].as_str().unwrap_or("PHP"), "php_version": php,
             "domains": domains, "bindings": [], "redirects": [], "dir_auth": [], "hotlink": { "enabled": false },
             "ssl": { "enabled": ssl_on }, "rewrite": { "present": rewrite }, "proxies": proxies,
-            "compat": { "apache_htaccess": webserver == "apache", "notes": notes }, "bundle": bundle,
+            "compat": { "apache_htaccess": webserver == "apache", "notes": notes }, "pull_notes": notes, "bundle": bundle,
         }));
     }
 
@@ -541,12 +583,16 @@ async fn pull(bt: &Bt, b: &PullBody, dir: &FsPath) -> Result<(), String> {
         }
         let kind = row["type"].as_str().unwrap_or("MySQL").to_string();
         let remote_db = row["db_type"].as_i64().unwrap_or(0) != 0;
-        let mut dump = Value::Null;
+        let (mut dump, mut dump_error) = (Value::Null, Value::Null);
         let mut size = Value::Null;
         if b.with_db && kind.eq_ignore_ascii_case("mysql") && safe_name(&name) {
             say(format!("数据库 {name}：准备导出文件"));
             match bt.backup("1", &id, b.make_backups).await {
-                Ok((remote, bytes)) => {
+                Ok((Backup { file: remote, size: bytes, .. }, old)) => {
+                    if let Some(old) = old {
+                        say(format!("数据库 {name}：{old}"));
+                        warnings.push(format!("数据库 {name} {old}"));
+                    }
                     say(format!("数据库 {name}：下载 {}（{} MB）", remote.rsplit('/').next().unwrap_or(""), bytes / 1048576));
                     let got = dir.join(format!("databases/{name}.part"));
                     let _ = std::fs::remove_file(&got);
@@ -566,19 +612,21 @@ async fn pull(bt: &Bt, b: &PullBody, dir: &FsPath) -> Result<(), String> {
                             let _ = std::fs::remove_file(&got);
                             say(format!("数据库 {name}：没有拉取成功：{e}"));
                             warnings.push(format!("数据库 {name} 没有拉取成功：{e}"));
+                            dump_error = json!(e);
                         }
                     }
                 }
                 Err(e) => {
                     say(format!("数据库 {name}：{e}"));
                     warnings.push(format!("数据库 {name} 没有拉取：{e}"));
+                    dump_error = json!(e);
                 }
             }
         }
         databases.push(json!({
             "id": row["id"], "site_id": if site_ids.contains(&pid) { row["pid"].clone() } else { Value::Null }, "name": name, "username": row["username"],
             "type": if kind.eq_ignore_ascii_case("mysql") { "MySQL".to_string() } else { kind }, "password": null, "password_state": "omitted",
-            "access": row["accept"], "remote_server": if remote_db { json!("remote") } else { Value::Null }, "size_bytes": size, "dump": dump,
+            "access": row["accept"], "remote_server": if remote_db { json!("remote") } else { Value::Null }, "size_bytes": size, "dump": dump, "dump_error": dump_error,
         }));
     }
 
@@ -723,6 +771,16 @@ mod tests {
         assert_eq!(cron_expr("month", &n(15), &n(4), &n(0)).as_deref(), Some("0 4 15 * *"));
         assert!(cron_expr("second-n", &n(5), &Value::Null, &Value::Null).is_none());
         assert!(cron_expr("day", &Value::Null, &n(99), &n(0)).is_none() && cron_expr("minute-n", &n(0), &Value::Null, &Value::Null).is_none());
+    }
+
+    #[test]
+    fn an_old_backup_is_told_from_a_recent_one() {
+        let at = |s: &str| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").ok();
+        let b = |s: &str| Backup { file: "/x".into(), size: 1, made: at(s) };
+        let now = at("2026-12-28 12:00:00").unwrap();
+        assert!(b("2026-12-28 03:00:00").recent(now) && b("2026-12-28 15:00:00").recent(now));
+        assert!(!b("2026-12-27 11:00:00").recent(now) && !b("").recent(now));
+        assert!(b("2026-05-01 03:00:00").dated().contains("2026-05-01 03:00") && b("").dated().contains("没有注明日期"));
     }
 
     #[test]

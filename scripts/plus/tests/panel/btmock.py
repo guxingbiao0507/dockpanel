@@ -21,6 +21,10 @@ def tgz(path, files, folder='.'):
         for name, data in files.items():
             b = data.encode(); i = tarfile.TarInfo(folder + '/' + name); i.size = len(b); i.mode = 0o644; t.addfile(i, io.BytesIO(b))
 
+class RawName(zipfile.ZipInfo):
+    """zip 命令在非 UTF-8 环境里写的文件名：直接放原始字节，不注明编码。"""
+    def _encodeFilenameFlags(self): return self.filename.encode(), self.flag_bits & ~0x800
+
 # 站点一：有两份现成的备份（应取较新的一份），数据库备份是宝塔 11 的 .sql.zip
 tgz(ROOT + '/backup/site/shop_old.tar.gz', {'index.php': '<?php echo "STALE";'})
 # 宝塔的计划任务备份把站点目录本身也打进包里，文件都在「站点目录名/」下面
@@ -45,7 +49,7 @@ DBS = [
 ]
 BACKUPS = [
     {'id': 1, 'type': 0, 'name': 'shop_old.tar.gz', 'pid': 1, 'filename': ROOT + '/backup/site/shop_old.tar.gz', 'size': 0, 'addtime': '', 'ps': '无'},
-    {'id': 2, 'type': 0, 'name': 'shop_new.tar.gz', 'pid': 1, 'filename': ROOT + '/backup/site/shop_new.tar.gz', 'size': 0, 'addtime': '', 'ps': '无'},
+    {'id': 2, 'type': 0, 'name': 'shop_new.tar.gz', 'pid': 1, 'filename': ROOT + '/backup/site/shop_new.tar.gz', 'size': 0, 'addtime': '2026-01-05 03:00:00', 'ps': '无'},
     {'id': 3, 'type': 0, 'name': 'cloud.tar.gz', 'pid': 1, 'filename': 'qiniu', 'size': 999, 'addtime': '', 'ps': '无'},
     {'id': 4, 'type': 1, 'name': 'shop.sql.zip', 'pid': 1, 'filename': ROOT + '/backup/database/shop.sql.zip', 'size': 0, 'addtime': '', 'ps': '手动备份'},
 ]
@@ -94,14 +98,16 @@ def handle(path, action, p):
     if path == '/site' and action == 'ToBackup':      # 旧版宝塔的站点备份是 zip
         if p.get('id') != '2': return msg(False, '未找到对应网站')
         f = ROOT + '/backup/site/old_made.zip'
-        with zipfile.ZipFile(f, 'w') as z: z.writestr('index.php', '<?php echo "API-OLD php=" . PHP_VERSION;'); z.writestr('sub/b.txt', 'zip-ok')
-        BACKUPS.append({'id': 50, 'type': 0, 'name': 'old_made.zip', 'pid': 2, 'filename': f, 'size': 0, 'addtime': '', 'ps': '无'})
+        with zipfile.ZipFile(f, 'w') as z:
+            z.writestr('index.php', '<?php echo "API-OLD php=" . PHP_VERSION;'); z.writestr('sub/b.txt', 'zip-ok')
+            z.writestr(RawName('sub/说明.txt'), 'zh-ok'); z.writestr('.user.ini', 'open_basedir=/www/wwwroot/%s/:/tmp/' % OLD)
+        BACKUPS.append({'id': 50, 'type': 0, 'name': 'old_made.zip', 'pid': 2, 'filename': f, 'size': 0, 'addtime': time.strftime('%Y-%m-%d %H:%M:%S'), 'ps': '无'})
         return msg(True, '备份成功!')
     if path == '/database' and action == 'ToBackup':  # 旧版宝塔的数据库备份是 .sql.gz
         if p.get('id') != '2': return msg(False, '数据库不存在！')
         f = ROOT + '/backup/database/old_made.sql.gz'
         with gzip.open(f, 'wt') as g: g.write("CREATE TABLE notes (id INT PRIMARY KEY, body VARCHAR(50)) DEFAULT CHARSET=utf8mb4;\nINSERT INTO notes VALUES (1,'旧站数据');\n")
-        BACKUPS.append({'id': 51, 'type': 1, 'name': 'old_made.sql.gz', 'pid': 2, 'filename': f, 'size': os.path.getsize(f), 'addtime': '', 'ps': '手动备份'})
+        BACKUPS.append({'id': 51, 'type': 1, 'name': 'old_made.sql.gz', 'pid': 2, 'filename': f, 'size': os.path.getsize(f), 'addtime': time.strftime('%Y-%m-%d %H:%M:%S'), 'ps': '手动备份'})
         return msg(True, '备份成功!')
     return msg(False, '未知的接口 %s %s' % (path, action))
 

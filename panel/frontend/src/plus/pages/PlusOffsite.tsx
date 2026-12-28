@@ -47,7 +47,11 @@ export default function PlusOffsite() {
   };
   const save = async () => {
     if (!edit) return;
-    if (await act("save", () => api.put(`/plus/offsite/${edit.id || "new"}`, edit), "已保存。建议点一次「测试」确认能写入。")) setEdit(null);
+    let moved = false;
+    if (await act("save", async () => { moved = (await api.put<{ moved?: boolean }>(`/plus/offsite/${edit.id || "new"}`, edit)).moved === true; }, "已保存。建议点一次「测试」确认能写入。")) {
+      setEdit(null);
+      if (moved) setMsg("已保存。存放位置变了：本机现有的备份会重新上传到新位置；旧位置里的文件留着，今后不再自动清理。建议点一次「测试」确认能写入。");
+    }
   };
   const showFiles = async (d: Dest) => {
     setError("");

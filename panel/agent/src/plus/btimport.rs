@@ -159,6 +159,33 @@ fn wrapped_in(first: &str, folder: &str) -> bool {
     !folder.is_empty() && folder != "." && first == format!("{folder}/")
 }
 
+/// A `.user.ini` without BaoTa's `open_basedir`, or `None` when it has none.
+/// The setting names directories of the old server; PHP would refuse every file
+/// of the site here.
+fn without_basedir(text: &str) -> Option<String> {
+    let theirs = |l: &&str| l.split('=').next().is_some_and(|k| k.trim().eq_ignore_ascii_case("open_basedir"));
+    text.lines().any(|l| theirs(&l)).then(|| text.lines().filter(|l| !theirs(l)).map(|l| format!("{l}\n")).collect())
+}
+
+/// Take that setting out of every `.user.ini` below `dir`. Returns how many had it.
+fn free_user_ini(dir: &FsPath) -> Result<usize, String> {
+    let (mut n, mut stack) = (0, vec![dir.to_path_buf()]);
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let (Ok(kind), path) = (e.file_type(), e.path()) else { continue };
+            if kind.is_dir() {
+                stack.push(path);
+            } else if kind.is_file() && e.file_name() == ".user.ini" {
+                let Some(rest) = std::fs::read(&path).ok().and_then(|b| without_basedir(&String::from_utf8_lossy(&b))) else { continue };
+                let done = if rest.trim().is_empty() { std::fs::remove_file(&path).map_err(|e| e.to_string()) } else { super::write_atomic(&path.to_string_lossy(), rest.as_bytes(), 0o644) };
+                done.map_err(|e| format!("无法修改 {}：{e}", path.display()))?;
+                n += 1;
+            }
+        }
+    }
+    Ok(n)
+}
+
 /// Unpack a site's files into the site the panel has just created.
 ///
 /// BaoTa's site directory holds the whole project and `run_path` names the web
@@ -195,7 +222,12 @@ async fn site_files(Json(b): Json<SiteBody>) -> Result<Json<Value>, ApiErr> {
         args.push("--strip-components=1");
     }
     run("tar", &args, 3600).await.map_err(|e| fail(format!("解压失败：{e}")))?;
-    let mut note = String::new();
+    let mut notes: Vec<String> = Vec::new();
+    let root = PathBuf::from(&dest);
+    let freed = tokio::task::spawn_blocking(move || free_user_ini(&root)).await.map_err(|e| fail(e.to_string()))?.map_err(fail)?;
+    if freed > 0 {
+        notes.push("去掉了 .user.ini 里的 open_basedir：那是旧服务器的目录，留着的话网站打不开".into());
+    }
     if !run_path.is_empty() && run_path != "public" {
         let target = format!("{site_dir}/{run_path}");
         if !FsPath::new(&target).is_dir() {
@@ -210,7 +242,7 @@ async fn site_files(Json(b): Json<SiteBody>) -> Result<Json<Value>, ApiErr> {
             return Err(fail(e.to_string()));
         }
         let _ = std::fs::remove_dir_all(&old);
-        note = format!("运行目录是 {run_path}，已让 public 指向它");
+        notes.push(format!("运行目录是 {run_path}，已让 public 指向它"));
     }
     if run_path.is_empty() {
         run("chown", &["-R", "-h", &owner, &public], 1800).await.map_err(|e| fail(format!("设置文件属主失败：{e}")))?;
@@ -222,7 +254,7 @@ async fn site_files(Json(b): Json<SiteBody>) -> Result<Json<Value>, ApiErr> {
         let _ = run("chown", &["-h", &top, &site_dir], 30).await;
     }
     let stats = &s["bundle"]["files_stats"];
-    Ok(Json(json!({ "ok": true, "files": stats["files"], "bytes": stats["bytes"], "note": note })))
+    Ok(Json(json!({ "ok": true, "files": stats["files"], "bytes": stats["bytes"], "note": notes.join("；") })))
 }
 
 #[derive(Deserialize)]
@@ -380,6 +412,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("sites/a")).unwrap();
         std::fs::canonicalize(d).unwrap()
+    }
+
+    #[test]
+    fn the_old_servers_basedir_is_taken_out_of_user_ini() {
+        assert_eq!(without_basedir("open_basedir=/www/wwwroot/a/:/tmp/").as_deref(), Some(""));
+        assert_eq!(without_basedir("memory_limit=1G\r\n Open_Basedir = /www/wwwroot/a/\n").as_deref(), Some("memory_limit=1G\n"));
+        assert!(without_basedir("; open_basedir=/x\nmemory_limit=1G").is_none());
+        let base = tmp("userini");
+        std::fs::write(base.join(".user.ini"), "open_basedir=/www/wwwroot/a/:/tmp/").unwrap();
+        std::fs::write(base.join("sites/a/.user.ini"), "open_basedir=/www/x\nmax_execution_time=60\n").unwrap();
+        std::fs::write(base.join("keep.ini"), "open_basedir=/www/x\n").unwrap();
+        std::os::unix::fs::symlink(base.join("keep.ini"), base.join("sites/.user.ini")).unwrap();
+        assert_eq!(free_user_ini(&base), Ok(2));
+        assert!(!base.join(".user.ini").exists());
+        assert_eq!(std::fs::read_to_string(base.join("sites/a/.user.ini")).unwrap(), "max_execution_time=60\n");
+        assert_eq!(std::fs::read_to_string(base.join("keep.ini")).unwrap(), "open_basedir=/www/x\n");
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

@@ -91,6 +91,22 @@ has "说明有几个文件放不下" "$(ag GET /plus/offsite | head -1 | field $
 [ -f "$R/s3/dp-test-bucket/big/$REL" ] && ok "其余备份照常上传" || bad "其余备份照常上传"
 ag DELETE /plus/offsite/$id >/dev/null; rm -f "$SRC"/dpplus-offsite-test/a-big[1-4].tar.gz
 
+echo "[换了存放位置]"
+mkdir -p "$NAS"/mv-a "$NAS"/mv-b; at() { echo "{\"name\":\"t-move\",\"kind\":\"dir\",\"enabled\":false,\"path\":\"dpplus-test/$1\",\"require_mount\":true}"; }
+id=$(ag PUT /plus/offsite/new "$(at mv-a)" | head -1 | idof); writing; ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
+[ -f "$NAS/mv-a/$REL" ] && ok "先传到旧位置" || bad "先传到旧位置"
+# 装作这份记录是旧版本写的：没有记位置
+python3 - "$id" <<'PY'
+import json, sys
+p = '/var/lib/dockpanel/plus/offsite/%s.json' % sys.argv[1]; s = json.load(open(p)); s.pop('place'); json.dump(s, open(p, 'w'))
+PY
+has "没换位置不算换" "$(ag PUT /plus/offsite/$id "$(at mv-a)")" '"moved":false'
+has "换位置时说明" "$(ag PUT /plus/offsite/$id "$(at mv-b)")" '"moved":true'
+has "旧位置的文件不算在新位置里" "$(ag GET /plus/offsite/$id/files)" '"total":0'
+writing; ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
+[ -f "$NAS/mv-b/$REL" ] && [ -f "$NAS/mv-a/$REL" ] && ok "新位置补传了旧备份，旧位置的留着" || bad "新位置补传了旧备份，旧位置的留着"
+ag DELETE /plus/offsite/$id >/dev/null
+
 echo "[出错时说清原因]"
 # FTP 账号没有删除权限：过期清理必须报错，不能当成已经删掉
 o=$(ag PUT /plus/offsite/new "{\"name\":\"t-nodel\",\"kind\":\"ftp\",\"enabled\":false,\"host\":\"127.0.0.1\",\"port\":18921,\"user\":\"dpnodel\",\"password\":\"$SECRET\",\"path\":\"nodel\",\"keep_days\":1}"); id=$(echo "$o" | head -1 | idof)

@@ -136,7 +136,7 @@ export default function SitePlus() {
             </Field>
             {cfg.php_version && <>
               <Field label="内存上限"><input className={inputCls} value={cfg.php.memory_limit} onChange={(e) => setPhp({ memory_limit: e.target.value })} /></Field>
-              <Field label="上传上限（MB）"><input type="number" min={1} className={inputCls} value={cfg.php.upload_max_mb} onChange={(e) => setPhp({ upload_max_mb: +e.target.value || 50 })} /></Field>
+              <Field label="上传上限（MB）" hint="网站本身的上限更小时，会一起放宽到这个值"><input type="number" min={1} className={inputCls} value={cfg.php.upload_max_mb} onChange={(e) => setPhp({ upload_max_mb: +e.target.value || 50 })} /></Field>
               <Field label="最长执行时间（秒）"><input type="number" min={1} className={inputCls} value={cfg.php.max_execution_time} onChange={(e) => setPhp({ max_execution_time: +e.target.value || 300 })} /></Field>
               <Field label="最大进程数"><input type="number" min={1} className={inputCls} value={cfg.php.max_children} onChange={(e) => setPhp({ max_children: +e.target.value || 10 })} /></Field>
               <Field label="禁用函数" hint="留空使用内置的安全列表"><input className={monoCls} value={cfg.php.disable_functions ?? ""} onChange={(e) => setPhp({ disable_functions: e.target.value.trim() ? e.target.value.trim() : null })} /></Field>

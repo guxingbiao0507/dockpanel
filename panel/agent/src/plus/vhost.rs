@@ -669,6 +669,14 @@ pub fn template_facts(domain: &str, base: &str) -> TemplateFacts {
     f
 }
 
+/// An nginx size in whole megabytes; `None` for 0, which means no limit.
+fn body_mb(v: &str) -> Option<u64> {
+    let v = v.to_ascii_lowercase();
+    let n: u64 = v.trim_end_matches(['k', 'm', 'g']).parse().ok()?;
+    let bytes = n.checked_mul(match v.as_bytes().last()? { b'k' => 1 << 10, b'm' => 1 << 20, b'g' => 1 << 30, _ => 1 })?;
+    (n > 0).then_some(bytes >> 20)
+}
+
 /// Put the plus settings into a vhost. `text` may already be decorated.
 pub fn apply_to_text(domain: &str, text: &str, cfg: &VhostPlus) -> Result<String, String> {
     let base = strip(text)?;
@@ -710,6 +718,7 @@ pub fn apply_to_text(domain: &str, text: &str, cfg: &VhostPlus) -> Result<String
     let mut acme: Option<String> = None;
     let mut tpl_php: Option<(String, usize)> = None;
     let mut has_limit_req_status = false;
+    let mut raise_body = false;
     let mut first_location: Option<usize> = None;
     let mut tpl_index_has_php = false;
     let mut tpl_index_range: Option<(usize, usize)> = None;
@@ -749,6 +758,11 @@ pub fn apply_to_text(domain: &str, text: &str, cfg: &VhostPlus) -> Result<String
                 tpl_index_has_php = n.words.iter().any(|w| w == "index.php");
                 tpl_index_range = Some(range);
             }
+            // What PHP is set to take must get past nginx first.
+            (Kind::Stmt, "client_max_body_size") if !cfg.php_version.is_empty() && body_mb(n.arg(0)).is_some_and(|mb| mb < cfg.php.upload_max_mb as u64) => {
+                off.push(range);
+                raise_body = true;
+            }
             (Kind::Stmt, "limit_req_status") => has_limit_req_status = true,
             _ => {}
         }
@@ -767,6 +781,9 @@ pub fn apply_to_text(domain: &str, text: &str, cfg: &VhostPlus) -> Result<String
     let mut parts = Parts { http: Vec::new(), head: Vec::new(), php: Vec::new(), tail: Vec::new() };
     if !cfg.root.is_empty() {
         parts.head.push(format!("    root {};", cfg.root));
+    }
+    if raise_body {
+        parts.head.push(format!("    client_max_body_size {}m;", cfg.php.upload_max_mb));
     }
     if let Some(ix) = &want_index {
         parts.head.push(format!("    index {ix};"));
@@ -932,9 +949,9 @@ async fn again(which: impl Fn(&VhostPlus) -> bool) -> Vec<String> {
     wrong
 }
 
-/// Bring vhosts with a proxy cache up to what this version renders.
+/// Bring vhosts with a proxy cache or their own PHP up to what this version renders.
 pub async fn refresh() {
-    for e in again(|c| c.proxies.iter().any(|p| p.enabled && p.cache_minutes > 0)).await {
+    for e in again(|c| !c.php_version.is_empty() || c.proxies.iter().any(|p| p.enabled && p.cache_minutes > 0)).await {
         tracing::warn!("plus: could not refresh a vhost: {e}");
     }
 }
@@ -1213,6 +1230,21 @@ mod tests {
             pathinfo: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn nginx_takes_uploads_as_large_as_php_is_set_to() {
+        let with = |mb: u32| VhostPlus { php_version: "7.4".into(), php: PhpOpts { upload_max_mb: mb, ..Default::default() }, ..Default::default() };
+        let live = |t: &str| t.lines().filter(|l| l.trim_start().starts_with("client_max_body_size")).map(|l| l.trim().to_string()).collect::<Vec<_>>();
+        for ssl in [false, true] {
+            let base = site("php", ssl, None);
+            let own = live(&base);
+            let up = apply_to_text("a.example.com", &base, &with(200)).unwrap();
+            assert_eq!(live(&up), ["client_max_body_size 200m;"]);
+            assert_eq!(strip(&up).unwrap(), base);
+            assert_eq!(live(&apply_to_text("a.example.com", &base, &with(10)).unwrap()), own, "never lowered");
+        }
+        assert_eq!((body_mb("64m"), body_mb("1g"), body_mb("512k"), body_mb("0")), (Some(64), Some(1024), Some(0), None));
     }
 
     #[test]

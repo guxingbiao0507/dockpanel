@@ -13,6 +13,8 @@ CN=$(echo | openssl s_client -connect "$IP:443" -servername "$A" 2>/dev/null | o
 N=$(docker exec "dockpanel-db-api_shop_$TAG" sh -c "mariadb -uapi_shop_$TAG -p\"\$MYSQL_PASSWORD\" api_shop_$TAG -N -e 'select group_concat(name) from goods'" 2>&1); has "数据库一的数据" "$N" '茶叶,瓷器'
 C=$(web $B /); has "站点二首页（zip 备份转换）" "$(cat $O)" 'API-OLD'; has "站点二跑在 PHP 8.3" "$(cat $O)" 'php=8.3'
 C=$(web $B /sub/b.txt); has "站点二子目录文件" "$(cat $O)" 'zip-ok'
+C=$(web $B /sub/%E8%AF%B4%E6%98%8E.txt); has "zip 里的中文文件名没有乱码" "$(cat $O)" 'zh-ok'
+[ ! -e /var/www/$B/public/.user.ini ] && ok "旧服务器的 .user.ini 限制已去掉" || bad "旧服务器的 .user.ini 限制已去掉"
 N=$(docker exec "dockpanel-db-api_old_$TAG" sh -c "mariadb -uapi_old_$TAG -p\"\$MYSQL_PASSWORD\" api_old_$TAG -N -e 'select body from notes'" 2>&1); has "数据库二的数据" "$N" '旧站数据'
 nginx -t 2>/dev/null && ok "nginx 健康" || bad "nginx 健康"
 summary

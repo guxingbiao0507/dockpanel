@@ -436,7 +436,7 @@ fn sanitize(d: &std::path::Path) {
 /// Unpack a zip. python's zipfile refuses absolute paths and `..` members. Names
 /// that are not marked as UTF-8 are in whatever code page the person's Windows
 /// uses, which python takes for cp437: here that is UTF-8 without the mark, or GBK.
-const UNZIP: &str = "
+pub(super) const UNZIP: &str = "
 import sys, zipfile
 z = zipfile.ZipFile(sys.argv[1])
 for i in z.infolist():

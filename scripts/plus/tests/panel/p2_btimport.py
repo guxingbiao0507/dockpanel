@@ -16,6 +16,7 @@ try:
     plan = lambda name: [x for x in m['sites'] if x['name'] == name][0]
     shop = plan(SHOP)['_plan']
     ck('方案：旧版 PHP 7.4 + 伪静态 + 反代 + 别名', shop['legacy_php'] == '7.4' and shop['rewrite'] and len(shop['proxies']) == 1 and shop['aliases'] == ['www.' + SHOP] and shop['files'], shop)
+    ck('方案：没有迁移的端口绑定写明', any(SHOP + ':8080' in n for n in shop['notes']), shop['notes'])
     spa = plan(SPA)['_plan']
     ck('方案：PHP 8.3 原生', spa['runtime'] == 'php' and spa['php_version'] == '8.3' and spa['legacy_php'] == '' and not spa['blockers'], spa)
     old = plan('btold82.dockpanel.test')['_plan']

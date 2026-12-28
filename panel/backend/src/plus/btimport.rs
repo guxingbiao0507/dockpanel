@@ -143,6 +143,20 @@ pub fn plan(site: &Value) -> Value {
         }
     }
 
+    let ports: Vec<String> = site["domains"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| Some((d["name"].as_str()?, d["port"].as_i64().filter(|p| !matches!(p, 80 | 443))?)))
+        .map(|(n, p)| format!("{n}:{p}"))
+        .collect();
+    if !ports.is_empty() {
+        notes.push(format!("这些端口绑定没有迁移：{}。这里的站点只用 80 和 443", ports.join("、")));
+    }
+    if let Some(e) = site["bundle"]["files_error"].as_str() {
+        notes.push(format!("站点文件没有拉取成功：{e}"));
+    }
+    notes.extend(site["pull_notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).map(str::to_string));
     if site["compat"]["apache_htaccess"] == true {
         notes.push("源站是 Apache，.htaccess 规则需要手工改写成 nginx 伪静态".into());
     }
@@ -415,7 +429,11 @@ async fn import_site_now(state: AppState, claims: Claims, server_id: Uuid, agent
             Err(e) => steps.bad("站点文件", why(pass("站点文件", e))),
         }
     } else if with_files {
-        steps.bad("站点文件", "迁移包里没有这个站点的文件（导出时需要加 --with-files）");
+        steps.bad("站点文件", match site["bundle"]["files_error"].as_str() {
+            Some(e) => format!("没有导入：从宝塔拉取时就没有成功：{e}"),
+            None if manifest["mode"] == "api" => "这次拉取没有包含站点文件（拉取时需要勾选「拉取站点文件」）".into(),
+            None => "迁移包里没有这个站点的文件（导出时需要加 --with-files）".into(),
+        });
     }
 
     // 6. Databases.
@@ -426,7 +444,10 @@ async fn import_site_now(state: AppState, claims: Claims, server_id: Uuid, agent
             continue;
         };
         if row["type"].as_str().unwrap_or("MySQL") != "MySQL" || row["_has"]["dump"] != true {
-            steps.bad("数据库", format!("{orig}：只能导入带导出文件的 MySQL 库"));
+            steps.bad("数据库", match row["dump_error"].as_str() {
+                Some(e) => format!("{orig}：没有导入：从宝塔拉取时就没有成功：{e}"),
+                None => format!("{orig}：只能导入带导出文件的 MySQL 库"),
+            });
             continue;
         }
         let target = db_name(orig);
@@ -562,6 +583,12 @@ pub fn cron_job(c: &Value) -> Result<Value, String> {
     }
 }
 
+/// Whether the node already has this task: the same thing done at the same times.
+fn same_job(have: &Value, new: &Value) -> bool {
+    let text = |v: &Value, k: &str| v[k].as_str().unwrap_or("").trim().to_string();
+    ["name", "schedule", "kind", "script", "url"].iter().all(|k| text(have, k) == text(new, k))
+}
+
 /// POST /api/plus/bt/import-cron — recreate one shell or URL task.
 async fn import_cron(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Json(body): Json<Value>) -> R {
     let info = agent_inspect(&agent, &dir_of(&body)?).await?;
@@ -571,6 +598,11 @@ async fn import_cron(State(state): State<AppState>, AdminUser(claims): AdminUser
         Ok(j) => j,
         Err(e) => return Ok(Json(json!({ "ok": false, "detail": e }))),
     };
+    // Asked for again after a reload of the page, it would run twice from then on.
+    let have = agent.get("/plus/cron").await.map_err(|e| pass("计划任务", e))?;
+    if have["jobs"].as_array().is_some_and(|a| a.iter().any(|x| same_job(&x["job"], &job))) {
+        return Ok(Json(json!({ "ok": true, "detail": "已经有一个一样的任务，没有重复创建" })));
+    }
     let new_id = Uuid::new_v4().simple().to_string()[..16].to_string();
     let touches_bt = job["script"].as_str().is_some_and(|s| s.contains("/www/"));
     match agent.put(&format!("/plus/cron/{new_id}"), job.clone()).await {
@@ -730,6 +762,7 @@ mod tests {
         assert_eq!(p["aliases"], json!(["www.shop.example.com"]));
         assert_eq!((p["runtime"].as_str(), p["php_version"].as_str(), p["legacy_php"].as_str()), (Some("php"), Some("8.3"), Some("7.4")));
         assert_eq!(p["proxies"][0]["host"], "");
+        assert!(p["notes"].to_string().contains("odd.example.com:8080") && !p["notes"].to_string().contains("example.com:80。"));
         assert_eq!(p["proxies"][0]["sni"], true);
         assert!(p["rewrite"] == true && p["ssl"] == false && p["files"] == true);
         assert!(p["notes"].to_string().contains("--with-secrets"));
@@ -782,6 +815,24 @@ mod tests {
         assert!(cron_job(&json!({ "type": "toShell", "cron_expr": null, "script": "x" })).is_err());
         assert!(cron_job(&json!({ "type": "database", "cron_expr": "0 3 * * *" })).unwrap_err().contains("备份管理"));
         assert!(cron_job(&json!({ "type": "toUrl", "cron_expr": "0 3 * * *", "url": "ftp://x" })).is_err());
+    }
+
+    #[test]
+    fn what_went_wrong_while_pulling_is_part_of_the_plan() {
+        let p = plan(&json!({ "name": "a.example.com", "bundle": { "files_error": "磁盘空间不够" }, "pull_notes": ["站点文件用的是旧备份"] }));
+        let n = p["notes"].to_string();
+        assert!(n.contains("没有拉取成功：磁盘空间不够") && n.contains("用的是旧备份"));
+    }
+
+    #[test]
+    fn the_same_task_is_recognised() {
+        let new = cron_job(&json!({ "type": "toShell", "name": "清理", "cron_expr": "30 2 * * *", "script": "echo hi" })).unwrap();
+        assert!(same_job(&json!({ "id": "x", "name": "清理", "schedule": "30 2 * * *", "kind": "shell", "script": "echo hi\n", "url": "", "enabled": false }), &new));
+        for (k, v) in [("schedule", "30 3 * * *"), ("script", "echo ho"), ("name", "别的")] {
+            let mut other = new.clone();
+            other[k] = json!(v);
+            assert!(!same_job(&other, &new), "{k}");
+        }
     }
 
     #[test]
