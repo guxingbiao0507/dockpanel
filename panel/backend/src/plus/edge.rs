@@ -134,7 +134,8 @@ fn refused(id: &str, sid: Uuid, config: &Value) -> Option<(String, bool)> {
 }
 
 fn is_refusal(e: &ApiError) -> bool {
-    e.0 == StatusCode::BAD_REQUEST || e.0 == StatusCode::UNPROCESSABLE_ENTITY
+    // A conflict: something else on that node answers to one of the names.
+    matches!(e.0, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY | StatusCode::CONFLICT)
 }
 
 fn why_of(e: &ApiError) -> String {

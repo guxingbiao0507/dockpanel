@@ -388,7 +388,9 @@ pub async fn refresh() {
     let ids: Vec<String> = std::fs::read_dir(format!("{}/pages", super::ETC))
         .map(|rd| rd.flatten().filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".json").map(str::to_string)).collect())
         .unwrap_or_default();
-    for p in ids.iter().filter_map(|id| load(id)) {
+    for id in &ids {
+        let _settings = settings_lock(id).await;
+        let Some(p) = load(id) else { continue };
         if let Err(e) = install(&p).await {
             tracing::warn!("plus: could not refresh pages {}: {e}", p.id);
         }
@@ -556,7 +558,7 @@ async fn deploy_inner(p: &Project, body: DeployBody) -> Result<(Deployment, Opti
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(format!("{base}/deployments.jsonl")).map_err(|e| e.to_string())?;
         let _ = writeln!(f, "{}", serde_json::to_string(&d).unwrap_or_default());
     }
-    let warning = go_live(p, n).await?;
+    let warning = go_live(&p.id, n).await?;
     // Keep the newest few, and always the live one.
     let all = deployments(&p.id);
     if all.len() > KEEP {
@@ -569,7 +571,16 @@ async fn deploy_inner(p: &Project, body: DeployBody) -> Result<(Deployment, Opti
     Ok((d, warning))
 }
 
-async fn go_live(p: &Project, n: u64) -> Result<Option<String>, String> {
+/// Held while a project's settings and its nginx file change together. A build
+/// takes minutes and is not covered by it, or saving would have to wait that long.
+async fn settings_lock(id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    crate::site_lock::lock_site(&format!("dpplus-pages-settings-{id}")).await
+}
+
+async fn go_live(id: &str, n: u64) -> Result<Option<String>, String> {
+    // The settings as they are now: they may have changed while this was built.
+    let _settings = settings_lock(id).await;
+    let p = &load(id).ok_or("这个项目已经被删除，没有上线")?;
     let base = dir(&p.id);
     if !std::path::Path::new(&format!("{base}/deployments/{n}")).is_dir() {
         return Err("这次发布的内容已被清理".into());
@@ -610,6 +621,9 @@ async fn upsert(Path(id): Path<String>, Json(mut p): Json<Project>) -> Result<Js
     p.id = id;
     p.domains = p.domains.iter().map(|d| d.trim().to_ascii_lowercase()).filter(|d| !d.is_empty()).collect();
     validate(&p).map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
+    let _settings = settings_lock(&p.id).await;
+    let before = load(&p.id).map(|o| o.domains).unwrap_or_default();
+    super::domains::claim(&p.domains, &before, &conf_file(&p.id))?;
     std::fs::create_dir_all(format!("{}/deployments", dir(&p.id))).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()))?;
     if current(&p.id).is_none() {
         // Something to serve before the first deployment, so the name answers.
@@ -632,8 +646,9 @@ fn need(id: &str) -> Result<Project, ApiErr> {
 }
 
 async fn deploy(Path(id): Path<String>, Json(body): Json<DeployBody>) -> Result<Json<serde_json::Value>, ApiErr> {
-    let p = need(&id)?;
+    need(&id)?;
     let _guard = crate::site_lock::lock_site(&format!("dpplus-pages-{id}")).await;
+    let p = need(&id)?;
     let (d, warning) = deploy_inner(&p, body).await.map_err(|e| {
         let _ = std::fs::remove_dir_all(format!("{}/.work", dir(&p.id)));
         err(StatusCode::UNPROCESSABLE_ENTITY, &e)
@@ -644,7 +659,7 @@ async fn deploy(Path(id): Path<String>, Json(body): Json<DeployBody>) -> Result<
 async fn rollback(Path((id, n)): Path<(String, u64)>) -> Result<Json<serde_json::Value>, ApiErr> {
     let p = need(&id)?;
     let _guard = crate::site_lock::lock_site(&format!("dpplus-pages-{id}")).await;
-    let warning = go_live(&p, n).await.map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
+    let warning = go_live(&p.id, n).await.map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
     Ok(Json(serde_json::json!({ "ok": true, "current": n, "warning": warning })))
 }
 
@@ -652,6 +667,7 @@ async fn remove(Path(id): Path<String>) -> Result<Json<serde_json::Value>, ApiEr
     if !valid_id(&id) {
         return Err(err(StatusCode::BAD_REQUEST, "编号不合法"));
     }
+    let _settings = settings_lock(&id).await;
     let _guard = crate::site_lock::lock_site("dpplus-edge").await;
     let conf = conf_file(&id);
     let prev = std::fs::read_to_string(&conf).ok();

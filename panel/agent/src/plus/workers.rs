@@ -511,14 +511,19 @@ pub async fn cf_run(kind: &str, spec: &Value, mount: &str, b: &CfBody) -> Result
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     write_private(&format!("{dir}/spec.json"), spec.to_string().as_bytes())?;
     let (m1, m2) = (format!("{mount}:/data/src:ro"), format!("{dir}:/data/deploy:ro"));
+    // Named, because giving up only ends the docker client, not the container.
+    let name = format!("dpplus-cf-{}", uuid::Uuid::new_v4().simple());
     let mut cmd = crate::safe_cmd::safe_command("docker");
-    cmd.args(["run", "--rm", "--network", "host", "-e", "CLOUDFLARE_API_TOKEN", "-e", "CLOUDFLARE_ACCOUNT_ID", "-v", &m1, "-v", &m2, IMAGE, "node", "/app/cf-deploy.mjs", kind, "/data/deploy/spec.json"])
+    cmd.args(["run", "--rm", "--name", &name, "--network", "host", "-e", "CLOUDFLARE_API_TOKEN", "-e", "CLOUDFLARE_ACCOUNT_ID", "-v", &m1, "-v", &m2, IMAGE, "node", "/app/cf-deploy.mjs", kind, "/data/deploy/spec.json"])
         .env("CLOUDFLARE_API_TOKEN", &b.api_token)
         .env("CLOUDFLARE_ACCOUNT_ID", &b.account_id)
         .kill_on_drop(true);
     let out = tokio::time::timeout(std::time::Duration::from_secs(900), cmd.output()).await;
+    if out.is_err() {
+        let _ = run("docker", &["rm", "-f", &name], 60).await;
+    }
     let _ = std::fs::remove_dir_all(&dir);
-    let out = out.map_err(|_| "发布到 Cloudflare 超时".to_string())?.map_err(|e| format!("无法运行发布工具：{e}"))?;
+    let out = out.map_err(|_| "发布到 Cloudflare 超过 15 分钟没有完成，已经停止。可能已经传上去一部分，请到 Cloudflare 控制台核对".to_string())?.map_err(|e| format!("无法运行发布工具：{e}"))?;
     let line = String::from_utf8_lossy(&out.stdout).lines().rev().find(|l| l.trim_start().starts_with('{')).unwrap_or("").to_string();
     let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
     if v["ok"] == true {
@@ -577,7 +582,7 @@ async fn list() -> Json<Value> {
             json!({ "worker": w, "version": current(&w.name), "versions": versions(&w.name), "state": st["state"], "error": st["error"], "serving": st["serving"], "last_scheduled": st["last_scheduled"] })
         })
         .collect();
-    Json(json!({ "runtime": { "image": rt["image"], "container": rt["container"], "ready": rt["ready"], "versions": rt["status"]["runtime"] }, "workers": workers }))
+    Json(json!({ "runtime": { "image": rt["image"], "container": rt["container"], "ready": rt["ready"], "outdated": rt["outdated"], "versions": rt["status"]["runtime"] }, "workers": workers }))
 }
 
 async fn runtime_install() -> Result<Json<Value>, ApiErr> {
@@ -602,6 +607,8 @@ async fn upsert(Path(name): Path<String>, Query(q): Query<SaveQuery>, Json(mut w
     if q.new.is_some() && std::path::Path::new(&def_file(&w.name)).exists() {
         return Err(err(StatusCode::CONFLICT, &format!("已经有一个叫 {} 的 Worker，请换个名称，或者直接编辑它", w.name)));
     }
+    let before = load(&w.name).map(|o| o.domains).unwrap_or_default();
+    super::domains::claim(&w.domains, &before, &conf_file(&w.name))?;
     deploy(&w).await.map(Json).map_err(|(code, e)| err(code, &e))
 }
 

@@ -70,7 +70,7 @@ export default function PlusPhp() {
       )}
       {ini && (
         <Card dialog={() => setIni(null)} title={`PHP ${ini.ver} 的公共 php.ini 设置`} hint="对该版本的所有站点生效。站点自己的内存、上传上限等在「站点增强 → PHP」里设置，优先级更高。写错会被拒绝并恢复原内容。"
-          actions={<><Btn kind="ghost" onClick={() => setIni(null)}>取消</Btn><Btn onClick={() => act(() => api.put(`/plus/php/${ini.ver}/ini`, { ini: ini.text }), "已保存并重载。").then(() => setIni(null))}>保存</Btn></>}>
+          actions={<><Btn kind="ghost" onClick={() => setIni(null)}>取消</Btn><Btn onClick={() => act(() => api.put<{ checked?: boolean }>(`/plus/php/${ini.ver}/ini`, { ini: ini.text }).then((r) => { if (r.checked === false) throw new Error("已保存，但这个版本的镜像不在这台服务器上，没法检查写得对不对。"); }), "已保存。").then(() => setIni(null))}>保存</Btn></>}>
           <textarea className={monoCls} rows={14} spellCheck={false} value={ini.text} onChange={(e) => setIni({ ...ini, text: e.target.value })} />
         </Card>
       )}

@@ -32,6 +32,21 @@ has "不存在的用户被拒" "$(ag PUT /plus/cron/labtask05 "$(mk x '* * * * *
 mv /etc/dockpanel/plus/cron/$F.sh $WORK/$F.sh; ag POST /plus/cron/$F/run >/dev/null; sleep 2
 R=$(ag GET /plus/cron/$F/history); has "没能运行起来也留下失败记录" "$R" '任务没有运行：无法准备脚本'
 has "面板收集结果时看得到它" "$(ag GET "/plus/cron/results?since=0")" '任务没有运行'; mv $WORK/$F.sh /etc/dockpanel/plus/cron/$F.sh
+echo "[*] 运行途中被结束"
+K=labtask06; O=labtask07
+has "日写 */2 时，日和星期都要满足" "$(ag POST /plus/cron/check '{"schedule":"0 3 */2 * 1"}')" '"calendar":["Mon *-*-1/2 3:0:00"]'
+ag PUT /plus/cron/$K "$(mk 被停掉 '0 0 1 1 *' 'echo began; sleep 200' 300 root)" >/dev/null; ag POST /plus/cron/$K/run >/dev/null
+ag PUT /plus/cron/$O "$(mk 吃内存 '0 0 1 1 *' 'echo began; python3 -c "x=bytearray(300*1024*1024); print(len(x))"' 60 root)" >/dev/null
+systemctl set-property --runtime dpplus-cron-$O.service MemoryMax=60M MemorySwapMax=0; ag POST /plus/cron/$O/run >/dev/null; sleep 4
+hasnt "还在运行的不会被当成中断" "$(ag GET /plus/cron/$K/history)" '"status"'
+systemctl stop dpplus-cron-$K.service 2>/dev/null
+for i in $(seq 1 30); do sleep 1; ag GET /plus/cron/$K/history | grep -q status && ag GET /plus/cron/$O/history | grep -q status && break; done
+R=$(ag GET /plus/cron/$K/history); has "被停掉的留下失败记录" "$R" '"status":"fail"'; has "并说明原因" "$R" '任务没有跑完：它在运行途中被外部结束了'; has "之前的输出还在" "$R" 'began'
+R=$(ag GET /plus/cron/$O/history); has "内存用尽的说明是内存" "$R" '任务没有跑完：内存用尽'
+has "面板收集结果时看得到" "$(ag GET "/plus/cron/results?since=0")" '内存用尽'
+[ -z "$(ls /run/dpplus-cron | grep -E "$K|$O")" ] && ok "没有留下脚本副本" || bad "没有留下脚本副本"
+sleep 21; [ "$(ag GET /plus/cron/$K/history | grep -o '"status"' | wc -l)" = 1 ] && ok "同一次只记一条" || bad "同一次只记一条"
+systemctl revert dpplus-cron-$O.service 2>/dev/null; ag DELETE /plus/cron/$K >/dev/null; ag DELETE /plus/cron/$O >/dev/null
 echo "[4] 到点自动执行（等待下一分钟）"
 rm -f $WORK/cron.stamp; sleep $((62 - 10#$(date +%S)))
 [ -s $WORK/cron.stamp ] && ok "定时器按时触发" || bad "定时器按时触发"

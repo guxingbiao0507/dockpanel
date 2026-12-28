@@ -67,6 +67,17 @@ C=$(web $H /%E4%B8%AD%E6%96%87.txt); has "GBK 文件名" "$C" 200; C=$(web $H /%
 python3 -m http.server 18815 --bind 127.0.0.1 --directory $W >/dev/null 2>&1 & PB=$!; sleep 1
 agp /plus/pages/$P "{\"name\":\"实验站点\",\"domains\":[\"$H\"],\"output_dir\":\"out\",\"build_command\":\"mkdir -p out && node -e \\\"const f=require('fs'),s=require('net').connect(18815,'127.0.0.1');const w=t=>{f.writeFileSync('out/index.html',t);process.exit()};s.on('connect',()=>w('REACHED'));s.on('error',()=>w('ISOLATED'))\\\"\"}" >/dev/null
 R=$(dep $W/v2.zip.json); has "构建成功" "$R" '"ok":true'; C=$(web $H /); has "构建时连不上本机的服务" "$(cat $WORK/web.out)" ISOLATED; kill $PB
+echo "[*] 域名已被占用、构建途中改设置"
+SITE=$(basename "$(ls /etc/nginx/sites-enabled/*.dockpanel.test.conf | head -1)" .conf); B=$(web $SITE /; cat $WORK/web.out)
+R=$(agp /plus/pages/labpages002 "{\"name\":\"抢域名\",\"domains\":[\"$SITE\"]}"); has "已有网站的域名不能再用" "$R" 409; has "说出被谁占着" "$R" "网站 $SITE"
+R=$(agp /plus/pages/labpages002 "{\"name\":\"抢域名\",\"domains\":[\"$H\"]}"); has "另一个项目的也不能" "$R" 'Pages 项目「实验站点」'
+[ "$(web $SITE /; cat $WORK/web.out)" = "$B" ] && ok "原来的网站没有受影响" || bad "原来的网站没有受影响"
+has "Worker 和入口站点同样拒绝" "$(ag PUT /plus/edge/labedge0010 "{\"name\":\"x\",\"domains\":[\"$H\"],\"backends\":[{\"addr\":\"127.0.0.1:1\"}]}")" 409
+has "反过来，网站的别名也不能用它" "$(ag POST /nginx/aliases/add "{\"domain\":\"$SITE\",\"alias\":\"$H\"}")" 'Pages 项目「实验站点」'
+BUILD='"output_dir":"out","build_command":"sleep 8; mkdir -p out; echo LATE > out/index.html"'; H2=pages-new.dockpanel.test
+agp /plus/pages/$P "{\"name\":\"实验站点\",\"domains\":[\"$H\"],$BUILD}" >/dev/null; dep $W/v2.zip.json > $W/late & LATE=$!; sleep 3
+R=$(agp /plus/pages/$P "{\"name\":\"实验站点\",\"domains\":[\"$H2\"],$BUILD}"); has "构建途中能保存设置" "$R" '"ok":true'; wait $LATE; has "构建照常完成" "$(cat $W/late)" '"ok":true'
+C=$(web $H2 /); has "上线后用的是新域名" "$(cat $WORK/web.out)" LATE; hasnt "旧域名没有回来" "$(cat /etc/nginx/conf.d/dpplus-pages-$P.conf)" " $H;"
 echo "[4] 恶意 zip（路径穿越）"
 python3 - "$W" <<'PY'
 import zipfile, base64, json, sys

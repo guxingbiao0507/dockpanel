@@ -9,6 +9,7 @@ pub mod btapi;
 pub mod btimport;
 pub mod caches;
 pub mod cron;
+pub mod domains;
 pub mod edge;
 pub mod guard;
 pub mod dbconf;
@@ -338,6 +339,7 @@ pub async fn startup() {
     }
     workers::lock_down();
     tokio::spawn(guard::move_env_out_of_units());
+    tokio::spawn(cron::watch_loop());
     tokio::spawn(workers::upgrade_runtime());
     tokio::spawn(caches::sweep_loop());
     tokio::spawn(async {

@@ -45,6 +45,8 @@ CF="$(docker info -f '{{.DockerRootDir}}')/containers/$(docker inspect -f '{{.Id
 has "重载不会被当成人为停止（重启服务器后容器能自己起来）" "$(grep -o '"HasBeenManuallyStopped":[a-z]*' "$CF")" 'Stopped":false'
 docker stop dpplus-php74 >/dev/null; for i in $(seq 1 45); do sleep 2; [ "$(docker inspect -f '{{.State.Status}}' dpplus-php74)" = running ] && break; done; sleep 2
 C=$(web $D /index.php/a/b); has "容器停了会自动拉起" "$(cat $WORK/web.out)" 'V=7.4.'
+docker rm -f dpplus-php74 >/dev/null; for i in $(seq 1 45); do sleep 2; [ "$(docker inspect -f '{{.State.Status}}' dpplus-php74 2>/dev/null)" = running ] && break; done; sleep 2
+C=$(web $D /index.php/a/b); has "容器被删掉会自动重建" "$(cat $WORK/web.out)" 'V=7.4.'
 
 echo "[*] 上传上限：nginx 跟着 PHP 的设置放宽"
 R=$(TMO=600 agp /plus/vhost/$D '{"php_version":"7.4","php":{"upload_max_mb":200}}'); has "保存" "$R" '"ok":true'
@@ -69,6 +71,10 @@ chown $OWNER $ROOT/i.php; C=$(web $D /i.php); has "ini 已生效（池设置优�
 echo "[6] 回到面板自带 PHP，并卸载旧版本"
 R=$(agp /plus/vhost/$D '{}'); has "清空" "$R" '"ok":true'
 C=$(web $D /); has "回到 8.3" "$(cat $WORK/web.out)" 'V=8.3.'
+has "运行时写错的 ini 被拒" "$(ag PUT /plus/php/legacy/5.6/ini '{"ini":"memory_limit = (((\n"}')" 422
+docker stop dpplus-php56 >/dev/null; BEFORE=$(ag GET /plus/php/legacy/5.6/ini)
+R=$(ag PUT /plus/php/legacy/5.6/ini '{"ini":"memory_limit = (((\n"}'); has "没在运行时写错的 ini 也被拒" "$R" 422; [ "$(ag GET /plus/php/legacy/5.6/ini)" = "$BEFORE" ] && ok "内容没有变" || bad "内容没有变"
+R=$(ag PUT /plus/php/legacy/5.6/ini '{"ini":"memory_limit = 200M\n"}'); has "写对的能保存，并且检查过" "$R" '"checked":true'
 has "卸载 5.6" "$(ag DELETE /plus/php/legacy/5.6)" '"ok":true'
 has "卸载 7.4" "$(ag DELETE /plus/php/legacy/7.4)" '"ok":true'
 [ -z "$(docker ps -aq --filter name=dpplus-php)" ] && ok "容器已清理" || bad "容器已清理"

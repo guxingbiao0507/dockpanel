@@ -821,6 +821,8 @@ async fn upsert(Path(id): Path<String>, Json(mut e): Json<Edge>) -> Result<Json<
     // Held until the definition is saved, so that a health round in between does
     // not put the previous one back.
     let _guard = crate::site_lock::lock_site("dpplus-edge").await;
+    let before = load(&e.id).map(|o| o.domains).unwrap_or_default();
+    super::domains::claim(&e.domains, &before, &conf_file(&e.id))?;
     install(&e).await.map_err(|x| err(StatusCode::UNPROCESSABLE_ENTITY, &x))?;
     let body = serde_json::to_string_pretty(&e).map_err(|x| err(StatusCode::UNPROCESSABLE_ENTITY, &x.to_string()))?;
     super::write_atomic(&def_file(&e.id), body.as_bytes(), 0o600).map_err(|x| err(StatusCode::UNPROCESSABLE_ENTITY, &x))?;

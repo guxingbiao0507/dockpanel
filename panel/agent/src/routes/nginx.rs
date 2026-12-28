@@ -128,6 +128,12 @@ async fn put_site(
         ));
     }
 
+    if query.new_site
+        && let Some(message) = crate::plus::domains::plus_holds(&domain)
+    {
+        return Err((StatusCode::CONFLICT, Json(NginxResponse { success: false, message })));
+    }
+
     // Validate the document root BEFORE anything is written. This check used to
     // sit after the vhost had been renamed into service, so a refused root still
     // left a vhost (and, for node/python, a systemd unit) behind a 400.
@@ -980,6 +986,10 @@ async fn rename_site(
         return Err((StatusCode::BAD_REQUEST, Json(NginxResponse {
             success: false, message: "Invalid new domain format".into(),
         })));
+    }
+
+    if let Some(message) = crate::plus::domains::plus_holds(new_domain) {
+        return Err((StatusCode::CONFLICT, Json(NginxResponse { success: false, message })));
     }
 
     let old_conf = format!("{}/{old_domain}.conf", services::nginx::sites_dir());
@@ -2014,6 +2024,9 @@ async fn add_alias(
     }
     if body.alias == body.domain {
         return Err(api_err(StatusCode::BAD_REQUEST, "The alias is the site's own domain"));
+    }
+    if let Some(why) = crate::plus::domains::plus_holds(&body.alias) {
+        return Err(api_err(StatusCode::CONFLICT, &why));
     }
     let alias = body.alias.clone();
     edit_aliases(&body.domain, |mut names| {

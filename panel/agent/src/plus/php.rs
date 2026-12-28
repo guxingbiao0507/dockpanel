@@ -283,6 +283,8 @@ pub async fn ensure_container(ver: &str) -> Result<(), String> {
     }
     ensure_layout(ver)?;
     let name = container(ver);
+    // Saving a site and the loop below may both find it missing.
+    let _guard = crate::site_lock::lock_site(&format!("dpplus-php-{ver}")).await;
     match container_state(ver).await.as_deref() {
         Some("running") => return Ok(()),
         Some(_) => {
@@ -343,14 +345,40 @@ async fn reload(ver: &str) -> Result<(), String> {
         .map_err(|e| format!("重载 PHP {ver} 失败：{e}"))
 }
 
+/// Whether there really is no container, as opposed to a Docker that does not
+/// answer or an installation that is under way.
+async fn gone(ver: &str) -> bool {
+    if progress().lock().ok().and_then(|p| p.get(ver).cloned()).as_deref() == Some("pulling") {
+        return false;
+    }
+    run("docker", &["ps", "-a", "--format", "{{.Names}}"], 30).await.is_ok_and(|o| !o.lines().any(|l| l.trim() == container(ver)))
+}
+
 /// Start the containers that sites depend on. Docker does not bring back one it
 /// believes was stopped by hand, which every reload used to make it believe.
 pub async fn keep_running_loop() {
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    let mut give_up_until: HashMap<&str, std::time::Instant> = HashMap::new();
     loop {
         for ver in VERSIONS {
-            if pools_of(ver).is_empty() || !matches!(container_state(ver).await.as_deref(), Some("exited" | "created")) {
+            if pools_of(ver).is_empty() {
                 continue;
+            }
+            match container_state(ver).await.as_deref() {
+                Some("exited" | "created") => {}
+                // Removed, by a clean-up of Docker for example. It may take a download
+                // to bring back, so not every minute.
+                None if gone(ver).await && give_up_until.get(ver).is_none_or(|t| *t <= std::time::Instant::now()) => {
+                    match ensure_container(ver).await {
+                        Ok(()) => tracing::warn!("plus: the container of PHP {ver} was gone and has been created again"),
+                        Err(e) => {
+                            tracing::error!("plus: the container of PHP {ver} is gone and could not be created again: {e}");
+                            give_up_until.insert(ver, std::time::Instant::now() + std::time::Duration::from_secs(1800));
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
             }
             match run("docker", &["start", &container(ver)], 60).await {
                 Ok(_) => tracing::warn!("plus: PHP {ver} was down and has been started again"),
@@ -513,6 +541,10 @@ struct IniBody {
     ini: String,
 }
 
+/// php-fpm only warns about an ini file it cannot read to the end, drops the rest
+/// of it and calls the test a success. PHP's own parser says whether it is whole.
+const INI_CHECK: &str = "php -n -d display_errors=stderr -d log_errors=0 -r 'exit(parse_ini_file($argv[1]) === false ? 1 : 0);' \"$1\" && php-fpm -t -y \"$2\"";
+
 async fn put_ini(Path(ver): Path<String>, Json(body): Json<IniBody>) -> Result<Json<serde_json::Value>, ApiErr> {
     known(&ver)?;
     if body.ini.len() > 32 * 1024 || body.ini.contains('\0') {
@@ -525,10 +557,28 @@ async fn put_ini(Path(ver): Path<String>, Json(body): Json<IniBody>) -> Result<J
     // would go on reading the old one.
     let write = |text: &str| std::fs::write(&path, text).map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &format!("写入 {path} 失败：{e}")));
     write(&body.ini)?;
-    if container_state(&ver).await.as_deref() == Some("running") {
+    let conf = format!("{}/php-fpm.conf", vdir(&ver));
+    let mut checked = true;
+    if container_state(&ver).await.as_deref() != Some("running") {
+        // Nothing runs that could look at it: a container just for that, when the
+        // image is here. A bad line would otherwise show when a site needs PHP.
+        let (image, dir) = (image_for(&ver), vdir(&ver));
+        checked = image_present(&image).await;
+        if checked {
+            let v_dir = format!("{dir}:{dir}:ro");
+            let scan = format!("PHP_INI_SCAN_DIR=:{dir}");
+            let look = run("docker", &["run", "--rm", "--network", "none", "-e", &scan, "-v", "/var/www:/var/www:ro", "-v", &v_dir, "--entrypoint", "sh", &image, "-c", INI_CHECK, "check", &path, &conf], 90).await;
+            if let Err(e) = look {
+                if let Some(p) = prev {
+                    let _ = write(&p);
+                }
+                return Err(err(StatusCode::UNPROCESSABLE_ENTITY, &format!("PHP 不接受这份配置，已恢复原内容：{e}")));
+            }
+        }
+    } else {
         // A bad ini line makes php-fpm refuse to reload: check before trusting it.
         let scan = format!("PHP_INI_SCAN_DIR=:{}", vdir(&ver));
-        let check = run("docker", &["exec", "-e", &scan, &container(&ver), "php-fpm", "-t", "-y", &format!("{}/php-fpm.conf", vdir(&ver))], 30).await;
+        let check = run("docker", &["exec", "-e", &scan, &container(&ver), "sh", "-c", INI_CHECK, "check", &path, &conf], 30).await;
         if let Err(e) = check {
             if let Some(p) = prev {
                 let _ = write(&p);
@@ -544,7 +594,7 @@ async fn put_ini(Path(ver): Path<String>, Json(body): Json<IniBody>) -> Result<J
             run("docker", &["restart", "-t", "10", &container(&ver)], 90).await.map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, &format!("重启 PHP {ver} 失败：{e}")))?;
         }
     }
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(Json(serde_json::json!({ "ok": true, "checked": checked })))
 }
 
 pub fn router() -> Router<AppState> {

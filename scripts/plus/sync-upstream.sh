@@ -24,6 +24,7 @@ hooks() {
   check panel/agent/src/services/nginx.rs 'crate::plus::vhost::decorate(domain, text)'
   check panel/agent/src/services/nginx.rs 'crate::plus::vhost::on_site_removed(domain)'
   check panel/agent/src/routes/nginx.rs 'crate::plus::vhost::on_site_renamed('
+  [ "$(grep -cF 'crate::plus::domains::plus_holds(' panel/agent/src/routes/nginx.rs)" = 3 ] || { echo "缺少钩子：panel/agent/src/routes/nginx.rs → 三处 plus_holds" >&2; missing=1; }
   check panel/backend/src/main.rs 'mod plus;'
   check panel/backend/src/main.rs '.merge(plus::router())'
   check panel/backend/src/main.rs 'plus::init(&db).await;'

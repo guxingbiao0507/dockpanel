@@ -177,6 +177,11 @@ fn weekday_field(field: &str) -> Result<Option<String>, String> {
     Ok(Some(days.iter().map(|d| DOW[*d as usize]).collect::<Vec<_>>().join(",")))
 }
 
+/// cron takes a day field that begins with `*`, `*/2` included, for "no limit".
+fn unlimited(field: &str) -> bool {
+    field.starts_with(['*', '?'])
+}
+
 /// Translate a five-field cron expression into `OnCalendar=` values.
 pub fn to_oncalendar(expr: &str) -> Result<Vec<String>, String> {
     let e = expr.trim();
@@ -202,9 +207,12 @@ pub fn to_oncalendar(expr: &str) -> Result<Vec<String>, String> {
     let dow = weekday_field(f[4])?;
     let time = format!("{hour}:{minute}:00");
     Ok(match dow {
-        // cron fires when EITHER the day of month or the weekday matches.
-        Some(d) if f[2] != "*" => vec![format!("{d} *-{mon}-* {time}"), format!("*-{mon}-{dom} {time}")],
-        Some(d) => vec![format!("{d} *-{mon}-* {time}")],
+        // cron fires when EITHER the day of month or the weekday matches, unless
+        // one of them is no limit in its eyes: then both have to.
+        Some(d) if !unlimited(f[2]) && !unlimited(f[4]) => vec![format!("{d} *-{mon}-* {time}"), format!("*-{mon}-{dom} {time}")],
+        Some(d) => vec![format!("{d} *-{mon}-{dom} {time}")],
+        // Every weekday spelled out: one of the two always matches.
+        None if !unlimited(f[2]) && !unlimited(f[4]) => vec![format!("*-{mon}-* {time}")],
         None => vec![format!("*-{mon}-{dom} {time}")],
     })
 }
@@ -265,6 +273,15 @@ fn all_jobs() -> Vec<Job> {
     out
 }
 
+fn timer_text(job: &Job, calendars: &[String]) -> String {
+    let mut timer = format!("[Unit]\nDescription=DockPanel Plus schedule for task {}\n\n[Timer]\n", job.id);
+    for c in calendars {
+        timer.push_str(&format!("OnCalendar={c}\n"));
+    }
+    timer.push_str(&format!("AccuracySec=1s\nUnit={}\n\n[Install]\nWantedBy=timers.target\n", unit(&job.id, "service")));
+    timer
+}
+
 fn write_units(job: &Job, calendars: &[String]) -> Result<(), String> {
     let exe = std::env::current_exe()
         .ok()
@@ -275,13 +292,8 @@ fn write_units(job: &Job, calendars: &[String]) -> Result<(), String> {
         id = job.id,
         t = job.timeout_secs + 60,
     );
-    let mut timer = format!("[Unit]\nDescription=DockPanel Plus schedule for task {}\n\n[Timer]\n", job.id);
-    for c in calendars {
-        timer.push_str(&format!("OnCalendar={c}\n"));
-    }
-    timer.push_str(&format!("AccuracySec=1s\nUnit={}\n\n[Install]\nWantedBy=timers.target\n", unit(&job.id, "service")));
     super::write_atomic(&format!("{UNIT_DIR}/{}", unit(&job.id, "service")), service.as_bytes(), 0o644)?;
-    super::write_atomic(&format!("{UNIT_DIR}/{}", unit(&job.id, "timer")), timer.as_bytes(), 0o644)
+    super::write_atomic(&format!("{UNIT_DIR}/{}", unit(&job.id, "timer")), timer_text(job, calendars).as_bytes(), 0o644)
 }
 
 fn last_result(id: &str) -> Option<RunResult> {
@@ -306,6 +318,8 @@ pub fn run_oneshot(id: &str) -> i32 {
         return 2;
     };
     let start = now_ms();
+    // A task does not overlap itself, so what is still marked did not finish.
+    settle(&job, "");
     // A run that never got going is a failed run: without a record the panel
     // would raise no alert and the task would look as if it had not been due.
     let never_ran = |why: String| {
@@ -326,6 +340,9 @@ pub fn run_oneshot(id: &str) -> i32 {
     };
     let (Ok(out), Ok(errf)) = (log.try_clone(), log.try_clone()) else { return never_ran("无法打开日志文件".into()) };
 
+    let mark = Running { pid: std::process::id(), start_ms: start, log: log_name.clone(), boot: boot_id() };
+    let _ = super::write_atomic(&mark_file(id), serde_json::to_string(&mark).unwrap_or_default().as_bytes(), 0o600);
+
     let mut cmd;
     let mut copy = None;
     if job.kind == "url" {
@@ -338,6 +355,7 @@ pub fn run_oneshot(id: &str) -> i32 {
             Ok(p) => p,
             Err(e) => {
                 let _ = std::fs::remove_file(&log_path);
+                let _ = std::fs::remove_file(mark_file(id));
                 return never_ran(format!("无法准备脚本（以用户 {} 运行）：{e}", job.user));
             }
         };
@@ -427,6 +445,124 @@ fn drop_copy(copy: Option<String>) {
 
 fn record(job: &Job, start: i64, code: i32, status: &str, log_name: &str, log_path: &str) {
     append(job, start, code, status, log_name, super::tail_file(log_path, 2000));
+    let _ = std::fs::remove_file(mark_file(&job.id));
+}
+
+// ── Runs that were cut short ────────────────────────────────────────────────
+
+/// Left beside the history while a task runs. When the whole unit is killed (out
+/// of memory, stopped, the machine went down) nobody is left to write a result;
+/// this is what tells that one is missing.
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+struct Running {
+    pid: u32,
+    start_ms: i64,
+    log: String,
+    boot: String,
+}
+
+fn mark_file(id: &str) -> String {
+    format!("{}/{id}.running", hist_dir())
+}
+
+fn boot_id() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default().trim().to_string()
+}
+
+/// Whether process `pid` is the runner of task `id`.
+fn is_runner(pid: u32, id: &str) -> bool {
+    let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let args: Vec<&[u8]> = cmd.split(|b| *b == 0).collect();
+    args.windows(2).any(|w| w == [b"--plus-cron-run".as_slice(), id.as_bytes()])
+}
+
+fn why_cut(mark: &Running, boot: &str, result: &str) -> &'static str {
+    if mark.boot != boot {
+        "服务器在它运行途中重启或断电了"
+    } else if result == "oom-kill" {
+        "内存用尽，被系统结束了"
+    } else {
+        "它在运行途中被外部结束了（例如服务被停止，或服务器关机）"
+    }
+}
+
+/// Write the missing result of a run that was cut short. `result` is what
+/// systemd says about how the unit ended.
+fn settle(job: &Job, result: &str) {
+    let path = mark_file(&job.id);
+    let read = || serde_json::from_str::<Running>(&std::fs::read_to_string(&path).ok()?).ok();
+    let Some(mark) = read().filter(|m| !is_runner(m.pid, &job.id)) else { return };
+    // It may have finished properly between the two looks. The rename decides
+    // between the agent and a next run, which both come here.
+    let taken = format!("{path}.{}", std::process::id());
+    if read().as_ref() != Some(&mark) || std::fs::rename(&path, &taken).is_err() {
+        return;
+    }
+    let _ = std::fs::remove_file(&taken);
+    let why = format!("[dpplus] 任务没有跑完：{}", why_cut(&mark, &boot_id(), result));
+    let dir = format!("{LOG_DIR}/{}", job.id);
+    let log = format!("{dir}/{}", mark.log);
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&log) {
+        let _ = writeln!(f, "\n{why}");
+    }
+    let tail = super::tail_file(&log, 2000);
+    append(job, mark.start_ms, 137, "fail", &mark.log, if tail.is_empty() { why } else { tail });
+    prune(job, &dir);
+}
+
+/// The scripts copied for runs that no longer go on: they may hold passwords.
+fn drop_stale_copies() {
+    let Ok(rd) = std::fs::read_dir(RUN_DIR) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some((id, pid)) = name.strip_suffix(".sh").and_then(|n| n.rsplit_once('-')) else { continue };
+        if valid_id(id) && pid.parse().is_ok_and(|p| !is_runner(p, id)) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+async fn settle_all() {
+    let marked: Vec<String> = std::fs::read_dir(hist_dir())
+        .map(|rd| rd.flatten().filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".running").map(str::to_string)).collect())
+        .unwrap_or_default();
+    for id in marked.iter().filter(|id| valid_id(id)) {
+        let Some(job) = load(id) else {
+            let _ = std::fs::remove_file(mark_file(id));
+            continue;
+        };
+        let result = run("systemctl", &["show", "-p", "Result", "--value", &unit(id, "service")], 20).await.unwrap_or_default();
+        settle(&job, result.trim());
+    }
+    drop_stale_copies();
+}
+
+/// Timers written by an earlier version may mean something else by a schedule.
+async fn refresh() {
+    let mut changed = Vec::new();
+    for job in all_jobs() {
+        let Ok(cal) = to_oncalendar(&job.schedule) else { continue };
+        match super::write_if_changed(&format!("{UNIT_DIR}/{}", unit(&job.id, "timer")), timer_text(&job, &cal).as_bytes(), 0o644) {
+            Ok(true) => changed.push(job),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("plus: could not update the timer of task {}: {e}", job.id),
+        }
+    }
+    if changed.is_empty() {
+        return;
+    }
+    let _ = run("systemctl", &["daemon-reload"], 60).await;
+    for job in changed.iter().filter(|j| j.enabled) {
+        let _ = run("systemctl", &["restart", &unit(&job.id, "timer")], 60).await;
+    }
+}
+
+pub async fn watch_loop() {
+    refresh().await;
+    loop {
+        settle_all().await;
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+    }
 }
 
 fn append(job: &Job, start: i64, code: i32, status: &str, log_name: &str, tail: String) {
@@ -566,11 +702,13 @@ async fn remove(Path(id): Path<String>) -> Result<Json<serde_json::Value>, ApiEr
         format!("{UNIT_DIR}/{}", unit(&id, "service")),
         job_file(&id),
         script_file(&id),
+        mark_file(&id),
         hist_file(&id),
     ] {
         let _ = std::fs::remove_file(f);
     }
     let _ = std::fs::remove_dir_all(format!("{LOG_DIR}/{id}"));
+    drop_stale_copies();
     let _ = run("systemctl", &["daemon-reload"], 60).await;
     // A task whose last run failed would stay in `systemctl --failed` for good.
     let _ = run("systemctl", &["reset-failed", &unit(&id, "service")], 30).await;
@@ -697,6 +835,23 @@ mod tests {
     #[test]
     fn day_of_month_and_weekday_together_mean_either() {
         assert_eq!(cal("0 4 1 * 1"), vec!["Mon *-*-* 4:0:00", "*-*-1 4:0:00"]);
+        assert_eq!(cal("0 4 1 * 0-6"), vec!["*-*-* 4:0:00"]);
+    }
+
+    #[test]
+    fn a_day_field_that_begins_with_a_star_limits_the_other() {
+        assert_eq!(cal("0 3 */2 * 1"), vec!["Mon *-*-1/2 3:0:00"]);
+        assert_eq!(cal("0 3 1 * */3"), vec!["Sun,Wed,Sat *-*-1 3:0:00"]);
+        assert_eq!(cal("0 3 1 * */1"), vec!["*-*-1 3:0:00"]);
+    }
+
+    #[test]
+    fn a_run_that_was_cut_short_is_told_from_one_that_goes_on() {
+        assert!(!is_runner(std::process::id(), "a1b2c3d4") && !is_runner(u32::MAX, "a1b2c3d4"));
+        let m = Running { pid: 1, start_ms: 0, log: String::new(), boot: "a".into() };
+        assert!(why_cut(&m, "b", "oom-kill").contains("重启"));
+        assert!(why_cut(&m, "a", "oom-kill").contains("内存用尽"));
+        assert!(why_cut(&m, "a", "").contains("外部结束"));
     }
 
     #[test]

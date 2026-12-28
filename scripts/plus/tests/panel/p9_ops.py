@@ -88,6 +88,8 @@ try:
     ck('只换证书，访客马上拿到新证书', s == 200 and wait(lambda: served() == b[0].strip(), 10), (s, j))
     s, j = call('PUT', f'/api/plus/edge/{e1}', {'config': edge(E1, (a[0], b[1])), 'server_ids': [server]})
     ck('证书和私钥对不上时拒绝保存', s >= 400 and j.get('error'), (s, j))
+    s, j = call('POST', '/api/sites', {'domain': E1, 'runtime': 'static'}, 300)
+    ck('入口已经用着的域名，不能再建网站，并说明被谁占着', s == 409 and '负载均衡 / CDN' in j.get('error', '') and not db(f"SELECT id FROM sites WHERE domain = '{E1}'").strip(), (s, j))
     sh('systemctl', 'reload', 'nginx'); time.sleep(1)
     ck('拒绝之后原来的证书还在用，nginx 正常', served() == b[0].strip() and 'successful' in sh('nginx', '-t'), served()[:80])
 

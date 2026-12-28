@@ -24,6 +24,7 @@ has "列表状态 running" "$(ag GET /plus/workers)" '"state":"running"'
 for f in manifest.json workers/$W/current/index.js state logs; do runuser -u www-data -- ls /var/lib/dockpanel/plus/workers/$f >/dev/null 2>&1 && bad "别的账号碰不到 $f" || ok "别的账号碰不到 $f"; done
 echo "[3] 定时触发与日志"
 has "手动触发" "$(TMO=180 ag POST /plus/workers/$W/trigger '{}')" '"outcome":"ok"'
+has "列表说明运行时是不是旧版本" "$(ag GET /plus/workers)" '"outdated":false'
 has "日志里有输出" "$(ag GET /plus/workers/$W/logs)" 'cron ran'
 echo "[4] 坏代码不会上线"
 R=$(TMO=300 agp /plus/workers/$W "$(body 'export default { fetch( { return 1 } }' '{}')"); has "语法错误被拒 422" "$R" '422'

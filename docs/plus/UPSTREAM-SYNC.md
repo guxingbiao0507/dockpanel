@@ -35,6 +35,7 @@
 | `panel/agent/src/services/nginx.rs` | `render_site_config_with` 末尾：`rendered.map(\|text\| crate::plus::vhost::decorate(domain, text))` | 每次原版重新生成站点配置时，把 Plus 的设置放回去 |
 | 同上 | `remove_domain_leftovers` 开头：`crate::plus::vhost::on_site_removed(domain);` | 删站时清理 Plus 设置 |
 | `panel/agent/src/routes/nginx.rs` | 改名成功后：`crate::plus::vhost::on_site_renamed(&old_domain, new_domain);` | 站点改名时带走 Plus 设置 |
+| `panel/agent/src/routes/nginx.rs` | `put_site`（新建时）、`rename_site`、`add_alias` 开头，三处 `crate::plus::domains::plus_holds(…)` | 域名已被 Pages、Workers 或入口站点使用时拒绝 |
 | `panel/backend/src/main.rs` | `mod plus;` 与 `.merge(plus::router())` | 注册 `/api/plus/...` |
 | `panel/backend/src/main.rs` | `plus::init(&db).await;` | 启动时创建 Plus 自己的数据表（不动原版的迁移目录） |
 | 同上 | `tokio::spawn(plus::background(…));` | 后台补发节点错过的配置，检查计划任务和异地备份是否失败 |
