@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from "react";
 import { api } from "../api";
 import { useAuth } from "./AuthContext";
+import { getActiveServer, setActiveServer } from "../plus/activeServer";
 
 export interface Server {
   id: string;
@@ -46,7 +47,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const [servers, setServers] = useState<Server[]>([]);
   const [activeServerId, setActiveServerIdState] = useState<string | null>(
-    () => localStorage.getItem("dp-active-server")
+    () => getActiveServer()
   );
   const [loading, setLoading] = useState(true);
 
@@ -67,17 +68,17 @@ export function ServerProvider({ children }: { children: ReactNode }) {
       // "Server not found or access denied" for a server the client does not own.
       // Reported from the field on #51 by an operator testing a client account in
       // his own browser — the one way anybody would test it.
-      const stored = localStorage.getItem("dp-active-server");
+      const stored = getActiveServer();
       if (!stored || !data.find((s) => s.id === stored)) {
         const local = data.find((s) => s.is_local);
         if (local) {
-          localStorage.setItem("dp-active-server", local.id);
+          setActiveServer(local.id);
           setActiveServerIdState(local.id);
         } else {
           // Nothing in this account's list can back the stored id. Drop it and
           // send no header at all, which `ServerScope` resolves to the local
           // server rather than refusing.
-          localStorage.removeItem("dp-active-server");
+          setActiveServer(null);
           setActiveServerIdState(null);
         }
       }
@@ -103,11 +104,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   }, [fetchServers, user?.id]);
 
   const setActiveServerId = useCallback((id: string | null) => {
-    if (id) {
-      localStorage.setItem("dp-active-server", id);
-    } else {
-      localStorage.removeItem("dp-active-server");
-    }
+    setActiveServer(id);
     setActiveServerIdState(id);
   }, []);
 

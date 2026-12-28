@@ -1,3 +1,5 @@
+import { getActiveServer } from "./plus/activeServer";
+
 const BASE = "/api";
 
 // Routes the SPA serves to unauthenticated users. A 401 from a background
@@ -55,7 +57,7 @@ async function request<T = unknown>(
   if (options?.body) headers["Content-Type"] = "application/json";
 
   // Multi-server: attach X-Server-Id header if a server is selected
-  const serverId = localStorage.getItem("dp-active-server");
+  const serverId = getActiveServer();
   if (serverId) headers["X-Server-Id"] = serverId;
 
   const res = await fetch(`${BASE}${path}`, {

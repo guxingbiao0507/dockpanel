@@ -46,6 +46,12 @@ pub const LOGS: &str = "/var/log/dpplus";
 /// large shop needs when it is moved over.
 pub const DB_RESTORE_SECS: u64 = 3600;
 
+/// This agent does not update itself: the only builds there are to download are
+/// upstream's, and with one of those everything in this module is gone.
+pub fn may_self_update() -> Result<(), String> {
+    Err("这是 Plus 版的节点程序，自动更新只能下载到原版，Plus 功能会全部消失，所以没有执行。请用自己编译的 dockpanel-agent 替换".into())
+}
+
 pub type ApiErr = (StatusCode, Json<serde_json::Value>);
 
 pub fn err(status: StatusCode, msg: &str) -> ApiErr {

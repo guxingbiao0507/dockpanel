@@ -32,6 +32,7 @@ if [ -z "${DOCKPANEL_UPDATE_DETACHED:-}" ] && command -v systemd-run >/dev/null 
             --unit="dockpanel-self-update-$$" \
             --setenv=DOCKPANEL_UPDATE_DETACHED=1 \
             --setenv=INSTALL_FROM_RELEASE="${INSTALL_FROM_RELEASE:-}" \
+            --setenv=DOCKPANEL_GITHUB_REPO="${DOCKPANEL_GITHUB_REPO:-}" \
             --setenv=DOCKPANEL_VERSION="${DOCKPANEL_VERSION:-}" \
             --setenv=DOCKPANEL_NO_SELF_REFRESH="${DOCKPANEL_NO_SELF_REFRESH:-}" \
             bash "$0" "$@"
@@ -204,7 +205,7 @@ API_BIN="/usr/local/bin/dockpanel-api"
 CLI_BIN="/usr/local/bin/dockpanel"
 MCP_BIN="/usr/local/bin/dockpanel-mcp"
 INSTALL_FROM_RELEASE="${INSTALL_FROM_RELEASE:-0}"
-GITHUB_REPO="ovexro/dockpanel"
+GITHUB_REPO="${DOCKPANEL_GITHUB_REPO:-ovexro/dockpanel}"
 
 # ── Mode detection (must run BEFORE self-refresh) ─────────────────────────
 # Self-refresh is gated on INSTALL_FROM_RELEASE=1, so the auto-detect that
@@ -236,6 +237,16 @@ fi
 # is on PATH (e.g. for developers iterating on a checkout).
 if [ "${BUILD_FROM_SOURCE:-0}" = "1" ]; then
     INSTALL_FROM_RELEASE=0
+fi
+
+# ── DockPanel Plus ────────────────────────────────────────────────────────
+# Upstream's releases do not contain Plus: installing one over a Plus panel
+# removes every Plus feature. Refuse before anything is touched.
+if [ "$INSTALL_FROM_RELEASE" = "1" ] && [ "$GITHUB_REPO" = "ovexro/dockpanel" ]; then
+    error "这是 Plus 版的源码，下载安装会换成原版程序，Plus 功能会全部消失，已停止，什么都没有改动。"
+    error "请从源码更新（需要 Rust 和 Node.js）：BUILD_FROM_SOURCE=1 bash $0"
+    error "如果你自己的仓库发布了编译好的 Plus 版：DOCKPANEL_GITHUB_REPO=用户名/仓库 INSTALL_FROM_RELEASE=1 bash $0"
+    exit 1
 fi
 
 # ── Self-refresh ──────────────────────────────────────────────────────────
@@ -298,10 +309,12 @@ _dockpanel_stage="sync-repo"
 # artifact, not a working tree) — `git stash` captures any incidental drift
 # in case anyone wants to inspect it post-upgrade.
 if [ -d "$REPO_DIR/.git" ]; then
-    log "Syncing repo to latest origin/main..."
+    # Plus: the branch that is checked out. `main` is upstream without Plus.
+    SYNC_BRANCH=$(git -C "$REPO_DIR" symbolic-ref --short -q HEAD) || SYNC_BRANCH=plus
+    log "Syncing repo to latest origin/$SYNC_BRANCH..."
     (cd "$REPO_DIR" && {
         git stash -q 2>/dev/null || true
-        if git fetch --depth=1 origin main 2>/dev/null; then
+        if git fetch --depth=1 origin "$SYNC_BRANCH" 2>/dev/null; then
             git reset --hard FETCH_HEAD 2>&1 | tail -1 >/dev/null || true
         else
             log "Warning: git fetch failed — deploying from existing on-disk source"

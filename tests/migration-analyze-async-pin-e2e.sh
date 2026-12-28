@@ -288,7 +288,7 @@ if has "$RESUME" 'm.status === "analyzing"'; then
 else
   bad "a reload abandons a running analysis — durable state nothing reads"
 fi
-if has "$RESUME" 'dp-active-server' && has "$RESUME" 'm.server_id'; then
+if has "$RESUME" 'getActiveServer()' && has "$RESUME" 'm.server_id'; then
   ok "the resumed run is scoped to the server being looked at"
 else
   bad "the resume adopts any of this user's runs, on any server in the fleet"

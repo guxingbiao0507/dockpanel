@@ -161,7 +161,25 @@ impl VhostPlus {
     }
 }
 
+/// The site's name where only letters, digits and `_` will do: nginx variables
+/// and zones, a PHP pool and its socket.
+///
+/// `dev-api.example.com` and `dev.api.example.com` must not come out the same, or
+/// one site gets the other's; and nginx refuses to start over a variable of more
+/// than 46 characters. A name that is short and has no hyphen stays as it reads.
 pub fn slug(domain: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let plain = old_slug(domain);
+    if plain.len() <= 30 && !domain.contains('-') {
+        return plain;
+    }
+    let sum = Sha256::digest(domain.to_ascii_lowercase().as_bytes());
+    let tail: String = sum.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    format!("{}_x{tail}", &plain[..plain.len().min(20)])
+}
+
+/// What [`slug`] gave before it told such names apart. Pools are still found under it.
+pub fn old_slug(domain: &str) -> String {
     domain
         .to_ascii_lowercase()
         .chars()
@@ -1002,11 +1020,39 @@ async fn again(which: impl Fn(&VhostPlus) -> bool) -> Vec<String> {
     wrong
 }
 
-/// Bring vhosts with a firewall, a proxy cache or their own PHP up to what this version renders.
+/// Bring every vhost, and the PHP pool it needs, up to what this version renders.
 pub async fn refresh() {
-    for e in again(|c| c.waf.enabled || !c.php_version.is_empty() || c.proxies.iter().any(|p| p.enabled && p.cache_minutes > 0)).await {
-        tracing::warn!("plus: could not refresh a vhost: {e}");
+    for domain in configured() {
+        let _changing = CHANGING.lock().await;
+        let Some(cfg) = load(&domain) else { continue };
+        if let Err(e) = bring_up(&domain, &cfg).await {
+            tracing::warn!("plus: could not refresh the vhost of {domain}: {e}");
+        }
     }
+}
+
+async fn bring_up(domain: &str, cfg: &VhostPlus) -> Result<(), String> {
+    let php = !cfg.php_version.is_empty();
+    if php {
+        // First: a vhost must not point at a socket nobody listens on.
+        super::php::settle(&cfg.php_version, domain, &cfg.php).await?;
+    }
+    if upstream::vhost_target(domain).is_live() {
+        apply(domain, cfg).await?;
+    } else if slug(domain) != old_slug(domain) {
+        // A site switched off comes back with the file it was put away with.
+        let _guard = crate::site_lock::lock_site(domain).await;
+        let target = upstream::vhost_target(domain);
+        let prev = std::fs::read_to_string(target.path()).map_err(|e| format!("读取站点配置失败：{e}"))?;
+        let next = apply_to_text(domain, &prev, cfg)?;
+        if !target.is_live() && next != prev {
+            super::write_atomic(target.path(), next.as_bytes(), 0o644)?;
+        }
+    }
+    if php {
+        super::php::drop_old_pool(&cfg.php_version, domain).await;
+    }
+    Ok(())
 }
 
 fn names_in(cfg: &VhostPlus) -> impl Iterator<Item = String> + '_ {
@@ -1219,6 +1265,20 @@ pub fn router() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_that_differ_only_in_a_hyphen_stay_apart() {
+        // What was fine before keeps its name, and so its pool and cache.
+        assert_eq!(slug("Shop.example.com"), "shop_example_com");
+        assert_ne!(slug("dev-api.example.com"), slug("dev.api.example.com"));
+        assert_ne!(slug("a-b.c-d.example.com"), slug("a-b-c.d.example.com"));
+        assert_eq!(slug("Dev-API.example.com"), slug("dev-api.example.com"));
+        // Longer variables than 46 characters and nginx does not start.
+        for d in ["xn--fiqs8s.xn--fiqs8s.example.com", "a.very.long.name.of.a.site.somewhere.example.com", "dev-api.example.com"] {
+            let s = slug(d);
+            assert!("dpp_login_".len() + s.len() <= 46 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "{s}");
+        }
+    }
     use crate::routes::nginx::SiteConfig;
     use crate::services::nginx::{init_templates, render_site_config_with};
 

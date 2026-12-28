@@ -18,7 +18,7 @@ use axum::{
     Json, Router,
 };
 
-use super::vhost::{slug, PhpOpts};
+use super::vhost::{old_slug, slug, PhpOpts};
 use super::{err, run, ApiErr};
 use crate::routes::AppState;
 
@@ -416,11 +416,49 @@ pub async fn ensure_pool(ver: &str, domain: &str, opts: &PhpOpts) -> Result<(), 
     Err(format!("PHP {ver} 没有为 {domain} 建立进程池：\n{logs}"))
 }
 
-pub async fn remove_pool(ver: &str, domain: &str) {
-    if std::fs::remove_file(pool_file(ver, domain)).is_ok() && container_state(ver).await.as_deref() == Some("running") {
-        let _ = reload(ver).await;
+/// The site a pool file belongs to.
+fn owner_of(file: &str) -> Option<String> {
+    std::fs::read_to_string(file).ok()?.lines().next()?.strip_prefix("; domain=").map(str::to_string)
+}
+
+/// Make sure `domain` has a pool of its own. Two sites used to share the file
+/// when their names differed only in `-` and `.`, and the last one saved had it.
+pub async fn settle(ver: &str, domain: &str, opts: &PhpOpts) -> Result<(), String> {
+    if owner_of(&pool_file(ver, domain)).as_deref() == Some(domain) {
+        return Ok(());
     }
-    let _ = std::fs::remove_file(socket_file(ver, domain));
+    ensure_pool(ver, domain, opts).await
+}
+
+/// Drop a pool whose file is gone. php-fpm removes the socket itself when it
+/// reloads. Taking it away from under a running one breaks whoever uses that name
+/// next: php-fpm keeps the open socket and never puts the file back.
+async fn let_go(ver: &str, socket: &str) {
+    if container_state(ver).await.as_deref() == Some("running") {
+        let _ = reload(ver).await;
+    } else {
+        let _ = std::fs::remove_file(socket);
+    }
+}
+
+/// Remove the pool `domain` had under its old name, unless another site has it by now.
+pub async fn drop_old_pool(ver: &str, domain: &str) {
+    let old = old_slug(domain);
+    if old == slug(domain) {
+        return;
+    }
+    let file = format!("{}/{old}.conf", pool_dir(ver));
+    if owner_of(&file).as_deref() != Some(domain) || std::fs::remove_file(&file).is_err() {
+        return;
+    }
+    let_go(ver, &format!("{}/{old}.sock", run_dir(ver))).await;
+}
+
+pub async fn remove_pool(ver: &str, domain: &str) {
+    drop_old_pool(ver, domain).await;
+    if std::fs::remove_file(pool_file(ver, domain)).is_ok() {
+        let_go(ver, &socket_file(ver, domain)).await;
+    }
 }
 
 /// Synchronous half of [`remove_pool`], for upstream's delete path.
@@ -646,6 +684,8 @@ mod tests {
         assert!(p.contains("listen = /var/lib/dockpanel/plus/php/7.4/run/shop_example_com.sock\n"));
         assert!(p.contains("php_admin_value[open_basedir] = /var/www/shop.example.com/:/tmp/\n"));
         assert!(p.contains("php_admin_value[disable_functions] = passthru,exec,"));
+        // A name that differs only in a hyphen is another site.
+        assert_ne!(socket_file("7.4", "dev-api.example.com"), socket_file("7.4", "dev.api.example.com"));
         let open = PhpOpts { open_basedir: false, disable_functions: Some(String::new()), ..Default::default() };
         let p = render_pool("7.4", "shop.example.com", 30001, 33, &open);
         assert!(!p.contains("open_basedir") && !p.contains("disable_functions"));

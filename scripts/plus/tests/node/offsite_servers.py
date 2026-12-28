@@ -105,6 +105,7 @@ class S3(BaseHTTPRequestHandler):
         if not r: return
         p = self.target(r[0])
         if not p: return self.xml(400, 'InvalidObjectName', 'bad key')
+        if '/refused-' in p: return self.xml(403, 'QuotaExceeded', 'this object is not accepted')
         os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(r[1]); self.ok(200)
     def do_GET(self):
         r = self.check()

@@ -481,6 +481,8 @@ struct State {
     /// Where these files were sent to, see [`place`].
     place: String,
     files: BTreeMap<String, Sent>,
+    /// Files the remote would not take, and how often it was tried.
+    refused: BTreeMap<String, u32>,
     last_run: i64,
     last_ok: i64,
     last_error: String,
@@ -646,6 +648,29 @@ impl Drop for Busy {
     }
 }
 
+/// Files that keep being refused go last, the most often refused at the very end:
+/// whatever is wrong with them, everything else gets its turn first.
+fn in_turn(todo: &mut [(String, u64, i64)], refused: &BTreeMap<String, u32>) {
+    todo.sort_by_key(|(rel, _, _)| refused.get(rel).copied().unwrap_or(0));
+}
+
+/// Whether the remote takes anything at all just now.
+async fn takes_files(d: &Dest) -> bool {
+    let local = format!("{}/.test-{}", state_dir(), uuid::Uuid::new_v4().simple());
+    if write_atomic(&local, b"ok", 0o600).is_err() {
+        return false;
+    }
+    let ok = put(d, FsPath::new(&local), "dpplus-check.txt", &mut HashSet::new()).await.is_ok();
+    let _ = std::fs::remove_file(&local);
+    if ok {
+        let _ = del(d, "dpplus-check.txt").await;
+    }
+    ok
+}
+
+/// So many files may fail in one pass: each may be gigabytes sent for nothing.
+const MAX_REFUSED: u32 = 20;
+
 /// One pass for one destination: upload what is new, expire what is old.
 async fn sync(d: &Dest) {
     {
@@ -660,10 +685,12 @@ async fn sync(d: &Dest) {
     let mut st = load_state(d);
     st.last_run = now;
     let (mut sent, mut bytes, mut failed, mut removed) = (0u32, 0u64, 0u32, 0u32);
+    let (mut refused, mut down) = (0u32, false);
     let mut error = String::new();
     let mut too_big: Vec<String> = Vec::new();
     let mut made = HashSet::new();
-    let todo: Vec<(String, u64, i64)> = scan(FsPath::new(SRC), now).into_iter().filter(|(rel, size, mtime)| st.files.get(rel).is_none_or(|s| s.size != *size || s.mtime != *mtime)).collect();
+    let mut todo: Vec<(String, u64, i64)> = scan(FsPath::new(SRC), now).into_iter().filter(|(rel, size, mtime)| st.files.get(rel).is_none_or(|s| s.size != *size || s.mtime != *mtime)).collect();
+    in_turn(&mut todo, &st.refused);
     let total = todo.len();
     for (i, (rel, size, mtime)) in todo.into_iter().enumerate() {
         // Trouble with one file says nothing about the remote, so it must not count
@@ -678,6 +705,7 @@ async fn sync(d: &Dest) {
         progress(&d.id, Some(format!("上传 {}/{}：{rel}", i + 1, total)));
         match put(d, &FsPath::new(SRC).join(&rel), &rel, &mut made).await {
             Ok(()) => {
+                st.refused.remove(&rel);
                 st.files.insert(rel, Sent { size, mtime, uploaded_at: chrono::Utc::now().timestamp(), expired: false });
                 sent += 1;
                 bytes += size;
@@ -687,16 +715,32 @@ async fn sync(d: &Dest) {
                 }
             }
             Err(e) => {
-                error = format!("{rel}：{e}");
-                failed += 1;
-                // The remote is down or refusing us; the next pass will retry.
+                if error.is_empty() {
+                    error = format!("{rel}：{e}");
+                }
+                *st.refused.entry(rel).or_default() += 1;
+                (failed, refused) = (failed + 1, refused + 1);
                 if failed >= 3 {
+                    // Down, or is it these files? A quota or a rule about names or
+                    // sizes stops some of them and must not keep back the rest.
+                    if !takes_files(d).await {
+                        down = true;
+                        break;
+                    }
+                    failed = 0;
+                }
+                if refused >= MAX_REFUSED {
                     break;
                 }
             }
         }
     }
-    if failed < 3 {
+    if refused > 1 && !down {
+        let rest = if refused >= MAX_REFUSED { "这一轮先停下，下一轮从没试过的接着传" } else { "其余照常，下次会再试" };
+        error = format!("{refused} 个文件传不上去，{rest}。第一个是 {error}");
+    }
+    if !down {
+        let mut kept = 0;
         for rel in due(&st.files, d.keep_days, now) {
             progress(&d.id, Some(format!("清理过期：{rel}")));
             match del(d, &rel).await {
@@ -707,14 +751,20 @@ async fn sync(d: &Dest) {
                     removed += 1;
                 }
                 Err(e) => {
-                    error = format!("{rel}：{e}");
-                    break;
+                    if error.is_empty() {
+                        error = format!("{rel}：{e}");
+                    }
+                    kept += 1;
+                    if kept >= 3 {
+                        break;
+                    }
                 }
             }
         }
     }
     // Forget expired entries whose local file is gone too: nothing would re-upload them.
     st.files.retain(|rel, s| !s.expired || FsPath::new(SRC).join(rel).exists());
+    st.refused.retain(|rel, _| FsPath::new(SRC).join(rel).exists());
     st.last_summary = format!("上传 {sent} 个文件（{:.1} MB），清理过期 {removed} 个", bytes as f64 / 1048576.0);
     if error.is_empty() && !too_big.is_empty() {
         error = format!("{} 个文件超过 5 GB，对象存储单次上传放不下，已跳过（其余照常）：{}", too_big.len(), too_big.iter().take(5).cloned().collect::<Vec<_>>().join("、"));
@@ -944,6 +994,16 @@ mod tests {
         assert_eq!(w.url, "https://nas.example.com:5006/backup");
         assert!(validate(&mut Dest { name: "x".into(), kind: "smb".into(), ..Default::default() }).is_err());
         assert!(validate(&mut Dest { name: "x".into(), kind: "dir".into(), ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn files_the_remote_refuses_wait_behind_the_others() {
+        let f = |n: &str| (n.to_string(), 1, 1);
+        let mut todo = vec![f("a"), f("b"), f("c"), f("d")];
+        in_turn(&mut todo, &BTreeMap::from([("a".to_string(), 5), ("b".to_string(), 1)]));
+        assert_eq!(todo.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["c", "d", "b", "a"]);
+        // A record written before this was kept is still read.
+        assert!(serde_json::from_str::<State>(r#"{"files":{}}"#).unwrap().refused.is_empty());
     }
 
     #[test]

@@ -299,7 +299,7 @@ AC=$(subj "$AUTHCTX") || bad "AuthContext.tsx stripped to nothing"
 FETCH=$(perl -0777 -ne 'print $1 if /const fetchServers\s*=\s*useCallback\(async \(\)\s*=>\s*\{(.*?)\n\s*\}, \[\]\);/s' <<< "$SC")
 if [ -z "$FETCH" ]; then
   bad "D1 ServerContext clears a stored server id its own list cannot back — fetchServers closure not found"
-elif grep -qE 'removeItem\("dp-active-server"\)' <<< "$FETCH"; then
+elif grep -qF 'setActiveServer(null)' <<< "$FETCH"; then
   ok "D1 ServerContext clears a stored server id its own list cannot back"
 else
   bad "D1 ServerContext clears a stored server id its own list cannot back"
@@ -311,7 +311,7 @@ fi
 LOGOUT=$(perl -0777 -ne 'print $1 if /const logout\s*=\s*\(\)\s*=>\s*\{(.*?)\n\s*\};/s' <<< "$AC")
 if [ -z "$LOGOUT" ]; then
   bad "D2 AuthContext drops the selected server on logout — logout closure not found"
-elif grep -qE 'removeItem\("dp-active-server"\)' <<< "$LOGOUT"; then
+elif grep -qF 'setActiveServer(null)' <<< "$LOGOUT"; then
   ok "D2 AuthContext drops the selected server on logout"
 else
   bad "D2 AuthContext drops the selected server on logout"

@@ -9,6 +9,7 @@ import {
   BtActions, BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtPage, BtRow, BtState, BtTable, BtTabs, BtToolbar,
   errText, localTime, useT, type BtColumn,
 } from "../kit";
+import UpdateNote from "../../UpdateNote";
 
 interface Verdict { ok: boolean; stage: string; detail: string; finished_at: string }
 interface Status {
@@ -77,9 +78,9 @@ function AskBox({ ask, busy, act, onDone }: { ask: Ask | null; busy: boolean; ac
   return <BtConfirm title={ask.title} danger={ask.danger} busy={busy} okText={ask.ok} onCancel={onDone} onOk={() => { void act("ask", ask.run).then(onDone); }}>{ask.body}</BtConfirm>;
 }
 
-/** 页面共用的更新状态：有更新或回滚在进行时每 2 秒问一次，面板重启时问不到是正常的 */
-interface Job { kind: "update" | "rollback"; label: string; before: string; posted: boolean; cut: boolean; error: string }
-interface Shared { status: Status | null; statusError: string; unreachable: boolean; refresh: () => Promise<void>; start: (kind: Job["kind"], label: string, post: () => Promise<unknown>) => void }
+/** 页面共用的更新状态：有回滚在进行时每 2 秒问一次，面板重启时问不到是正常的 */
+interface Job { label: string; before: string; posted: boolean; cut: boolean; error: string }
+interface Shared { status: Status | null; statusError: string; unreachable: boolean; refresh: () => Promise<void>; start: (label: string, post: () => Promise<unknown>) => void }
 
 function useStatus(enabled: boolean) {
   const [status, setStatus] = useState<Status | null>(null);
@@ -119,9 +120,9 @@ function useStatus(enabled: boolean) {
     return () => window.clearInterval(id);
   }, [enabled, flying, refresh]);
 
-  const start: Shared["start"] = (kind, label, post) => {
-    const old = kind === "update" ? status?.last_panel_update : status?.last_restore;
-    setJob({ kind, label, before: old ? `${old.finished_at}|${old.stage}` : "", posted: false, cut: false, error: "" });
+  const start: Shared["start"] = (label, post) => {
+    const old = status?.last_restore;
+    setJob({ label, before: old ? `${old.finished_at}|${old.stage}` : "", posted: false, cut: false, error: "" });
     post()
       .then(() => setJob((j) => (j ? { ...j, posted: true } : j)))
       .catch((err) => {
@@ -143,23 +144,22 @@ function RestoreHint({ v }: { v: Verdict }) {
 
 function JobDialog({ job, status, unreachable, onClose }: { job: Job; status: Status | null; unreachable: boolean; onClose: () => void }) {
   const t = useT();
-  const v = job.kind === "update" ? status?.last_panel_update : status?.last_restore;
+  const v = status?.last_restore;
   // 发起之后写下的结论才算数；stage=started 只表示开始了
   const verdict = v && v.stage !== "started" && `${v.finished_at}|${v.stage}` !== job.before ? v : null;
-  const name = job.kind === "update" ? t("更新", "Update") : t("回滚", "Rollback");
+  const name = t("回滚", "Rollback");
   const flying = status?.state === "in_flight";
   let line: ReactNode;
   if (job.error) line = <BtNotice kind="error">{t(`没有开始：${job.error}`, `Not started: ${job.error}`)}</BtNotice>;
   else if (verdict) line = (
     <BtNotice kind={verdict.ok ? "ok" : "error"}>
       {verdict.ok ? t(`${name}成功，当前版本 v${status?.current_version}。请刷新页面，换上新的面板界面。`, `${name} succeeded; now on v${status?.current_version}. Reload to get the matching interface.`) : t(`${name}失败（${verdict.stage}）：${verdict.detail}`, `${name} failed (${verdict.stage}): ${verdict.detail}`)}
-      {!verdict.ok && job.kind === "rollback" && <RestoreHint v={verdict} />}
+      {!verdict.ok && <RestoreHint v={verdict} />}
     </BtNotice>
   );
   else if (unreachable) line = <BtNotice kind="info">{t("面板正在重启，暂时连不上，恢复后会自动继续。", "The panel is restarting; this continues when it is back.")}</BtNotice>;
   else if (!job.posted && !flying) line = <BtNotice kind="info">{t("正在提交…", "Starting…")}</BtNotice>;
-  else if (flying) line = <BtNotice kind="info">{job.kind === "update" ? (status?.last_log_line ? t("正在更新…", "Updating…") : t("正在做更新前的快照，可能要几分钟…", "Taking the pre-update snapshot; this can take minutes…")) : t("正在回滚…", "Rolling back…")}</BtNotice>;
-  else if (status?.state === "succeeded" && job.kind === "update") line = <BtNotice kind="info">{t(`v${status.current_version} 已启动，正在做健康检查…`, `v${status.current_version} is up; running health checks…`)}</BtNotice>;
+  else if (flying) line = <BtNotice kind="info">{t("正在回滚…", "Rolling back…")}</BtNotice>;
   else line = <BtNotice kind="info">{t(`还没有拿到结论，当前版本 v${status?.current_version || "-"}。如果几分钟后仍是这样，请到服务器上看日志。`, `No verdict yet; running v${status?.current_version || "-"}. If this lasts for minutes, check the server logs.`)}</BtNotice>;
   const over = !!verdict || !!job.error;
   return (
@@ -169,8 +169,6 @@ function JobDialog({ job, status, unreachable, onClose }: { job: Job; status: St
       {!over && job.cut && <div className="mt-3"><BtNotice kind="info">{t("请求中途断开了，不确定有没有真正开始。十几分钟后还没有进展，就到服务器上重启面板服务 dockpanel-api，再重新操作。", "The request was cut off, so it may not have started. If nothing moves for 15 minutes, restart the dockpanel-api service on the server and try again.")}</BtNotice></div>}
       {!over && flying && status?.last_log_line && <pre className="bt-pre mt-3">{status.last_log_line}</pre>}
       <ul className="bt-tips mt-3">
-        {job.kind === "update" && <li>{t("步骤：做快照 → 下载并校验 → 换上新程序并重启 → 健康检查，不通过会自动换回旧版本。", "Steps: snapshot, download and verify, swap and restart, health check with automatic rollback.")}</li>}
-        {job.kind === "update" && <li>{t("快照做完之前不要刷新或关闭浏览器页面，否则更新可能中断；之后就不受影响了。", "Do not reload or close the browser page until the snapshot is done, or the update may be aborted.")}</li>}
         <li>{t("关掉这个窗口不影响进行，结果会显示在「面板更新」页签。网站不受影响，面板会短暂打不开。", "Closing this does not stop it; the result appears under Panel update. Sites keep running, the panel is briefly unavailable.")}</li>
       </ul>
     </BtDialog>
@@ -184,7 +182,6 @@ function PanelUpdate({ s }: { s: Shared }) {
   const { busy, act, setError, notices } = useAct();
   const [config, setConfig] = useState<Config | null>(null);
   const [failed, setFailed] = useState(false);
-  const [ask, setAsk] = useState(false);
   const { status, statusError, unreachable, refresh } = s;
 
   const load = useCallback(async () => {
@@ -207,7 +204,7 @@ function PanelUpdate({ s }: { s: Shared }) {
     const [c] = await Promise.all([load(), refresh()]);
     // 连不上更新服务器时后端也回成功，只是检查时间没变，不能说成「已是最新」
     if (!c || c.update_checked_at === before) throw new Error(t("没有检查成功，可能连不上 GitHub，请稍后再试", "The check did not complete; GitHub may be unreachable. Try again later."));
-    return c.update_available ? t(`发现新版本 v${c.update_available_version}`, `v${c.update_available_version} is available`) : t("已是最新版本", "You are on the latest version");
+    return c.update_available ? t(`原版有新版本 v${c.update_available_version}`, `Upstream v${c.update_available_version} is out`) : t("原版没有更新的版本", "Upstream has nothing newer");
   });
   const channel = (next: string) => act("channel", async () => {
     await api.put("/update/channel", { channel: next });
@@ -225,6 +222,7 @@ function PanelUpdate({ s }: { s: Shared }) {
   ].sort((a, b) => b.v.finished_at.localeCompare(a.v.finished_at));
   return (
     <BtCard>
+      <div className="mb-3"><UpdateNote /></div>
       {notices}
       {unreachable && <div className="mb-3"><BtNotice kind="error">{t(`更新状态获取失败：${statusError}`, `Update status: ${statusError}`)} <button type="button" className="bt-link" onClick={() => { void refresh(); }}>{t("重试", "Retry")}</button></BtNotice></div>}
       {flying && <div className="mb-3"><BtNotice kind="info">{target.startsWith("rollback:") ? t("正在回滚到快照…", "Rolling back to a snapshot…") : t(`正在更新到 v${bare(target)}…`, `Updating to v${bare(target)}…`)}{status?.last_log_line && <span className="block font-mono text-xs mt-1 break-all">{status.last_log_line}</span>}</BtNotice></div>}
@@ -232,12 +230,11 @@ function PanelUpdate({ s }: { s: Shared }) {
         <>
           <dl className="bt-kv mb-4">
             <div><dt>{t("当前版本", "Installed")}</dt><dd>v{bare(status?.current_version || config.current_version) || "-"}</dd></div>
-            <div><dt>{t("最新版本", "Latest")}</dt><dd className={next ? "text-warn-500" : undefined}>{next ? `v${next}` : config.update_checked_at ? t("没有发现新版本", "No newer version found") : t("还没检查过", "Not checked yet")}</dd></div>
+            <div><dt>{t("原版最新版本", "Latest upstream")}</dt><dd className={next ? "text-warn-500" : undefined}>{next ? `v${next}` : config.update_checked_at ? t("没有发现新版本", "No newer version found") : t("还没检查过", "Not checked yet")}</dd></div>
             <div><dt>{t("上次检查", "Last checked")}</dt><dd>{config.update_checked_at ? localTime(config.update_checked_at) : "-"}</dd></div>
           </dl>
           <BtToolbar>
-            <BtBtn kind="primary" disabled={!next || !status || flying || !!busy} onClick={() => setAsk(true)}>{next ? t(`更新到 v${next}`, `Update to v${next}`) : t("立即更新", "Update now")}</BtBtn>
-            <BtBtn disabled={!!busy} onClick={() => { void check(); }}>{busy === "check" ? t("检查中…", "Checking…") : t("检查更新", "Check for updates")}</BtBtn>
+            <BtBtn kind="primary" disabled={!!busy} onClick={() => { void check(); }}>{busy === "check" ? t("检查中…", "Checking…") : t("检查原版更新", "Check upstream")}</BtBtn>
             <span className="flex-1" />
             <label className="inline-flex items-center gap-2">{t("更新通道", "Channel")}
               <select className="bt-select" style={{ width: "auto" }} value={status?.channel || ""} disabled={!status || !!busy} onChange={(e) => { void channel(e.target.value); }}>
@@ -250,7 +247,7 @@ function PanelUpdate({ s }: { s: Shared }) {
           </BtToolbar>
           {next && (
             <div className="bt-section mb-4">
-              <h3 className="bt-section-title mb-2">{t(`v${next} 更新说明`, `v${next} release notes`)}{url && <a className="bt-link ml-3 text-xs font-normal" href={url} target="_blank" rel="noopener noreferrer">{t("在 GitHub 查看", "View on GitHub")}</a>}</h3>
+              <h3 className="bt-section-title mb-2">{t(`原版 v${next} 更新说明`, `v${next} release notes`)}{url && <a className="bt-link ml-3 text-xs font-normal" href={url} target="_blank" rel="noopener noreferrer">{t("在 GitHub 查看", "View on GitHub")}</a>}</h3>
               <pre className="bt-pre" style={{ maxHeight: 320, whiteSpace: "pre-wrap" }}>{config.update_release_notes || t("（没有说明）", "(none)")}</pre>
             </div>
           )}
@@ -276,15 +273,8 @@ function PanelUpdate({ s }: { s: Shared }) {
         <div className="mb-3"><BtNotice kind="error">{status.state === "rolled_back" ? t(`更新到 v${bare(status.attempted_version)} 没有成功，已退回当前版本。`, `The update to v${bare(status.attempted_version)} did not take; the panel is on its previous version.`) : t(`上次更新失败：${status.reason || "没有给出原因"}`, `The last update failed: ${status.reason || "no reason given"}`)}</BtNotice></div>
       )}
       <ul className="bt-tips mt-3">
-        <li>{t("更新前自动做面板快照，新版本启动后检查不通过会自动换回旧版本。", "A snapshot is taken first, and a failed health check restores the old version.")}</li>
-        <li>{t("测试版会收到还没正式发布的版本，正式环境请用正式版。暂停自动检查时仍可以手动检查，各节点的自动更新也会一起停。", "Candidate includes pre-releases. Hold stops automatic checks and node auto-updates; manual checks still work.")}</li>
+        <li>{t("这里只告诉你原版有没有新版本。测试版会包括还没正式发布的版本；暂停自动检查时仍可以手动检查。", "This only tells you whether upstream has a newer version. Candidate includes pre-releases. Hold stops automatic checks; manual checks still work.")}</li>
       </ul>
-      {ask && next && (
-        <BtConfirm title={t("更新面板", "Update panel")} okText={t("开始更新", "Update")} onCancel={() => setAsk(false)} onOk={() => { setAsk(false); s.start("update", `v${next}`, () => api.post("/update/apply", { target_version: `v${next}` })); }}>
-          <p>{t(`确定把面板从 v${bare(status?.current_version)} 更新到 v${next} 吗？会先做快照，再下载、替换并重启面板。`, `Update the panel from v${bare(status?.current_version)} to v${next}? It takes a snapshot, then downloads, swaps and restarts.`)}</p>
-          <p className="mt-2">{t("面板会短暂打不开，正在面板里进行的任务（备份、部署等）会被打断；网站不受影响。更新后可以在「面板快照」里回滚。", "The panel is briefly unavailable and tasks running in it are interrupted; sites are not affected. You can roll back from Snapshots.")}</p>
-        </BtConfirm>
-      )}
     </BtCard>
   );
 }
@@ -348,7 +338,7 @@ function Snapshots({ s }: { s: Shared }) {
       <AskBox ask={ask} busy={busy === "ask"} act={act} onDone={() => setAsk(null)} />
       {back && (
         <BtConfirm title={t("回滚面板", "Roll back panel")} danger okText={t("回滚", "Roll back")} onCancel={() => setBack(null)}
-          onOk={() => { const r = back; setBack(null); s.start("rollback", `v${bare(r.from_version)}，${localTime(r.created_at)}`, () => api.post("/update/rollback", { snapshot_id: r.id })); }}>
+          onOk={() => { const r = back; setBack(null); s.start(`v${bare(r.from_version)}，${localTime(r.created_at)}`, () => api.post("/update/rollback", { snapshot_id: r.id })); }}>
           <p>{t(`确定把面板回滚到 ${localTime(back.created_at)} 的快照（v${bare(back.from_version)}）吗？面板程序、配置和面板数据库都会换成当时的内容，面板会停止并重启。`, `Roll the panel back to the snapshot from ${localTime(back.created_at)} (v${bare(back.from_version)})? Programs, config and panel database are replaced and the panel restarts.`)}</p>
           <p className="mt-2">{t("这个时间之后在面板里新建或修改的内容（网站、数据库、用户、计划任务等记录）都会从面板里消失。网站文件和网站本身的数据库不动。", "Anything created or changed in the panel since then (site, database, user and cron records) disappears from it. Site files and site databases are untouched.")}</p>
           <p className="mt-2">{t("回滚前的面板数据库会另存到服务器的 /var/lib/dockpanel/ 下（pre-rollback 开头的文件），反悔时只能到服务器上手动恢复。", "The current panel database is saved under /var/lib/dockpanel/ (pre-rollback…); undoing this means restoring it by hand on the server.")}</p>
@@ -362,30 +352,24 @@ function Snapshots({ s }: { s: Shared }) {
 
 function Fleet({ s }: { s: Shared }) {
   const t = useT();
-  const { busy, act, setError, notices } = useAct();
+  const { busy, act, notices } = useAct();
   const [nodes, setNodes] = useState<Node[] | null>(null);
   const [runs, setRuns] = useState<Run[] | null>(null);
-  const [auto, setAuto] = useState<boolean | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [form, setForm] = useState<{ version: string; halt: boolean; panel: boolean } | null>(null);
   const [view, setView] = useState("");
-  const [ask, setAsk] = useState<Ask | null>(null);
   const seq = useRef(0);
   const current = bare(s.status?.current_version);
-  const available = bare(s.status?.available_version);
 
   const load = useCallback(async (quiet = false) => {
     const mine = ++seq.current;
-    const [n, r, c] = await Promise.allSettled([api.get<Node[]>("/drift/servers"), api.get<Run[]>("/update/fleet"), api.get<Record<string, string>>("/settings")]);
+    const [n, r] = await Promise.allSettled([api.get<Node[]>("/drift/servers"), api.get<Run[]>("/update/fleet")]);
     if (mine !== seq.current) return;
     if (n.status === "fulfilled") setNodes(n.value); else setNodes((old) => old || []);
     if (r.status === "fulfilled") setRuns(r.value); else setRuns((old) => old || []);
-    if (c.status === "fulfilled") setAuto(c.value.agent_auto_update_enabled === "true");
     if (quiet) return;
     setErrors({
       ...(n.status === "rejected" ? { nodes: errText(n.reason) } : {}),
       ...(r.status === "rejected" ? { runs: errText(r.reason) } : {}),
-      ...(c.status === "rejected" ? { auto: errText(c.reason) } : {}),
     });
   }, []);
   useEffect(() => { void load(); return () => { seq.current++; }; }, [load]);
@@ -396,15 +380,6 @@ function Fleet({ s }: { s: Shared }) {
     return () => window.clearInterval(id);
   }, [running, load]);
 
-  const valid = !!form && /^v\d+\.\d+\.\d+(-rc\.\d+)?$/.test(form.version.trim());
-  const canPanel = !!form && !!available && bare(form.version.trim()) === available;
-  const submit = () => act("fleet", async () => {
-    if (!form) return;
-    const r = await api.post<{ plan_size: number }>("/update/fleet", { target_version: form.version.trim(), halt_on_failure: form.halt, include_panel: form.panel && canPanel });
-    setForm(null);
-    await load();
-    return t(`已开始更新 ${r.plan_size} 个节点`, `Updating ${r.plan_size} node(s)`);
-  });
   const outcome = (r: Run) => (r.outcome === "success" ? <span className="text-rust-400">{t("全部成功", "Success")}</span> : r.outcome === "partial" ? <span className="text-warn-500">{t("部分失败", "Partly failed")}</span> : r.outcome === "halted" ? <span className="text-danger-500">{t("遇到失败已停止", "Halted")}</span> : r.outcome || <span className="text-warn-500">{t("进行中", "Running")}</span>);
   const stepName: Record<string, [string, string]> = { pending: ["等待", ""], updating: ["更新中", "text-warn-500"], succeeded: ["成功", "text-rust-400"], failed: ["失败", "text-danger-500"], skipped: ["已跳过", "text-dark-300"] };
   const nodeCols: BtColumn<Node>[] = [
@@ -422,52 +397,25 @@ function Fleet({ s }: { s: Shared }) {
     { key: "ops", title: t("操作", "Actions"), align: "right", render: (r) => <BtActions actions={[{ label: t("详情", "Details"), onClick: () => setView(r.id) }]} /> },
   ];
   const shown = runs?.find((r) => r.id === view);
-  const remote = nodes?.filter((n) => !n.is_local).length || 0;
   return (
     <>
       <BtCard>
-        {!form && notices}
-        {Object.entries(errors).map(([k, e]) => <div key={k} className="mb-3"><BtNotice kind="error">{k === "nodes" ? t("节点列表", "Nodes") : k === "runs" ? t("更新记录", "Update runs") : t("自动更新设置", "Auto-update setting")}{t("加载失败：", " could not load: ")}{e}</BtNotice></div>)}
+        <div className="mb-3"><UpdateNote /></div>
+        {notices}
+        {Object.entries(errors).map(([k, e]) => <div key={k} className="mb-3"><BtNotice kind="error">{k === "nodes" ? t("节点列表", "Nodes") : t("更新记录", "Update runs")}{t("加载失败：", " could not load: ")}{e}</BtNotice></div>)}
         <BtToolbar>
-          <BtBtn kind="primary" disabled={!s.status || !remote || running || !!busy} onClick={() => { setError(""); setForm({ version: `v${current}`, halt: true, panel: false }); }}>{t("更新节点", "Update nodes")}</BtBtn>
-          <span className="inline-flex items-center gap-2 ml-2">{t("节点自动更新", "Node auto-update")}
-            {auto === null ? <span className="text-dark-300">{errors.auto ? t("未知", "Unknown") : "…"}</span> : <BtState on={auto} onText={t("已开启", "On")} offText={t("已关闭", "Off")} title={t("点击切换", "Click to switch")} onClick={busy ? undefined : () => setAsk({
-              title: auto ? t("关闭节点自动更新", "Turn off auto-update") : t("开启节点自动更新", "Turn on auto-update"), ok: auto ? t("关闭", "Turn off") : t("开启", "Turn on"), danger: auto,
-              body: <p>{auto ? t("关闭后，面板更新了其他节点也不会跟着更新，要自己点「更新节点」。随时可以再打开。", "Nodes will no longer follow the panel's version; update them by hand. You can turn it back on any time.") : t("开启后，其他节点会在 6 小时内自动更新到和面板相同的版本，更新时节点程序会重启，不通过检查会自动退回旧版本。网站不受影响。", "Other nodes update to the panel's version within 6 hours. Their agent restarts, with automatic rollback on failure. Sites are not affected.")}</p>,
-              run: async () => { await api.put("/settings", { agent_auto_update_enabled: auto ? "false" : "true" }); await load(); return auto ? t("节点自动更新已关闭", "Auto-update is off") : t("节点自动更新已开启", "Auto-update is on"); },
-            })} />}
-          </span>
           <span className="flex-1" />
           <BtBtn disabled={!!busy} onClick={() => { void act("refresh", () => load()); }}>{t("刷新", "Refresh")}</BtBtn>
         </BtToolbar>
         <BtTable rows={nodes || []} columns={nodeCols} rowKey={idOf} loading={nodes === null} empty={errors.nodes ? t("加载失败，请刷新重试", "Could not load") : t("没有节点", "No nodes")} />
         <ul className="bt-tips mt-3">
-          <li>{t("面板所在服务器的节点程序跟着面板一起更新，这里的更新只针对其他节点，且只包括最近 5 分钟内在线的。", "The panel server's agent updates with the panel; this updates other nodes seen in the last 5 minutes.")}</li>
-          {s.status?.channel === "hold" && <li>{t("更新通道现在是「暂停自动检查」，节点自动更新不会执行。", "The channel is on hold, so auto-update does not run.")}</li>}
+          <li>{t("更新节点：把自己编译的 dockpanel-agent 换到那台服务器的 /usr/local/bin/，再重启 dockpanel-agent 服务。网站不受影响。", "To update a node, put your own build of dockpanel-agent into its /usr/local/bin/ and restart the dockpanel-agent service. Sites are not affected.")}</li>
         </ul>
       </BtCard>
       <BtCard>
         <h3 className="bt-section-title mb-3">{t("更新记录", "Update runs")}</h3>
         <BtTable rows={runs || []} columns={runCols} rowKey={idOf} loading={runs === null} empty={errors.runs ? t("加载失败，请刷新重试", "Could not load") : t("还没有更新过节点", "No runs yet")} />
       </BtCard>
-      {form && (
-        <BtDialog title={t("更新节点", "Update nodes")} width={580} onClose={() => setForm(null)}
-          footer={<><BtBtn onClick={() => setForm(null)}>{t("取消", "Cancel")}</BtBtn><BtBtn kind="primary" disabled={!valid || busy === "fleet"} onClick={() => { void submit(); }}>{busy === "fleet" ? t("提交中…", "Starting…") : t("开始更新", "Update")}</BtBtn></>}>
-          {notices}
-          <BtRow label={t("目标版本", "Target")} required hint={t(`格式如 v1.2.3，默认是面板当前的版本。${available && available !== current ? `面板可更新到 v${available}。` : ""}`, `Like v1.2.3; defaults to the panel's version.${available && available !== current ? ` v${available} is available.` : ""}`)}><input className="bt-input font-mono" value={form.version} onChange={(e) => setForm({ ...form, version: e.target.value })} /></BtRow>
-          <BtRow label={t("选项", "Options")}>
-            <span className="flex flex-col items-start gap-2 pt-1.5">
-              <label className="inline-flex items-center gap-2 cursor-pointer"><input type="checkbox" checked={form.halt} onChange={(e) => setForm({ ...form, halt: e.target.checked })} style={{ accentColor: "#17863a" }} />{t("有节点失败就停下，不再更新后面的", "Stop at the first failure")}</label>
-              <label className={`inline-flex items-center gap-2 ${canPanel ? "cursor-pointer" : "text-dark-300"}`}><input type="checkbox" checked={form.panel && canPanel} disabled={!canPanel} onChange={(e) => setForm({ ...form, panel: e.target.checked })} style={{ accentColor: "#17863a" }} />{t("节点全部成功后，把面板也更新到这个版本", "Update the panel too, after all nodes succeed")}</label>
-              {!canPanel && <span className="bt-row-hint">{t("只有目标版本是面板可更新的新版本时才能勾选。", "Only when the target is the panel's available update.")}</span>}
-            </span>
-          </BtRow>
-          <ul className="bt-tips">
-            <li>{t("在线且版本不同的节点会一个接一个更新，从版本最旧的开始。更新时节点程序会重启，网站不受影响。", "Online nodes on another version update one at a time, oldest first. Their agent restarts; sites are not affected.")}</li>
-            <li>{t("填比节点更旧的版本会把节点降级。节点更新没有一键撤销，检查不通过时会自动退回旧版本。", "An older target downgrades nodes. There is no one-click undo; a failed check reverts automatically.")}</li>
-          </ul>
-        </BtDialog>
-      )}
       {shown && (
         <BtDialog title={t(`节点更新详情：${shown.target_version}`, `Run details: ${shown.target_version}`)} width={760} onClose={() => setView("")}>
           <dl className="bt-kv mb-4">
@@ -490,7 +438,6 @@ function Fleet({ s }: { s: Shared }) {
           </ul>
         </BtDialog>
       )}
-      <AskBox ask={ask} busy={busy === "ask"} act={act} onDone={() => setAsk(null)} />
     </>
   );
 }

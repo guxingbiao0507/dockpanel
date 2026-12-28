@@ -36,6 +36,16 @@
 - [从宝塔迁移](bt-migration.md)：导出脚本用法与注意事项
 - [单点登录](sso.md)：四种格式的设置方法，authentik 的完整步骤
 
+## 怎么更新
+
+**不要用原版的安装脚本或原版的程序包更新 Plus 版**：那里面没有 Plus，换上后 Plus 功能会全部消失。面板里的「面板更新」因此只告诉你原版有没有新版本，不提供更新按钮；节点自动更新也不会执行。
+
+1. 按 [与原版保持同步](UPSTREAM-SYNC.md) 把原版的新提交合并进 `plus` 分支并推送。
+2. 在面板服务器上，从这个仓库的 `plus` 分支克隆出来的目录里执行（需要 Rust 1.95+、Node.js 20.19+ 和约 4 GB 内存，编译要几分钟）：`BUILD_FROM_SOURCE=1 bash scripts/update.sh`。它会拉取当前分支的最新代码，丢掉这个目录里没有提交的改动。
+3. 其他节点：把编译出的 `dockpanel-agent` 换到 `/usr/local/bin/`，再重启 `dockpanel-agent` 服务。
+
+如果 `/opt/dockpanel` 是用原版安装脚本装的，那里的 `update.sh` 是原版的，不会提醒你，请不要运行它。
+
 ## 多节点怎么用
 
 1. 在「服务器」里添加节点，节点上的代理程序需要是 Plus 版本（用本仓库编译出的 `dockpanel-agent` 替换）。

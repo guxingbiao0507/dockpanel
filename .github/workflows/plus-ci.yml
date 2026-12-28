@@ -34,6 +34,8 @@ jobs:
       - uses: actions/checkout@v6
       - name: 原版钩子都还在
         run: bash scripts/plus/sync-upstream.sh --check
+      - name: 更新脚本不会换回原版
+        run: sudo bash scripts/plus/tests/check_update.sh
       - name: 脚本语法
         run: |
           set -e
@@ -77,6 +79,8 @@ jobs:
         run: node scripts/plus/tests/web/list-text.mjs
       - name: Workers 定时规则
         run: node scripts/plus/tests/web/worker-cron.mjs
+      - name: 多标签页与清缓存的提示
+        run: node scripts/plus/tests/web/tabs-purge.mjs
       - run: npm run build
         working-directory: panel/frontend
 

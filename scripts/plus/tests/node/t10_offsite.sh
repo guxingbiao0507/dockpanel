@@ -5,7 +5,12 @@ R=/var/lib/dockpanel/plus/offsite-test; SRC=/var/backups/dockpanel; NAS=/var/lib
 mkdir -p $R
 # 需要一个真实的 FTP 服务端库；挂载目录用一块临时的 tmpfs 充当 NAS
 python3 -c 'import pyftpdlib' 2>/dev/null || { echo "缺少 python3-pyftpdlib（apt-get install python3-pyftpdlib）"; exit 2; }
-mkdir -p "$NAS"; mountpoint -q "$NAS" || mount -t tmpfs -o size=64m tmpfs "$NAS" || { echo "无法在 $NAS 挂载 tmpfs"; exit 2; }
+mkdir -p "$NAS"; mountpoint -q "$NAS" || mount -t tmpfs -o size=512m tmpfs "$NAS" || { echo "无法在 $NAS 挂载 tmpfs"; exit 2; }
+# 反复跑会越积越多：以前挂的 64 MB 会写满，原地扩大，里面的东西不动
+mount -o remount,size=512m "$NAS"
+[ "$(df --output=avail -m "$NAS" | tail -1)" -ge 100 ] || { echo "$NAS 剩余空间不足 100 MB，请先清理"; exit 2; }
+# 别的测试刚做的备份满 2 分钟才会上传，会落在两次同步之间：等它们先静置够
+for i in $(seq 1 30); do [ -z "$(find "$SRC" -path "$SRC/dpplus-offsite-test" -prune -o -type f -newermt '-130 seconds' -print -quit)" ] && break; sleep 5; done
 # 节点本身是容器时，新挂载传不进已在运行、带沙箱的代理程序：它看不到就重启一次
 APID=$(pgrep -x dockpanel-agent | head -1)
 if [ -n "$APID" ] && ! grep -q " $NAS " /proc/$APID/mountinfo; then
@@ -90,6 +95,29 @@ echo fresh > "$SRC/dpplus-offsite-test/still-writing.tmp.gz"; ag POST /plus/offs
 has "说明有几个文件放不下" "$(ag GET /plus/offsite | head -1 | field $id 'd["state"]["last_error"]')" '4 个文件超过 5 GB'
 [ -f "$R/s3/dp-test-bucket/big/$REL" ] && ok "其余备份照常上传" || bad "其余备份照常上传"
 ag DELETE /plus/offsite/$id >/dev/null; rm -f "$SRC"/dpplus-offsite-test/a-big[1-4].tar.gz
+
+echo "[远端一直不收的几个文件]"
+# 名字排在最前面的 4 个文件总是被拒：以前每次都停在第 3 个，后面的永远传不上去，过期的也不清理
+for n in 1 2 3 4; do echo x$n > "$SRC/dpplus-offsite-test/refused-$n.tar.gz"; touch -d '10 minutes ago' "$SRC/dpplus-offsite-test/refused-$n.tar.gz"; done
+echo z > "$SRC/dpplus-offsite-test/z-last.tar.gz"; touch -d '10 minutes ago' "$SRC/dpplus-offsite-test/z-last.tar.gz"
+b() { echo "{\"name\":\"t-ref\",\"kind\":\"oss\",\"enabled\":false,\"region\":\"cn-test\",\"bucket\":\"dp-test-bucket\",\"endpoint\":\"http://s3.localhost:18990\",\"access_key\":\"DPTESTAK\",\"secret_key\":\"${2-$SECRET}\",\"path\":\"ref\",\"keep_days\":${1:-0}}"; }
+id=$(ag PUT /plus/offsite/new "$(b)" | head -1 | idof); writing; ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
+E=$(ag GET /plus/offsite | head -1 | field $id 'd["state"]["last_error"]'); has "说明有几个传不上去" "$E" '4 个文件传不上去'; has "带上远端给的原因" "$E" 'QuotaExceeded'
+[ -f "$R/s3/dp-test-bucket/ref/dpplus-offsite-test/z-last.tar.gz" ] && [ -f "$R/s3/dp-test-bucket/ref/$REL" ] && ok "排在它们后面的照常上传" || bad "排在它们后面的照常上传"
+[ ! -e "$R/s3/dp-test-bucket/ref/dpplus-check.txt" ] && ok "没有在远端留下试探用的文件" || bad "没有在远端留下试探用的文件"
+python3 - "$id" <<'PY'
+import json, sys, time
+p = '/var/lib/dockpanel/plus/offsite/%s.json' % sys.argv[1]; s = json.load(open(p))
+for f in s['files'].values(): f['uploaded_at'] = int(time.time()) - 3 * 86400
+json.dump(s, open(p, 'w'))
+PY
+ag PUT /plus/offsite/$id "$(b 1 '')" >/dev/null; writing; ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
+[ ! -e "$R/s3/dp-test-bucket/ref/$REL" ] && ok "过期清理照常进行" || bad "过期清理照常进行"
+ag DELETE /plus/offsite/$id >/dev/null
+# 整个远端都不通：几次之后就停，不把所有文件都试一遍
+id=$(ag PUT /plus/offsite/new "$(b 0 wrong-secret)" | head -1 | idof); writing; ag POST /plus/offsite/$id/run >/dev/null; wait_idle $id
+E=$(ag GET /plus/offsite | head -1 | field $id 'd["state"]["last_error"]'); has "远端不通时说原因" "$E" 'SignatureDoesNotMatch'; hasnt "远端不通时不说其余照常" "$E" '其余照常'
+ag DELETE /plus/offsite/$id >/dev/null; rm -f "$SRC"/dpplus-offsite-test/refused-[1-4].tar.gz "$SRC/dpplus-offsite-test/z-last.tar.gz"
 
 echo "[换了存放位置]"
 mkdir -p "$NAS"/mv-a "$NAS"/mv-b; at() { echo "{\"name\":\"t-move\",\"kind\":\"dir\",\"enabled\":false,\"path\":\"dpplus-test/$1\",\"require_mount\":true}"; }

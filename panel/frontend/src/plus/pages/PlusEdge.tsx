@@ -4,6 +4,7 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import { Badge, Btn, Card, Field, Notice, Page, Toggle, errText, inputCls, monoCls, useLoad } from "../ui";
 import ParsedInput from "../ParsedInput";
 import { LINES, WORDS, toLines } from "../listText";
+import { purgeReport, type PurgeNode } from "../purge";
 
 interface Backend { addr: string; weight: number; backup: boolean; enabled: boolean }
 interface CacheRule { exts: string[]; prefix: string; minutes: number }
@@ -200,8 +201,8 @@ export default function PlusEdge() {
           actions={<><Btn kind="ghost" onClick={() => setPurging(null)}>取消</Btn><Btn onClick={async () => {
             setError("");
             try {
-              const r = await api.post<{ nodes: { ok: boolean; removed?: number }[] }>(`/plus/edge/${purging.row.id}/purge`, { urls: toLines(purging.urls) });
-              setMsg(`已在 ${r.nodes.filter((n) => n.ok).length} 个节点上清除 ${r.nodes.reduce((a, n) => a + (n.removed ?? 0), 0)} 条缓存。`); setPurging(null); void list.reload();
+              const r = await api.post<{ nodes: PurgeNode[] }>(`/plus/edge/${purging.row.id}/purge`, { urls: toLines(purging.urls) });
+              const said = purgeReport(r.nodes, nodeName); setMsg(said.done); setError(said.failed); setPurging(null); void list.reload();
             } catch (e) { setError(errText(e)); }
           }}>清除</Btn></>}>
           <textarea className={monoCls} rows={5} value={purging.urls} onChange={(e) => setPurging({ ...purging, urls: e.target.value })} />

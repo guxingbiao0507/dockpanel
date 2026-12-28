@@ -63,10 +63,17 @@
 | `panel/backend/src/routes/oauth.rs` | `crate::plus::sso::panel_url(&state)` 代替 `config.base_url`；`oauth_authorize` 开头的 `crate::plus::sso::reauth(…)` | 没配 `BASE_URL` 时，原版第三方登录用「面板地址」设置；重新登录时去对的地方 |
 | `panel/frontend/src/pages/Login.tsx` | `<SsoLogin … />` | 单点登录按钮；第三方登录后的两步验证 |
 | `panel/frontend/src/pages/Account.tsx` | `<SsoLinks />` | 单点登录绑定 |
+| `panel/backend/src/routes/update.rs` | `apply_update`、`apply_fleet` 开头：`crate::plus::update::refuse()?;` | 面板自带的更新只能下载到原版程序，会把 Plus 换掉，所以拒绝 |
+| `panel/backend/src/routes/agent_updates.rs` | `resolve_agent_target` 末尾：`crate::plus::update::agent_target(…)` | 同上，不让节点自动换成原版 |
+| `panel/agent/src/routes/panel_update.rs` | `start_agent_self_update` 里校验版本号之后：`crate::plus::may_self_update()…?;` | 同上，节点这一侧也拒绝 |
+| `scripts/update.sh` | “DockPanel Plus” 一段；`GITHUB_REPO` 可用 `DOCKPANEL_GITHUB_REPO` 指定；拉取代码时用 `$SYNC_BRANCH` | 不下载原版程序；从源码更新时跟着当前分支，不换成 `main` |
+| `panel/frontend/src/pages/Telemetry.tsx` | `<UpdateNote />` 与三处 `PLUS_BUILD` | 说明为什么不能更新，停用几个按钮 |
+| `panel/frontend/src/{api.ts,context/ServerContext.tsx,context/AuthContext.tsx,pages/Migration.tsx}` | 用 `plus/activeServer.ts` 的 `getActiveServer`、`setActiveServer` 代替 `localStorage` 里的 `dp-active-server` | 每个标签页各记各的节点 |
 | `panel/frontend/src/main.tsx` | `import "./plus/i18n";`、`import { plusRoutes } …`、`{plusRoutes}` | 中文界面与页面路由 |
 | `panel/frontend/src/main.tsx` | `import LayoutShell from "./plus/bt/Shell";` | 宝塔风格界面（外壳入口；非宝塔风格时原样交给原版的 `LayoutShell`） |
 | `panel/frontend/src/data/navItems.ts` | `import { plusNavGroup } …`、`plusNavGroup,` | 侧边栏菜单 |
 | `tests/{site-disabled-stays-offline,docs-claims,published-docs-truth}-pin-e2e.sh` | 枚举源文件时排除 `plus/` 目录 | 原版的三项自检统计路由数与配置写入点；Plus 的代码不计入原版对外公布的数字 |
+| `tests/{migration-analyze-async,site-transfer-visibility}-pin-e2e.sh` | 匹配 `getActiveServer()`、`setActiveServer(null)` | 跟上面标签页那一处的写法一致 |
 
 `scripts/plus/sync-upstream.sh` 合并后会自动检查这些钩子是否都还在。
 

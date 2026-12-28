@@ -2,6 +2,7 @@ import { useAuth } from "../context/AuthContext";
 import { Link, Navigate } from "react-router-dom";
 import { useState, useEffect, useRef } from "react";
 import { api, ApiError } from "../api";
+import { getActiveServer } from "../plus/activeServer";
 
 interface MigrationSite {
   domain: string;
@@ -208,7 +209,7 @@ export default function Migration() {
         // and not per-server, so on a fleet this would otherwise adopt a run on
         // a different machine and present it as this one's — with a path from
         // that server's filesystem in the field.
-        const activeServer = localStorage.getItem("dp-active-server");
+        const activeServer = getActiveServer();
         const live = recent.find(
           (m) =>
             m.status === "analyzing" &&

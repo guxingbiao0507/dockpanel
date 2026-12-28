@@ -2,6 +2,7 @@ import { createContext, useContext, useState, useEffect, ReactNode } from "react
 import { api, ApiError } from "../api";
 import { logger } from "../utils/logger";
 import { resetMenuDefault } from "../data/menuOptions";
+import { setActiveServer } from "../plus/activeServer";
 
 interface User {
   id: string;
@@ -76,7 +77,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // an inherited id makes `ServerScope` refuse every request with
     // "Server not found or access denied". Clearing it here stops the leak at
     // the source; `ServerContext` also self-heals a browser that is already dirty.
-    localStorage.removeItem("dp-active-server");
+    setActiveServer(null);
     resetMenuDefault();
     setUser(null);
   };

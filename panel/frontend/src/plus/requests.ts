@@ -1,5 +1,6 @@
 // 原版 api 之外的几种请求：可能超过 5 分钟的操作、取全部分页、删站前必须先备份成功。
 import { api, ApiError } from "../api";
+import { getActiveServer } from "./activeServer";
 
 interface Running { job: string; running: true }
 const isRunning = (v: unknown): v is Running => !!v && typeof v === "object" && (v as Running).running === true && typeof (v as Running).job === "string";
@@ -43,7 +44,7 @@ export async function deleteSite(id: string, withoutBackup = false): Promise<voi
     return;
   }
   const headers: Record<string, string> = { "X-Requested-With": "DockPanel", "X-Require-Backup": "1" };
-  const server = localStorage.getItem("dp-active-server");
+  const server = getActiveServer();
   if (server) headers["X-Server-Id"] = server;
   const res = await fetch(`/api/sites/${id}`, { method: "DELETE", credentials: "same-origin", headers });
   if (res.ok) return;

@@ -82,7 +82,7 @@ async fn resolve_agent_target(state: &AppState) -> Result<Option<String>, ApiErr
         return Ok(None);
     }
 
-    Ok(Some(format!("v{}", env!("CARGO_PKG_VERSION"))))
+    Ok(crate::plus::update::agent_target(format!("v{}", env!("CARGO_PKG_VERSION"))))
 }
 
 #[cfg(test)]

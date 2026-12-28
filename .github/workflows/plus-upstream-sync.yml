@@ -44,10 +44,19 @@ jobs:
         if: steps.merge.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          # 前一步加了 upstream 远程，不写明的话 gh 会挑中原版的仓库
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ steps.merge.outputs.branch }}
         run: |
+          set -euo pipefail
           title="合并原版更新 $(date -u +%Y-%m-%d)"
           body="自动同步原版 ovexro/dockpanel 的新提交。"
           if [ "${{ steps.merge.outputs.conflict }}" = "true" ]; then
             body="$body"$'\n\n'"**有冲突需要手工处理**，处理方法见 docs/plus/UPSTREAM-SYNC.md。"
           fi
-          gh pr create --base plus --head "${{ steps.merge.outputs.branch }}" --title "$title" --body "$body" || echo "PR 已存在"
+          open=$(gh pr list --state open --base plus --head "$BRANCH" --json url --jq '.[0].url // ""')
+          if [ -n "$open" ]; then echo "PR 已存在：$open"; exit 0; fi
+          gh pr create --base plus --head "$BRANCH" --title "$title" --body "$body" || {
+            echo "::error::合并好的内容已推到 $BRANCH 分支，但没能创建 PR，原因见上一行。如果是权限问题：仓库 Settings → Actions → General，勾选 Allow GitHub Actions to create and approve pull requests。"
+            exit 1
+          }

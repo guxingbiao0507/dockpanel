@@ -186,6 +186,7 @@ pub(crate) async fn start_agent_self_update(target: &str) -> Result<(), StartUpd
     if !validate_target_version(&target) {
         return Err(StartUpdateError::Invalid(target));
     }
+    crate::plus::may_self_update().map_err(StartUpdateError::Internal)?;
     // A full panel install keeps the panel updater (it has an API, a frontend
     // and a database to move). Everything else — i.e. every box added with
     // install-agent.sh, which is the entire fleet population — gets the

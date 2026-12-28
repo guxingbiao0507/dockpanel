@@ -17,6 +17,7 @@ mod traffic;
 pub mod retention;
 pub mod safety;
 pub mod sso;
+pub mod update;
 mod watch;
 
 use axum::{

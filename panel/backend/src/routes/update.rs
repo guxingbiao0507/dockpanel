@@ -120,6 +120,7 @@ pub async fn apply_update(
     AdminUser(claims): AdminUser,
     Json(body): Json<ApplyInput>,
 ) -> Result<(StatusCode, Json<ApplyResponse>), ApiError> {
+    crate::plus::update::refuse()?;
     // Operator can only apply versions the poller has surfaced, and only ones
     // ahead of what is installed. Prevents arbitrary tag jumps + downgrades
     // through this surface (downgrade = rollback to a snapshot, separate route).
@@ -367,6 +368,7 @@ pub async fn apply_fleet(
     AdminUser(claims): AdminUser,
     Json(body): Json<FleetApplyInput>,
 ) -> Result<(StatusCode, Json<FleetApplyResponse>), ApiError> {
+    crate::plus::update::refuse()?;
     if !panel_update::validate_target_version(&body.target_version) {
         return Err(err(
             StatusCode::BAD_REQUEST,

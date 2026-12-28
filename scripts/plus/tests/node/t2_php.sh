@@ -55,6 +55,32 @@ has "150 MB 的文件能传上去" "$(curl -s -m 100 -H "Host: $D" -F "f=@$WORK/
 R=$(TMO=600 agp /plus/vhost/$D '{"php_version":"7.4"}'); [ "$(grep -c '^ *client_max_body_size' $CONF)" = 1 ] && has "改小后回到网站自己的上限" "$(grep '^ *client_max_body_size' $CONF)" '128m' || bad "改小后回到网站自己的上限"
 rm -f $WORK/up.bin $ROOT/up.php
 
+echo "[*] 名字只差一个连字符的两个站点，各用各的进程池"
+# 建站点要占用真实域名和证书，这里直接照现有站点的配置复制两份
+H1=dev-api.dockpanel.test; H2=dev.api.dockpanel.test; PD=/var/lib/dockpanel/plus/php/7.4/pool.d; SU=${OWNER%%:*}
+for h in $H1 $H2; do
+  mkdir -p /var/www/$h/public; echo "<?php echo 'DIR='.__DIR__.' V='.PHP_VERSION;" > /var/www/$h/public/index.php; chown -R $OWNER /var/www/$h
+  sed "s/$D/$h/g" $WORK/$D.conf.before2 > /etc/nginx/sites-enabled/$h.conf
+done
+nginx -t >/dev/null 2>&1 && nginx -s reload
+for h in $H1 $H2; do has "$h 切到 7.4" "$(TMO=600 agp /plus/vhost/$h '{"php_version":"7.4","waf":{"enabled":true,"cc_rate":50}}')" '"ok":true'; done
+for h in $H1 $H2; do web $h /index.php >/dev/null; has "$h 用自己的池" "$(cat $WORK/web.out)" "DIR=/var/www/$h/public V=7.4."; done
+# 装作是旧版本留下的：两个站点的池文件同名，后保存的那个占着，两份配置都指向它
+NEW=$(basename "$(grep -l "^; domain=$H1\$" $PD/*.conf)" .conf); OLD=dev_api_dockpanel_test
+sed "s/$NEW/$OLD/g" $PD/$NEW.conf > $PD/$OLD.conf; rm -f $PD/$NEW.conf
+sed -i "s/$NEW/$OLD/g" /etc/nginx/sites-enabled/$H1.conf; sed -i '/dpplus:begin http/,/dpplus:end/d' /etc/nginx/sites-enabled/$H1.conf
+sed -i '/dpp_/d' /etc/nginx/sites-enabled/$H1.conf; nginx -t >/dev/null 2>&1 && nginx -s reload
+docker exec dpplus-php74 sh -c 'kill -USR2 1'; sleep 2
+web $H2 /index.php >/dev/null; hasnt "旧版本的毛病重现：另一个站点打不开" "$(cat $WORK/web.out)" "DIR=/var/www/$H2/public"
+systemctl restart dockpanel-agent
+for i in $(seq 1 45); do sleep 2; [ -e $PD/$NEW.conf ] && grep -q "^; domain=$H2\$" $PD/$OLD.conf && grep -q "$NEW" /etc/nginx/sites-enabled/$H1.conf && break; done; sleep 3
+for h in $H1 $H2; do web $h /index.php >/dev/null; has "换上新版本后 $h 自动修好" "$(cat $WORK/web.out)" "DIR=/var/www/$h/public V=7.4."; done
+R=$(ag DELETE /nginx/sites/$H1); sleep 3
+web $H2 /index.php >/dev/null; has "删掉一个，另一个不受影响" "$(cat $WORK/web.out)" "DIR=/var/www/$H2/public"
+[ -z "$(grep -l "^; domain=$H1\$" $PD/*.conf)" ] && ok "删掉的站点没有留下池" || bad "删掉的站点没有留下池"
+ag DELETE /nginx/sites/$H2 >/dev/null; sleep 3
+rm -f /etc/nginx/sites-enabled/$H1.conf /etc/nginx/sites-enabled/$H2.conf; rm -rf "/var/www/$H1" "/var/www/$H2"; nginx -s reload; sleep 1
+
 echo "[4] 切到 PHP 5.6"
 R=$(TMO=600 agp /plus/vhost/$D '{"php_version":"5.6"}'); has "保存" "$R" '"ok":true'
 C=$(web $D /); O=$(cat $WORK/web.out); has "运行在 5.6" "$O" 'V=5.6.'; has "5.6 身份正确" "$O" "UID=$OUID"

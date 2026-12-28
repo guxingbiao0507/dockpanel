@@ -50,6 +50,18 @@ hooks() {
   check panel/backend/src/main.rs 'plus::background('
   check panel/backend/src/services/backup_scheduler.rs '.post_long(&agent_path'
   check panel/backend/src/routes/sites.rs 'crate::plus::safety::requires_backup('
+  count() { [ "$(grep -cF -- "$2" "$1")" = "$3" ] || { echo "缺少钩子：$1 → 应有 $3 处 $2" >&2; missing=1; }; }
+  count panel/backend/src/routes/git_deploys.rs 'BACKUP_OP_TIMEOUT_SECS' 2
+  check panel/agent/src/services/backups.rs 'std::fs::remove_file(&filepath).ok();'
+  count panel/backend/src/routes/update.rs 'crate::plus::update::refuse()?;' 2
+  check panel/backend/src/routes/agent_updates.rs 'crate::plus::update::agent_target('
+  check panel/agent/src/routes/panel_update.rs 'crate::plus::may_self_update()'
+  check scripts/update.sh '[ "$GITHUB_REPO" = "ovexro/dockpanel" ]; then'
+  check scripts/update.sh 'git fetch --depth=1 origin "$SYNC_BRANCH"'
+  check panel/frontend/src/pages/Telemetry.tsx '<UpdateNote />'
+  check panel/frontend/src/api.ts 'getActiveServer()'
+  check panel/frontend/src/context/AuthContext.tsx 'setActiveServer(null)'
+  if grep -rn --include='*.ts' --include='*.tsx' '[a-z]Storage\.[a-z]*Item("dp-active-server"' panel/frontend/src >&2; then echo "当前节点要用 plus/activeServer.ts 读写，不能直接用 localStorage（见上面几处）" >&2; missing=1; fi
   check panel/agent/src/routes/wordpress.rs 'crate::plus::wp::check('
   check panel/agent/src/routes/wordpress.rs 'crate::plus::wp::harden('
   check panel/backend/Cargo.toml 'samael ='
@@ -66,6 +78,8 @@ hooks() {
   check tests/site-disabled-stays-offline-pin-e2e.sh "-not -path '*/plus/*'"
   check tests/docs-claims-pin-e2e.sh "-not -path '*/plus/*'"
   check tests/published-docs-truth-pin-e2e.sh "grep -v '/plus/'"
+  check tests/migration-analyze-async-pin-e2e.sh 'getActiveServer()'
+  check tests/site-transfer-visibility-pin-e2e.sh 'setActiveServer(null)'
   check panel/frontend/src/data/navItems.ts 'plusNavGroup,'
   [ "$missing" = 0 ] || { echo "请按 docs/plus/UPSTREAM-SYNC.md 把钩子补回去。" >&2; exit 1; }
 }

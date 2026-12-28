@@ -44,6 +44,10 @@ s, j = call('POST', f'/api/plus/edge/{eid}/purge', {'urls': ['not-a-url']}); ck(
 s, j = call('GET', f'/api/plus/edge/{eid}/stats'); ck('统计', s == 200 and j['nodes'][0]['ok'], (s, j))
 s, j = call('DELETE', f'/api/plus/edge/{eid}'); ck('删除并撤下', s == 200 and not j['unreachable'], (s, j))
 s, j = call('GET', '/api/plus/edge'); ck('列表已空', s == 200 and j['edges'] == [], j)
+# 面板自带的更新：能下载到的只有原版程序，面板和节点都要拒绝
+for path, body in (('/api/update/apply', {'target_version': 'v9.9.9'}), ('/api/update/fleet', {'target_version': 'v9.9.9', 'halt_on_failure': True, 'include_panel': True})):
+    s, j = call('POST', path, body); ck(f'{path} 被拒并说明原因', s == 409 and 'Plus 功能会全部消失' in str(j), (s, j))
+s, j = call('GET', '/api/update/status'); ck('没有更新在进行', s == 200 and j['state'] != 'in_flight', (s, j))
 # Pages
 import zipfile, io as _io, base64
 buf = _io.BytesIO(); z = zipfile.ZipFile(buf, 'w'); z.writestr('site/index.html', '<h1>via panel</h1>'); z.close()

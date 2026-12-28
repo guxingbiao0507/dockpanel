@@ -2,6 +2,7 @@ import { useState, useEffect, Fragment } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { formatDate } from "../utils/format";
+import UpdateNote, { PLUS_BUILD } from "../plus/UpdateNote";
 
 interface TelemetryEvent {
   id: string;
@@ -956,6 +957,7 @@ export default function Telemetry() {
       {/* Updates tab */}
       {tab === "updates" && (
         <div className="space-y-4">
+          <UpdateNote />
           {/* Verdicts of the last update and the last rollback, most recent
               first, ABOVE everything else on the tab.
               They rendered inside the Snapshots card until v2.48.0 — seventh of
@@ -1076,7 +1078,7 @@ export default function Telemetry() {
                 aria-checked={agentAutoUpdate}
                 aria-label="Agent auto-update"
                 onClick={toggleAgentAutoUpdate}
-                disabled={savingAgentAutoUpdate}
+                disabled={PLUS_BUILD || savingAgentAutoUpdate}
                 className={`shrink-0 relative inline-flex h-6 w-11 items-center rounded-full transition-colors disabled:opacity-50 ${
                   agentAutoUpdate ? "bg-rust-500" : "bg-dark-600"
                 }`}>
@@ -1089,7 +1091,7 @@ export default function Telemetry() {
             </div>
           </div>
 
-          {updateAvailable && (
+          {updateAvailable && !PLUS_BUILD && (
             <div className="bg-dark-800 border border-dark-600 rounded-lg p-4">
               <h3 className="text-sm font-medium text-dark-100 mb-3">Apply Update</h3>
               <div className="bg-dark-900 rounded-lg p-3 border border-dark-700 mb-3">
@@ -1232,7 +1234,7 @@ export default function Telemetry() {
                 Include this panel server (runs last)
               </label>
             </div>
-            <button onClick={applyToFleet} disabled={fleetSubmitting || !fleetVersion.trim()}
+            <button onClick={applyToFleet} disabled={PLUS_BUILD || fleetSubmitting || !fleetVersion.trim()}
               className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50">
               {fleetSubmitting ? "Starting..." : "Apply to Fleet"}
             </button>
