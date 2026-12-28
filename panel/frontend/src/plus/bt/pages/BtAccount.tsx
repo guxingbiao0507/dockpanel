@@ -9,6 +9,8 @@ import {
   errText, localTime, useT, type BtColumn,
 } from "../kit";
 
+import SsoLinks from "../../SsoLinks";
+
 interface TwoFa { enabled: boolean; enforced?: boolean; recovery_codes_remaining?: number }
 interface Passkey { id: string; name: string; created_at: string; uvCapable: boolean }
 interface Session { id: string; ip_address: string | null; user_agent: string | null; created_at: string; last_seen_at: string; is_current: boolean }
@@ -343,6 +345,7 @@ export default function BtAccount() {
             </BtRow>
           </div>
         </section>
+        <SsoLinks className="bt-section" />
         <section className="bt-section">
           <h2 className="bt-section-title mb-4">{t("接口与数据", "API & data")}</h2>
           <div style={{ maxWidth: 860 }}>

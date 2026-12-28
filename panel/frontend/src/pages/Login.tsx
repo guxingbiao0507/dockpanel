@@ -2,6 +2,7 @@ import { useState, useEffect, FormEvent, useCallback } from "react";
 import { useNavigate, Link, Navigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useBranding } from "../context/BrandingContext";
+import SsoLogin from "../plus/SsoLogin";
 
 function base64urlToBuffer(b64: string): ArrayBuffer {
   const pad = b64.length % 4 === 0 ? "" : "=".repeat(4 - (b64.length % 4));
@@ -327,6 +328,8 @@ export default function Login() {
             </div>
           </div>
         )}
+
+        <SsoLogin hidden={!!twoFaToken} onTwoFa={setTwoFaToken} onError={setError} />
 
         <p className="text-center text-dark-300 text-xs mt-6">
           Don't have an account?{" "}

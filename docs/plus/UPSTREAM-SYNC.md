@@ -57,6 +57,12 @@
 | `panel/agent/src/routes/files.rs` | 保存用 `crate::plus::own::write(…)`，新建后 `crate::plus::own::adopt(…)`；`services/files.rs` 里加了 `SitePath::give_to` | 在线编辑不改属主和权限，新文件归网站用户 |
 | `panel/agent/src/services/database_backup.rs` | MySQL 恢复的时限用 `crate::plus::DB_RESTORE_SECS` | 大数据库导入不会在 10 分钟时中断 |
 | `panel/agent/src/routes/wordpress.rs` | `crate::plus::wp::check(…)`、`crate::plus::wp::harden(…)` | 上传目录禁止运行 PHP 由 nginx 执行 |
+| `panel/backend/Cargo.toml` | `samael`、`ldap3` 两个依赖 | 单点登录的 SAML 和 LDAP |
+| `panel/backend/src/services/credential_reencrypt.rs` | `SIMPLE_SUBJECTS` 里的 `("plus_sso_providers", "id", "secret")` | 更换主密钥时一起重新加密 |
+| `panel/backend/src/routes/auth.rs` | `revoke_user_credentials` 里的 `crate::plus::sso::forget_added(…)` | 改密码、重置密码时清掉自己加的单点登录绑定 |
+| `panel/backend/src/routes/oauth.rs` | `crate::plus::sso::panel_url(&state)` 代替 `config.base_url`；`oauth_authorize` 开头的 `crate::plus::sso::reauth(…)` | 没配 `BASE_URL` 时，原版第三方登录用「面板地址」设置；重新登录时去对的地方 |
+| `panel/frontend/src/pages/Login.tsx` | `<SsoLogin … />` | 单点登录按钮；第三方登录后的两步验证 |
+| `panel/frontend/src/pages/Account.tsx` | `<SsoLinks />` | 单点登录绑定 |
 | `panel/frontend/src/main.tsx` | `import "./plus/i18n";`、`import { plusRoutes } …`、`{plusRoutes}` | 中文界面与页面路由 |
 | `panel/frontend/src/main.tsx` | `import LayoutShell from "./plus/bt/Shell";` | 宝塔风格界面（外壳入口；非宝塔风格时原样交给原版的 `LayoutShell`） |
 | `panel/frontend/src/data/navItems.ts` | `import { plusNavGroup } …`、`plusNavGroup,` | 侧边栏菜单 |

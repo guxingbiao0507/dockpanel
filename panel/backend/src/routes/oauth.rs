@@ -97,7 +97,7 @@ pub async fn redirect_uris(
     State(state): State<AppState>,
     AdminUser(_claims): AdminUser,
 ) -> Result<axum::Json<serde_json::Value>, ApiError> {
-    let base = &state.config.base_url;
+    let base = &crate::plus::sso::panel_url(&state).await;
 
     let uris: serde_json::Map<String, serde_json::Value> = OAUTH_PROVIDERS
         .iter()
@@ -117,6 +117,9 @@ pub async fn authorize(
     Path(provider_name): Path<String>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
+    if let Some(elsewhere) = crate::plus::sso::reauth(&provider_name) {
+        return Ok(elsewhere);
+    }
     let provider = get_provider(&provider_name)
         .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Unknown OAuth provider"))?;
 
@@ -142,7 +145,7 @@ pub async fn authorize(
         states.insert(csrf_state.clone(), (provider_name.clone(), std::time::Instant::now()));
     }
 
-    let redirect_uri = redirect_uri(&state.config.base_url, &provider_name);
+    let redirect_uri = redirect_uri(&crate::plus::sso::panel_url(&state).await, &provider_name);
 
     let auth_url = format!(
         "{}?client_id={}&redirect_uri={}&scope={}&state={}&response_type=code",
@@ -267,7 +270,7 @@ pub async fn callback(
         &client_secret_enc, &state.config.jwt_secret,
     );
 
-    let redirect_uri = redirect_uri(&state.config.base_url, &provider_name);
+    let redirect_uri = redirect_uri(&crate::plus::sso::panel_url(&state).await, &provider_name);
 
     // Exchange code for token
     let http = reqwest::Client::new();

@@ -55,6 +55,9 @@ p256 = { version = "0.14", features = ["ecdsa"] }
 url = "2"
 serde_yaml_ng = "0.10"
 hkdf = "0.13"
+# Plus: SAML 2.0 and LDAP sign-in (src/plus/sso).
+samael = { version = "0.1.0", default-features = false, features = ["sp", "cert-builder", "sha1"] }
+ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-aws-lc-rs"] }
 zeroize = { version = "1", features = ["derive"] }
 # Phase 4 W2: render runbook markdown into HTML for email payloads.
 pulldown-cmark = { version = "0.10", default-features = false, features = ["html"] }

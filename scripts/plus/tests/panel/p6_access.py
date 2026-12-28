@@ -5,21 +5,23 @@ import lib
 U = {'user': 'dpplus-user@dockpanel.test', 'reseller': 'dpplus-reseller@dockpanel.test'}
 ZERO = '00000000-0000-0000-0000-000000000000'
 # 占位符全部换成不存在的对象：万一某个接口没拦住，也不会动到任何东西
-FILL = {'{id}': ZERO, '{job}': 'nosuchjob', '{ver}': '0.0', '{action}': 'nosuch', '{name}': 'dpplus-nosuch', '{n}': '1', '{domain}': 'nosuch.invalid'}
+FILL = {'{id}': ZERO, '{job}': 'nosuchjob', '{ver}': '0.0', '{action}': 'nosuch', '{name}': 'dpplus-nosuch', '{n}': '1', '{domain}': 'nosuch.invalid', '{slug}': 'nosuch'}
 def fill(p):
     for k, v in FILL.items(): p = p.replace(k, v)
     return p
 ROUTES = [l.split() for l in open(HERE + '/routes.txt', encoding='utf-8') if l.strip() and not l.startswith('#')]
+OPEN = [l.split() for l in open(HERE + '/routes-open.txt', encoding='utf-8') if l.strip() and not l.startswith('#')]
+SELF = [(m, p) for k, m, p in OPEN if k == 'self']
 login()
 
 print('[1] 接口清单和源码一致')
 src = os.path.normpath(HERE + '/../../../../panel/backend/src/plus')
 if os.path.isdir(src):
     found = set()
-    for f in glob.glob(src + '/*.rs'):
+    for f in glob.glob(src + '/**/*.rs', recursive=True):
         for path, rest in re.findall(r'\.route\(\s*"([^"]+)",\s*([^;]+?)\)\s*(?=\.route|\n\s*\.|\n\s*\}|$)', open(f, encoding='utf-8').read(), re.S):
             for m in re.findall(r'\b(get|post|put|delete)\(', rest): found.add((m.upper(), path))
-    listed = {(m, p) for m, p in ROUTES}
+    listed = {(m, p) for m, p in ROUTES} | {(m, p) for _, m, p in OPEN}
     ck('源码里的接口都在清单里', not (found - listed), sorted(found - listed))
     ck('清单里没有已经不存在的接口', not (listed - found), sorted(listed - found))
 else:
@@ -28,10 +30,10 @@ ck('清单不是空的', len(ROUTES) >= 60, len(ROUTES))
 
 print('[2] 没登录')
 anon = session(); bad = []
-for m, p in ROUTES:
+for m, p in [*ROUTES, *SELF]:
     s, j = anon(m, fill(p), None if m in ('GET', 'DELETE') else {})
     if s != 401: bad.append((m, p, s))
-ck(f'{len(ROUTES)} 个接口全部返回 401', not bad, bad)
+ck(f'{len(ROUTES) + len(SELF)} 个接口全部返回 401', not bad, bad)
 
 c, users = call('GET', '/api/users')
 left = [u['email'] for u in users if u['email'] in U.values()] if c == 200 else ['?']

@@ -7,6 +7,7 @@ import {
   ApiKeysCard,
   ExportMyDataCard,
 } from "../components/AccountSecurity";
+import SsoLinks from "../plus/SsoLinks";
 
 /**
  * A person's own account, reachable by every role.
@@ -45,6 +46,7 @@ export default function Account() {
           <TwoFactorCard />
           <PasskeysCard />
           <ChangePasswordCard />
+          <SsoLinks />
           <SessionsCard />
           <ApiKeysCard />
           <ExportMyDataCard />

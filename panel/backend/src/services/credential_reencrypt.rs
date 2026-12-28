@@ -55,6 +55,7 @@ const SIMPLE_SUBJECTS: &[(&str, &str, &str)] = &[
     ("whmcs_config", "id", "webhook_secret"),
     ("deploy_configs", "id", "webhook_secret"),
     ("git_deploys", "id", "webhook_secret"),
+    ("plus_sso_providers", "id", "secret"),
 ];
 
 /// Subjects the sweep visits through a hand-written arm rather than

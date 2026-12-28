@@ -81,3 +81,10 @@ POST /api/plus/workers/{name}/rollback/{n}
 POST /api/plus/workers/{name}/trigger
 GET /api/plus/bt/kept-configs
 POST /api/plus/bt/kept-configs/remove
+GET /api/plus/sso-config
+POST /api/plus/sso-config
+PUT /api/plus/sso-config/{id}
+DELETE /api/plus/sso-config/{id}
+POST /api/plus/sso-config/{id}/test
+GET /api/plus/sso-config/{id}/links
+DELETE /api/plus/sso-link/{id}

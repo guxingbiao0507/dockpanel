@@ -3,7 +3,8 @@
 //! Kept apart from upstream's `routes/` and `services/` so merges stay
 //! mechanical; `main.rs` reaches in through `plus::router()` only. Every route
 //! is under `/api/plus/` and, since these features hand out raw nginx
-//! configuration and root shell tasks, every route is administrator-only.
+//! configuration and root shell tasks, every route is administrator-only, except
+//! the sign-in routes in [`sso`].
 
 mod btimport;
 pub mod dns;
@@ -15,6 +16,7 @@ mod presets;
 mod traffic;
 pub mod retention;
 pub mod safety;
+pub mod sso;
 mod watch;
 
 use axum::{
@@ -445,12 +447,13 @@ pub fn router() -> Router<AppState> {
         .merge(btimport::router())
         .merge(offsite::router())
         .merge(traffic::router())
+        .merge(sso::router())
 }
 
 /// Tables the fork owns. Created here, idempotently, so that upstream's
 /// migration directory (and its pinned count) stays untouched.
 pub async fn init(db: &sqlx::PgPool) {
-    for ddl in [edge::DDL, edge::DDL_WITHDRAW, btimport::DDL, retention::DDL, watch::DDL] {
+    for ddl in [edge::DDL, edge::DDL_WITHDRAW, btimport::DDL, retention::DDL, watch::DDL, sso::DDL, sso::DDL_LINKS] {
         if let Err(e) = sqlx::query(ddl).execute(db).await {
             tracing::error!("plus: could not prepare a table: {e}");
         }

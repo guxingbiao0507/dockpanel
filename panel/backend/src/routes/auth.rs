@@ -624,6 +624,7 @@ pub async fn revoke_user_credentials(state: &AppState, user_id: uuid::Uuid, keep
         .bind(keep)
         .execute(&state.db)
         .await;
+    crate::plus::sso::forget_added(&state.db, user_id).await;
     let _ = sqlx::query("DELETE FROM passkeys WHERE user_id = $1")
         .bind(user_id)
         .execute(&state.db)

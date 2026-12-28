@@ -366,7 +366,7 @@ eq("templates only use captures that exist", dict.patterns.filter(([re, tpl]) =>
 eq("glossary: Dashboard", real.translate("Dashboard"), "概览");
 eq("glossary: Cron Jobs", real.translate("Cron Jobs"), "计划任务");
 eq("glossary: Loading...", real.translate("Loading..."), "加载中...");
-eq("product names stay", [real.translate("Docker"), real.translate("WordPress"), real.translate("DNS")], [null, null, null]);
+eq("product names stay", [real.translate("Docker"), real.translate("WordPress"), real.translate("DNS"), real.translate("Dock"), real.translate("Panel")], [null, null, null, null, null]);
 eq("real pattern: relative time", real.translate("5m ago"), "5 分钟前");
 let worst = 0;
 for (const s of ["Zebra crossing ahead", "example.com", "A perfectly ordinary sentence that is not in the dictionary.", "12 widgets"]) { real.translate(s); worst = Math.max(worst, real.lastTried()); }

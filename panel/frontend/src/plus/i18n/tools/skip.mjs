@@ -115,6 +115,8 @@ export const skipExact = {
   "ms": R.same,
   "ERR": R.same,
   "DockPanel": R.same,
+  "Dock": R.same,
+  "Panel": R.same,
   "Dockerfile": R.same,
   "{1} MB": R.same,
   "acme": R.same,

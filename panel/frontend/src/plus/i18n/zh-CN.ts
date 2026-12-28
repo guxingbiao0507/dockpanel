@@ -224,8 +224,6 @@ export const exact: Record<string, string> = {
   "Deploy": "部署",
   "Skip to main content": "跳到主要内容",
   "Open navigation": "打开导航",
-  "Dock": "停靠栏",
-  "Panel": "面板",
   "Search (Ctrl+K)": "搜索 (Ctrl+K)",
   "Search": "搜索",
   "Checking...": "检查中...",

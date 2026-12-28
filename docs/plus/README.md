@@ -22,6 +22,7 @@
 | 发布到 Cloudflare | Workers / Pages 页面里的「发布到 Cloudflare」 | 同一份代码或静态站点发布到你自己的 Cloudflare 账户；API 令牌只用于当次发布，不保存 |
 | 进程守护 | 进程守护 | 让 Java Jar、Node 应用等命令常驻，崩溃自动拉起、开机自启，可限内存与重启次数；环境变量单独存放，只有 root 能读 |
 | 飞书 / 钉钉 / 企业微信告警 | 通知 → Webhook URL | 直接粘贴群机器人的地址即可；钉钉机器人的安全设置请选「自定义关键词」 |
+| 单点登录 | 单点登录 | 用公司的统一账号登录面板：OpenID Connect、OAuth 2.0、SAML 2.0、LDAP / AD；可按用户组限制登录、自动建账号、分配管理员，见 [sso.md](sso.md) |
 | 插件对照 | 插件对照 | 宝塔常用插件在这里分别由哪个功能承担，哪些还没有 |
 | 中文界面 | 右下角 中 / EN | 运行时翻译，不改原版页面，原版更新后用提取工具补词条 |
 | 宝塔导出与导入 | `scripts/plus/bt-export.py`、从宝塔导入 | 通过宝塔 API 直接拉取，或在宝塔主机上只读导出迁移包；再在「从宝塔导入」里预览、勾选、一键重建站点、数据库和计划任务，自动改写常见程序的数据库配置，导入可以整体撤销，见 [bt-migration.md](bt-migration.md) |
@@ -33,6 +34,7 @@
 
 - [与原版保持同步](UPSTREAM-SYNC.md)：分支约定、钩子清单、同步脚本
 - [从宝塔迁移](bt-migration.md)：导出脚本用法与注意事项
+- [单点登录](sso.md)：四种格式的设置方法，authentik 的完整步骤
 
 ## 多节点怎么用
 
@@ -168,7 +170,7 @@ bash scripts/plus/dev/dev.sh up          # Windows PowerShell 用 scripts\plus\d
 
 节点测试在 `scripts/plus/tests/`（说明见其中的 README）：对着一台真实节点测站点增强、旧版 PHP、计划任务、负载均衡与 CDN、Pages、进程守护、Workers、异地备份。它们会改动节点，只在标记为测试节点的机器上运行。
 
-`.github/workflows/plus-ci.yml` 在每次推送到 `plus` 时运行：Plus 模块的单元测试和原版钩子检查、前端类型检查与构建、在全新 runner 上跑节点测试、再起一套面板后端跑经面板接口的整链路测试（宝塔导入、撤销导入等）。
+`.github/workflows/plus-ci.yml` 在每次推送到 `plus` 时运行：Plus 模块的单元测试和原版钩子检查、前端类型检查与构建、在全新 runner 上跑节点测试、再起一套面板后端跑经面板接口的整链路测试（宝塔导入、撤销导入、单点登录等）。
 
 ## 还没做的
 
