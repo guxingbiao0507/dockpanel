@@ -4,6 +4,7 @@
 
 use serde_json::Value;
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use crate::services::agent::{AgentRegistry, FleetMember};
 use crate::services::notifications::{fire_alert, resolve_alert};
@@ -30,6 +31,41 @@ async fn fire(db: &PgPool, m: &FleetMember, kind: &str, key: &str, title: &str, 
         .unwrap_or(None);
     if open.is_none() {
         fire_alert(db, m.user_id, Some(m.id), None, kind, key, "warning", title, message).await;
+    }
+}
+
+/// Close the alert of something that is not there any more, or switched off: it
+/// will never succeed again, and an open alert is raised once more every half hour.
+pub async fn close(db: &PgPool, user_id: Uuid, server_id: Uuid, kind: &str, key: &str, what: &str) {
+    resolve_alert(db, user_id, Some(server_id), None, kind, key, &format!("{what}已删除或停用，告警关闭"), "对应的任务已经删除或停用，不会再运行，告警随之关闭。").await;
+    // One that somebody acknowledged is not `firing`, and just as over.
+    let _ = sqlx::query("UPDATE alerts SET status = 'resolved', resolved_at = NOW() WHERE server_id = $1 AND alert_type = $2 AND state_key = $3 AND status <> 'resolved'").bind(server_id).bind(kind).bind(key).execute(db).await;
+}
+
+/// The keys an answer of a node accounts for: what exists and is switched on.
+/// `None` when it is no such answer.
+fn alive(v: &Value, list: &str, prefix: &str) -> Option<Vec<String>> {
+    let items = v[list].as_array()?;
+    Some(items.iter().map(|x| if x["job"].is_object() { &x["job"] } else { x }).filter(|x| x["enabled"] != false).filter_map(|x| Some(format!("{prefix}{}", x["id"].as_str()?))).collect())
+}
+
+/// Close what is still open about tasks and destinations that are gone.
+async fn tidy(db: &PgPool, m: &FleetMember) {
+    for (kind, prefix, path, list, what) in [("cron_failure", "plus:", "/plus/cron", "jobs", "计划任务"), ("backup_failure", "offsite:", "/plus/offsite", "destinations", "异地备份")] {
+        let open: Vec<(String,)> = sqlx::query_as("SELECT DISTINCT state_key FROM alerts WHERE server_id = $1 AND alert_type = $2 AND starts_with(state_key, $3) AND status <> 'resolved'")
+            .bind(m.id)
+            .bind(kind)
+            .bind(prefix)
+            .fetch_all(db)
+            .await
+            .unwrap_or_default();
+        if open.is_empty() {
+            continue;
+        }
+        let Some(there) = m.agent.get(path).await.ok().and_then(|v| alive(&v, list, prefix)) else { continue };
+        for (key,) in open.iter().filter(|k| !there.contains(&k.0)) {
+            close(db, m.user_id, m.id, kind, key, what).await;
+        }
     }
 }
 
@@ -98,6 +134,7 @@ pub async fn check(db: &PgPool, agents: &AgentRegistry) {
     for m in agents.online_fleet().await {
         cron(db, &m).await;
         offsite(db, &m).await;
+        tidy(db, &m).await;
     }
 }
 
@@ -105,6 +142,15 @@ pub async fn check(db: &PgPool, agents: &AgentRegistry) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn what_is_gone_or_off_is_told_from_an_answer_that_says_nothing() {
+        let v = json!({ "jobs": [{ "job": { "id": "a", "enabled": true } }, { "job": { "id": "b", "enabled": false } }], "destinations": [{ "id": "d", "enabled": true }] });
+        assert_eq!(alive(&v, "jobs", "plus:").unwrap(), ["plus:a"]);
+        assert_eq!(alive(&v, "destinations", "offsite:").unwrap(), ["offsite:d"]);
+        assert_eq!(alive(&json!({ "jobs": [] }), "jobs", "plus:").unwrap().len(), 0);
+        assert!(alive(&json!({ "error": "x" }), "jobs", "plus:").is_none());
+    }
 
     #[test]
     fn only_the_last_run_of_a_task_counts() {

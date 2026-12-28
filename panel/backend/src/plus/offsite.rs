@@ -28,6 +28,7 @@ async fn save(State(state): State<AppState>, AdminUser(claims): AdminUser, Serve
 async fn remove(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(id): Path<String>) -> R {
     let out = agent.delete(&format!("/plus/offsite/{}", seg(&id)?)).await.map_err(|e| pass(WHAT, e))?;
     audit(&state, &claims, Some(server_id), "plus.offsite.delete", "offsite", &id).await;
+    super::watch::close(&state.db, claims.sub, server_id, "backup_failure", &format!("offsite:{id}"), "异地备份").await;
     Ok(Json(out))
 }
 

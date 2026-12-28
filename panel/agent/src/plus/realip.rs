@@ -48,7 +48,9 @@ fn source_for(to: std::net::SocketAddr) -> Option<IpAddr> {
 /// from, and the ones it trusts now.
 async fn show() -> Json<serde_json::Value> {
     let mut sources = BTreeSet::new();
-    for addr in super::edge::backend_addrs() {
+    // Names stand for the addresses nginx was given: with DNS down, the sites
+    // behind this node are still to be told where their visitors come from.
+    for addr in super::edge::backend_addrs().iter().flat_map(|a| super::names::sockets(a, 80)) {
         let found = tokio::time::timeout(std::time::Duration::from_secs(3), tokio::net::lookup_host(addr)).await;
         if let Ok(Ok(list)) = found {
             sources.extend(list.filter_map(source_for));

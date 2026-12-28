@@ -186,41 +186,34 @@ fn redirects(text: &str) -> (String, Vec<usize>) {
 /// A path line followed by indented `Name: value` lines.
 ///
 /// `/*` applies to the whole site, so its headers go on the server itself: a
-/// `location ^~ /` would collide with the project's own `location /`. A path
-/// that says how long to cache it is freed from the default. Also returns the
-/// numbers of the lines that were left out.
+/// `location ^~ /` would collide with the project's own `location /`. nginx drops
+/// those for a location that sets any header of its own, so each path repeats
+/// them, except the ones it sets differently. A path that says how long to cache
+/// it is freed from the default. Also returns the numbers of the lines that were
+/// left out.
 fn headers(text: &str) -> (String, Vec<usize>) {
-    let (mut out, mut skipped) = (String::new(), Vec::new());
-    let mut open = false;
-    let mut site_wide = false;
-    let mut own_cache = false;
+    type Set = Vec<(String, String)>;
+    let mut skipped = Vec::new();
+    let mut site: Set = Vec::new();
+    let mut paths: Vec<(String, Set)> = Vec::new();
+    // Where the lines being read belong: nowhere, the site, or the last path.
+    let mut open: Option<bool> = None;
     for (i, line) in text.lines().enumerate().take(2000) {
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
             continue;
         }
         if !line.starts_with([' ', '\t']) {
-            if open {
-                out.push_str("    }\n");
-                open = false;
-            }
-            site_wide = false;
             let path = line.trim();
+            open = None;
             if !path.starts_with('/') || !clean(path) {
                 skipped.push(i + 1);
                 continue;
             }
-            if path == "/*" {
-                site_wide = true;
-                continue;
+            open = Some(path == "/*");
+            if path != "/*" {
+                paths.push((path.to_string(), Vec::new()));
             }
-            let loc = match path.strip_suffix('*') {
-                Some(prefix) => format!("location ^~ {prefix}"),
-                None => format!("location = {path}"),
-            };
-            out.push_str(&format!("    {loc} {{\n        try_files $uri $uri/ $uri.html =404;\n"));
-            open = true;
-            own_cache = false;
-        } else if open || site_wide {
+        } else if let Some(site_wide) = open {
             let Some((name, value)) = line.trim().split_once(':') else {
                 skipped.push(i + 1);
                 continue;
@@ -232,17 +225,28 @@ fn headers(text: &str) -> (String, Vec<usize>) {
                 && !value.chars().any(|c| c.is_control() || matches!(c, '"' | '\\' | '$' | '{' | '}'));
             if !ok {
                 skipped.push(i + 1);
-            } else {
-                let pad = if site_wide { "    " } else { "        " };
-                if open && !own_cache && sets_caching(name) {
-                    own_cache = true;
-                    out.push_str("        expires off;\n");
-                }
-                out.push_str(&format!("{pad}add_header {name} \"{value}\" always;\n"));
+                continue;
+            }
+            let to = if site_wide { Some(&mut site) } else { paths.last_mut().map(|p| &mut p.1) };
+            if let Some(to) = to {
+                to.push((name.to_string(), value.to_string()));
             }
         }
     }
-    if open {
+    let mut out: String = site.iter().map(|(n, v)| format!("    add_header {n} \"{v}\" always;\n")).collect();
+    for (path, own) in &paths {
+        let loc = match path.strip_suffix('*') {
+            Some(prefix) => format!("location ^~ {prefix}"),
+            None => format!("location = {path}"),
+        };
+        out.push_str(&format!("    {loc} {{\n        try_files $uri $uri/ $uri.html =404;\n"));
+        let all: Vec<&(String, String)> = site.iter().filter(|(n, _)| !own.iter().any(|(o, _)| o.eq_ignore_ascii_case(n))).chain(own).collect();
+        if all.iter().any(|(n, _)| sets_caching(n)) {
+            out.push_str("        expires off;\n");
+        }
+        for (n, v) in all {
+            out.push_str(&format!("        add_header {n} \"{v}\" always;\n"));
+        }
         out.push_str("    }\n");
     }
     (out, skipped)
@@ -269,11 +273,7 @@ fn bind_ip() -> String {
 fn render(p: &Project, ip: &str, extra: &str) -> String {
     let id = &p.id;
     let ssl = !p.ssl_cert.trim().is_empty();
-    let listen = |port: u16, tls: bool| {
-        let t = if tls { " ssl" } else { "" };
-        let first = if ip.is_empty() { format!("    listen {port}{t};\n") } else { format!("    listen {ip}:{port}{t};\n") };
-        format!("{first}    listen [::]:{port}{t};\n")
-    };
+    let listen = |port: u16, tls: bool| super::listen(port, tls, ip);
     let names = p.domains.join(" ");
     let acme = "    location ^~ /.well-known/acme-challenge/ {\n        root /var/www/acme;\n        try_files $uri =404;\n    }\n";
     let mut s = format!("# DockPanel Plus Pages project {id} — managed by the panel, do not edit.\n");
@@ -433,6 +433,39 @@ fn sanitize(d: &std::path::Path) {
     }
 }
 
+/// Unpack a zip. python's zipfile refuses absolute paths and `..` members. Names
+/// that are not marked as UTF-8 are in whatever code page the person's Windows
+/// uses, which python takes for cp437: here that is UTF-8 without the mark, or GBK.
+const UNZIP: &str = "
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+for i in z.infolist():
+    if not i.flag_bits & 0x800 and not i.filename.isascii():
+        raw = i.filename.encode('cp437', 'replace')
+        for enc in ('utf-8', 'gb18030'):
+            try:
+                i.filename = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                pass
+    z.extract(i, sys.argv[2])
+";
+
+/// The network builds run in: a way out, but neither this host's own services
+/// nor the containers of its sites.
+const BUILD_NET: &str = "dpplus-build";
+
+async fn build_network() -> Result<(), String> {
+    if run("docker", &["network", "inspect", "-f", "{{.Id}}", BUILD_NET], 30).await.is_ok() {
+        return Ok(());
+    }
+    match run("docker", &["network", "create", BUILD_NET], 60).await {
+        Ok(_) => Ok(()),
+        // Another build may have been quicker.
+        Err(e) => run("docker", &["network", "inspect", "-f", "{{.Id}}", BUILD_NET], 30).await.map(|_| ()).map_err(|_| format!("无法建立构建用的网络：{e}")),
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct DeployBody {
@@ -455,8 +488,7 @@ async fn deploy_inner(p: &Project, body: DeployBody) -> Result<(Deployment, Opti
         }
         let zip = format!("{work}/upload.zip");
         std::fs::write(&zip, &bytes).map_err(|e| e.to_string())?;
-        // python's zipfile refuses absolute paths and `..` members on extraction.
-        run("python3", &["-m", "zipfile", "-e", &zip, &src], 300).await.map_err(|e| format!("解压失败：{e}"))?;
+        run("python3", &["-I", "-c", UNZIP, &zip, &src], 300).await.map_err(|e| format!("解压失败：{e}"))?;
         source = "zip".to_string();
     } else if !p.git_url.is_empty() {
         let mut args = vec!["clone", "--depth", "1", "--single-branch"];
@@ -478,10 +510,11 @@ async fn deploy_inner(p: &Project, body: DeployBody) -> Result<(Deployment, Opti
         // Named, because giving up only ends the docker client, not the container.
         let name = format!("dpplus-build-{}", p.id);
         let _ = run("docker", &["rm", "-f", &name], 60).await;
+        build_network().await?;
         let built = run(
             "docker",
             &[
-                "run", "--rm", "--name", &name, "--network", "host", "--memory", "2g", "--cpus", "2", "-v", &mount, "-w", "/app",
+                "run", "--rm", "--name", &name, "--network", BUILD_NET, "--pids-limit", "2048", "--memory", "2g", "--cpus", "2", "-v", &mount, "-w", "/app",
                 "-e", "CI=true", "-e", "npm_config_registry=https://registry.npmmirror.com", image, "sh", "-c", p.build_command.trim(),
             ],
             1800,
@@ -702,6 +735,9 @@ mod tests {
         assert!(h.contains("location ^~ /static/ {") && h.contains("add_header X-Frame-Options \"DENY\" always;"));
         assert!(h.contains("location = /a.js {") && h.contains("add_header Cache-Control \"public, max-age=60\" always;"));
         assert!(!h.contains("evil") && !h.contains("Bad"));
+        assert_eq!(h.matches("add_header X-Site \"1\" always;").count(), 3, "every path repeats what holds for the whole site");
+        let (own, _) = headers("/a/*\n  x-frame-options: SAMEORIGIN\n/*\n  X-Frame-Options: DENY\n");
+        assert_eq!((own.matches("DENY").count(), own.matches("SAMEORIGIN").count()), (1, 1), "{own}");
         crate::plus::ngx::scan(&h).expect("balanced");
     }
 

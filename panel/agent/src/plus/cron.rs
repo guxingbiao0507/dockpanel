@@ -315,7 +315,7 @@ pub fn run_oneshot(id: &str) -> i32 {
         2
     };
     let dir = format!("{LOG_DIR}/{id}");
-    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::create_dir_all(hist_dir())) {
+    if let Err(e) = super::private_dir(super::LOGS).and_then(|_| std::fs::create_dir_all(&dir)).and_then(|_| super::private_dir(&hist_dir())) {
         return never_ran(format!("无法准备日志目录：{e}"));
     }
     let log_name = format!("{}.log", chrono::Local::now().format("%Y%m%d-%H%M%S"));

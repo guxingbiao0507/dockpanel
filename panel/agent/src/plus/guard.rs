@@ -195,7 +195,7 @@ async fn upsert(Path(id): Path<String>, Json(mut g): Json<Guard>) -> Result<Json
     g.env = g.env.iter().map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect();
     validate(&g).map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
     let fail = |e: String| err(StatusCode::UNPROCESSABLE_ENTITY, &e);
-    std::fs::create_dir_all(LOG_DIR).map_err(|e| fail(e.to_string()))?;
+    super::private_dir(super::LOGS).and_then(|_| std::fs::create_dir_all(LOG_DIR)).map_err(|e| fail(e.to_string()))?;
     write_unit(&g).map_err(fail)?;
     super::write_atomic(&def_file(&g.id), serde_json::to_string_pretty(&g).unwrap_or_default().as_bytes(), 0o600).map_err(fail)?;
     run("systemctl", &["daemon-reload"], 60).await.map_err(fail)?;

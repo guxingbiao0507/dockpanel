@@ -6,6 +6,7 @@ echo "[1] 创建并启动"
 R=$(agp /plus/guard/$G '{"name":"实验进程","command":"echo start as $(id -un) msg=$MSG 100%; printf %s \"$SECRET\" > /tmp/dpplus-guard-env; exec sleep 3600","user":"www-data","env":["MSG=hello world","SECRET=a\"b\\c $HOME 100% #x"],"restart_secs":1}')
 has "创建" "$R" '"active":"active"'
 has "按指定用户与环境变量运行" "$(cat $L)" 'start as www-data msg=hello world 100%'
+runuser -u www-data -- cat $L >/dev/null 2>&1 && bad "网站账号读不到守护进程的输出" || ok "网站账号读不到守护进程的输出"
 P1=$(systemctl show $U -p MainPID --value); [ "$P1" -gt 0 ] && ok "有 PID" || bad "有 PID"
 [ "$(cat /tmp/dpplus-guard-env)" = 'a"b\c $HOME 100% #x' ] && ok "变量里的特殊字符原样传入" || bad "变量里的特殊字符原样传入" "$(cat /tmp/dpplus-guard-env)"; rm -f /tmp/dpplus-guard-env
 EF=/etc/dockpanel/plus/guard/$G.env

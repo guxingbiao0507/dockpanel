@@ -22,7 +22,7 @@ use super::{err, run, ApiErr};
 use crate::routes::{is_valid_server_alias, AppState};
 use crate::services::nginx as upstream;
 
-pub const IMAGE: &str = "dpplus/workers-runtime:0.1.0";
+pub const IMAGE: &str = "dpplus/workers-runtime:0.2.0";
 const CONTAINER: &str = "dpplus-workers";
 const DATA_PORT: u16 = 28787;
 const CONTROL_PORT: u16 = 28788;
@@ -63,6 +63,9 @@ pub struct Worker {
     pub r2: Vec<String>,
     pub durable_objects: Vec<DurableObject>,
     pub crons: Vec<String>,
+    /// Days of the week in `crons` are numbered 0–7 from Sunday, as they were here
+    /// at first, and not 1–7 as on Cloudflare. Kept for workers from that time.
+    pub classic_weekdays: bool,
     pub ssl_cert: String,
     pub ssl_key: String,
     pub force_https: bool,
@@ -74,7 +77,7 @@ impl Default for Worker {
             name: String::new(), domains: Vec::new(), code: String::new(), lang: "js".into(), enabled: true,
             compatibility_date: "2026-01-01".into(), compatibility_flags: Vec::new(), vars: BTreeMap::new(),
             kv: Vec::new(), d1: Vec::new(), r2: Vec::new(), durable_objects: Vec::new(), crons: Vec::new(),
-            ssl_cert: String::new(), ssl_key: String::new(), force_https: false,
+            classic_weekdays: false, ssl_cert: String::new(), ssl_key: String::new(), force_https: false,
         }
     }
 }
@@ -163,8 +166,11 @@ pub fn validate(w: &Worker) -> Result<(), String> {
         return Err("Durable Object 的类名不合法".into());
     }
     for c in &w.crons {
-        if c.split_whitespace().count() != 5 || c.len() > 100 || c.chars().any(|ch| !(ch.is_ascii_alphanumeric() || " */,-".contains(ch))) {
+        if c.split_whitespace().count() != 5 || c.len() > 100 || c.chars().any(|ch| !(ch.is_ascii_alphanumeric() || " */,-#".contains(ch))) {
             return Err(format!("定时表达式需要是 5 段的 cron：{c}"));
+        }
+        if !w.classic_weekdays && weekday_numbers(c).iter().any(|n| !(1..=7).contains(n)) {
+            return Err(format!("星期的写法和 Cloudflare 一致，从 1（周日）到 7（周六），也可以写 SUN 到 SAT：{c}"));
         }
     }
     let (c, k) = (w.ssl_cert.trim(), w.ssl_key.trim());
@@ -177,8 +183,27 @@ pub fn validate(w: &Worker) -> Result<(), String> {
     Ok(())
 }
 
+/// The numbers that stand for days in the last field of a cron expression.
+fn weekday_numbers(cron: &str) -> Vec<u32> {
+    let field = cron.split_whitespace().nth(4).unwrap_or("");
+    let days = field.split(',').filter_map(|p| p.split('/').next()).flat_map(|p| p.split('-'));
+    days.filter_map(|d| d.split('#').next()?.trim_end_matches(['L', 'l']).parse().ok()).collect()
+}
+
+/// A stored definition. One from before Cloudflare's numbering was adopted goes
+/// on running on the days it always ran.
+fn stored(text: &str) -> Option<Worker> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let old = v.get("classic_weekdays").is_none();
+    let mut w: Worker = serde_json::from_value(v).ok()?;
+    if old {
+        w.classic_weekdays = w.crons.iter().any(|c| !weekday_numbers(c).is_empty());
+    }
+    Some(w)
+}
+
 fn load(name: &str) -> Option<Worker> {
-    serde_json::from_str(&std::fs::read_to_string(def_file(name)).ok()?).ok()
+    stored(&std::fs::read_to_string(def_file(name)).ok()?)
 }
 
 fn all() -> Vec<Worker> {
@@ -201,6 +226,7 @@ fn manifest_entry(w: &Worker) -> Value {
         "kv": w.kv, "d1": w.d1, "r2": w.r2,
         "durable_objects": w.durable_objects,
         "crons": w.crons,
+        "classic_weekdays": w.classic_weekdays,
     })
 }
 
@@ -238,11 +264,53 @@ async fn control(method: reqwest::Method, path: &str, body: Option<Value>, timeo
     Ok(v)
 }
 
+/// The container's state and the image it was made from; empty when there is none.
+async fn container_state() -> (String, String) {
+    let out = run("docker", &["inspect", "-f", "{{.State.Status}} {{.Config.Image}}", CONTAINER], 20).await.unwrap_or_default();
+    out.trim().split_once(' ').map(|(s, i)| (s.to_string(), i.to_string())).unwrap_or_default()
+}
+
+/// Replace a runtime that an earlier version of the agent installed. It goes on
+/// serving while the new image is built, and stays when that fails.
+pub async fn upgrade_runtime() {
+    let (_, from) = container_state().await;
+    if from.is_empty() || from == IMAGE {
+        return;
+    }
+    tracing::info!("plus: updating the Workers runtime from {from}");
+    let done = match build_image().await {
+        Ok(()) => {
+            let _guard = crate::site_lock::lock_site("dpplus-workers").await;
+            match write_manifest(&all()) {
+                Ok(()) => install_runtime().await,
+                e => e,
+            }
+        }
+        e => e,
+    };
+    if let Err(e) = done {
+        tracing::error!("plus: the Workers runtime was not updated: {e}");
+    }
+}
+
 async fn runtime_state() -> Value {
     let image = run("docker", &["image", "inspect", "-f", "{{.Id}}", IMAGE], 20).await.is_ok();
-    let container = run("docker", &["inspect", "-f", "{{.State.Status}}", CONTAINER], 20).await.map(|s| s.trim().to_string()).unwrap_or_default();
+    let (container, from) = container_state().await;
     let status = if container == "running" { control(reqwest::Method::GET, "/status", None, 10).await.ok() } else { None };
-    json!({ "image": image, "container": container, "ready": status.is_some(), "status": status })
+    json!({ "image": image, "container": container, "outdated": !from.is_empty() && from != IMAGE, "ready": status.is_some(), "status": status })
+}
+
+async fn build_image() -> Result<(), String> {
+    if run("docker", &["image", "inspect", "-f", "{{.Id}}", IMAGE], 20).await.is_ok() {
+        return Ok(());
+    }
+    let ctx = format!("{}/workers-build", super::VAR);
+    std::fs::create_dir_all(&ctx).map_err(|e| e.to_string())?;
+    for (name, text) in ASSETS {
+        super::write_atomic(&format!("{ctx}/{name}"), text.as_bytes(), 0o644)?;
+    }
+    let built = run("docker", &["build", "-t", IMAGE, &ctx], 3000).await;
+    built.map(|_| ()).map_err(|e| format!("构建运行时镜像失败：\n{}", e.chars().rev().take(3000).collect::<String>().chars().rev().collect::<String>()))
 }
 
 /// Build the image if it is missing and (re)create the container.
@@ -256,14 +324,7 @@ async fn install_runtime() -> Result<(), String> {
         write_manifest(&all())?;
     }
     run("chown", &["-R", "1000:1000", &format!("{d}/build"), &format!("{d}/state"), &format!("{d}/logs")], 120).await?;
-    if run("docker", &["image", "inspect", "-f", "{{.Id}}", IMAGE], 20).await.is_err() {
-        let ctx = format!("{}/workers-build", super::VAR);
-        std::fs::create_dir_all(&ctx).map_err(|e| e.to_string())?;
-        for (name, text) in ASSETS {
-            super::write_atomic(&format!("{ctx}/{name}"), text.as_bytes(), 0o644)?;
-        }
-        run("docker", &["build", "-t", IMAGE, &ctx], 3000).await.map_err(|e| format!("构建运行时镜像失败：\n{}", e.chars().rev().take(3000).collect::<String>().chars().rev().collect::<String>()))?;
-    }
+    build_image().await?;
     let _ = run("docker", &["rm", "-f", CONTAINER], 60).await;
     let tok = format!("DPPLUS_CONTROL_TOKEN={}", token());
     let vol = format!("{d}:/data");
@@ -299,11 +360,7 @@ fn render(w: &Worker, ip: &str) -> String {
     let n = &w.name;
     let var = n.replace('-', "_");
     let ssl = !w.ssl_cert.trim().is_empty();
-    let listen = |port: u16, tls: bool| {
-        let t = if tls { " ssl" } else { "" };
-        let first = if ip.is_empty() { format!("    listen {port}{t};\n") } else { format!("    listen {ip}:{port}{t};\n") };
-        format!("{first}    listen [::]:{port}{t};\n")
-    };
+    let listen = |port: u16, tls: bool| super::listen(port, tls, ip);
     let names = w.domains.join(" ");
     let acme = "    location ^~ /.well-known/acme-challenge/ {\n        root /var/www/acme;\n        try_files $uri =404;\n    }\n";
     let mut s = format!("# DockPanel Plus worker {n} — managed by the panel, do not edit.\nmap $http_upgrade $dpp_wk_conn_{var} {{ default upgrade; '' ''; }}\n");
@@ -372,6 +429,12 @@ async fn reload_for(name: &str) -> Result<(String, String), String> {
 async fn deploy(w: &Worker) -> Result<Value, (StatusCode, String)> {
     let bad = |e: String| (StatusCode::UNPROCESSABLE_ENTITY, e);
     control(reqwest::Method::GET, "/healthz", None, 5).await.map_err(|e| (StatusCode::CONFLICT, e))?;
+    if !w.classic_weekdays && w.crons.iter().any(|c| c.contains('#') || !weekday_numbers(c).is_empty()) {
+        let (_, from) = container_state().await;
+        if !from.is_empty() && from != IMAGE {
+            return Err((StatusCode::CONFLICT, "Workers 运行时还是旧版本，会把定时规则里的星期算错一天。请先在页面上更新运行时".into()));
+        }
+    }
     let before = load(&w.name);
     let prev_version = current(&w.name);
     let n = versions(&w.name).last().copied().unwrap_or(0) + 1;
@@ -471,6 +534,9 @@ pub async fn cf_run(kind: &str, spec: &Value, mount: &str, b: &CfBody) -> Result
 async fn cf_deploy(Path(name): Path<String>, Json(b): Json<CfBody>) -> Result<Json<Value>, ApiErr> {
     let w = need(&name)?;
     cf_creds(&b).map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
+    if w.classic_weekdays && w.crons.iter().any(|c| !weekday_numbers(c).is_empty()) {
+        return Err(err(StatusCode::BAD_REQUEST, "这个 Worker 的定时规则沿用旧的星期算法（1 是周一），在 Cloudflare 上会差一天。请先编辑它，关掉「沿用旧的星期算法」并核对定时规则"));
+    }
     let n = current(&w.name).ok_or_else(|| err(StatusCode::CONFLICT, "这个 Worker 还没有部署过"))?;
     let mut spec = json!({
         "name": w.name, "dir": "/data/src", "main": format!("index.{}", w.lang),
@@ -520,20 +586,35 @@ async fn runtime_install() -> Result<Json<Value>, ApiErr> {
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn upsert(Path(name): Path<String>, Json(mut w): Json<Worker>) -> Result<Json<Value>, ApiErr> {
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SaveQuery {
+    /// Meant as a new worker: one that has the name already is not replaced.
+    new: Option<u8>,
+}
+
+async fn upsert(Path(name): Path<String>, Query(q): Query<SaveQuery>, Json(mut w): Json<Worker>) -> Result<Json<Value>, ApiErr> {
     w.name = name;
     w.domains = w.domains.iter().map(|d| d.trim().to_ascii_lowercase()).filter(|d| !d.is_empty()).collect();
     w.crons = w.crons.iter().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
     validate(&w).map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
     let _guard = crate::site_lock::lock_site("dpplus-workers").await;
+    if q.new.is_some() && std::path::Path::new(&def_file(&w.name)).exists() {
+        return Err(err(StatusCode::CONFLICT, &format!("已经有一个叫 {} 的 Worker，请换个名称，或者直接编辑它", w.name)));
+    }
     deploy(&w).await.map(Json).map_err(|(code, e)| err(code, &e))
 }
 
+/// The code of a version and the language it was written in, which need not be
+/// today's.
+fn version_code(dir: &str) -> Option<(String, String)> {
+    ["js", "ts"].iter().find_map(|l| Some((std::fs::read_to_string(format!("{dir}/index.{l}")).ok()?, l.to_string())))
+}
+
 async fn rollback(Path((name, n)): Path<(String, u64)>) -> Result<Json<Value>, ApiErr> {
-    let mut w = need(&name)?;
     let _guard = crate::site_lock::lock_site("dpplus-workers").await;
-    let file = format!("{}/workers/{}/versions/{n}/index.{}", data(), w.name, w.lang);
-    w.code = std::fs::read_to_string(&file).map_err(|_| err(StatusCode::NOT_FOUND, "这个版本已被清理"))?;
+    let mut w = need(&name)?;
+    (w.code, w.lang) = version_code(&format!("{}/workers/{}/versions/{n}", data(), w.name)).ok_or_else(|| err(StatusCode::NOT_FOUND, "这个版本已被清理"))?;
     deploy(&w).await.map(Json).map_err(|(code, e)| err(code, &e))
 }
 
@@ -601,6 +682,25 @@ mod tests {
 
     fn sample() -> Worker {
         Worker { name: "hello-api".into(), domains: vec!["api.example.com".into()], code: "export default { fetch() { return new Response('hi') } }".into(), kv: vec!["CACHE".into()], crons: vec!["*/5 * * * *".into()], ..Default::default() }
+    }
+
+    #[test]
+    fn days_of_the_week_are_cloudflares_except_for_older_workers() {
+        assert_eq!(weekday_numbers("0 2 * * 1,3-5/2,fri,6L,2#1"), [1, 3, 5, 6, 2]);
+        assert!(weekday_numbers("*/5 1 2 3 *").is_empty() && weekday_numbers("0 2 * * mon-fri").is_empty());
+        let with = |cron: &str, classic: bool| Worker { crons: vec![cron.into()], classic_weekdays: classic, ..sample() };
+        assert!(validate(&with("0 2 * * 1#2", false)).is_ok() && validate(&with("0 18 LW * 6L", false)).is_ok());
+        assert!(validate(&with("0 2 * * 0", false)).unwrap_err().contains("1（周日）"));
+        assert!(validate(&with("0 2 * * 0", true)).is_ok());
+
+        // Stored before there was a choice.
+        let old = |cron: &str| {
+            let mut v = serde_json::to_value(with(cron, false)).unwrap();
+            v.as_object_mut().unwrap().remove("classic_weekdays");
+            stored(&v.to_string()).unwrap().classic_weekdays
+        };
+        assert!(old("0 2 * * 1") && !old("0 2 * * mon") && !old("*/5 * * * *"));
+        assert!(!stored(&serde_json::to_string(&with("0 2 * * 1", false)).unwrap()).unwrap().classic_weekdays);
     }
 
     #[test]

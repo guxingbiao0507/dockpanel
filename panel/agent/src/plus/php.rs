@@ -178,6 +178,33 @@ fn render_pool(ver: &str, domain: &str, uid: u32, gid: u32, o: &PhpOpts) -> Stri
     s
 }
 
+/// The site's own directory for uploads and sessions.
+///
+/// It lies in a directory the site can write to, so the site can put a link in
+/// its place. Following one would hand whatever it points at to the site: it is
+/// opened without following, and what was opened is what changes hands.
+fn private_tmp(site: &std::path::Path, uid: u32, gid: u32) -> Result<(), String> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let name = c".dpplus-tmp";
+    let fail = |e: std::io::Error| format!("无法准备 {}/.dpplus-tmp：{e}", site.display());
+    let dir = std::fs::File::open(site).map_err(fail)?;
+    // SAFETY: `dir` is open, `name` is NUL-terminated, and the new descriptor is owned here.
+    let d = unsafe {
+        if libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) != 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(fail(e));
+            }
+        }
+        let fd = libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        if fd < 0 {
+            return Err(format!("{}/.dpplus-tmp 不是普通目录（可能是一个链接），为安全起见没有继续。请先把它删除再重试", site.display()));
+        }
+        std::fs::File::from_raw_fd(fd)
+    };
+    std::os::unix::fs::fchown(&d, Some(uid), Some(gid)).and_then(|_| d.set_permissions(std::fs::Permissions::from_mode(0o700))).map_err(fail)
+}
+
 /// PHP appends to a site's error log for ever. Over `max` bytes, keep the last
 /// `keep` of them.
 ///
@@ -343,10 +370,7 @@ pub async fn ensure_pool(ver: &str, domain: &str, opts: &PhpOpts) -> Result<(), 
         return Err(format!("站点目录 {site} 的属主是 root，不能以 root 身份运行 PHP"));
     }
     ensure_layout(ver)?;
-    let tmp = format!("{site}/.dpplus-tmp");
-    std::fs::create_dir_all(&tmp).map_err(|e| format!("创建 {tmp} 失败：{e}"))?;
-    std::os::unix::fs::chown(&tmp, Some(uid), Some(gid)).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    private_tmp(std::path::Path::new(&site), uid, gid)?;
 
     let changed = super::write_if_changed(&pool_file(ver, domain), render_pool(ver, domain, uid, gid, opts).as_bytes(), 0o644)?;
     let was_running = container_state(ver).await.as_deref() == Some("running");
@@ -536,6 +560,25 @@ pub fn router() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_in_place_of_the_temporary_directory_is_not_followed() {
+        let base = std::env::temp_dir().join(format!("dpplus-ptmp-{}", std::process::id()));
+        let (site, other) = (base.join("site"), base.join("other"));
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let me = std::fs::metadata(&site).unwrap();
+        std::os::unix::fs::symlink(&other, site.join(".dpplus-tmp")).unwrap();
+        assert!(private_tmp(&site, me.uid(), me.gid()).unwrap_err().contains("链接"));
+        assert_eq!(std::fs::metadata(&other).unwrap().mode() & 0o777, 0o755);
+        std::fs::remove_file(site.join(".dpplus-tmp")).unwrap();
+        for _ in 0..2 {
+            private_tmp(&site, me.uid(), me.gid()).unwrap();
+        }
+        assert_eq!(std::fs::metadata(site.join(".dpplus-tmp")).unwrap().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn a_pool_runs_as_the_site_owner_inside_its_own_tree() {

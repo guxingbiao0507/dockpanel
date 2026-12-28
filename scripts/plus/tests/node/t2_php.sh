@@ -19,6 +19,13 @@ chown $OWNER $ROOT/index.php
 echo "[1] 版本列表"
 R=$(ag GET /plus/php/legacy); has "列出 7.4" "$R" '"version":"7.4"'; has "列出 5.6" "$R" '"version":"5.6"'
 
+echo "[*] 网站账号在临时目录的位置放了一个链接"
+VIC=/var/lib/dockpanel/plus/test-victim; mkdir -p $VIC; chmod 755 $VIC; chown root:root $VIC; rm -rf /var/www/$D/.dpplus-tmp
+runuser -u "$(stat -c %U /var/www/$D)" -- ln -s $VIC /var/www/$D/.dpplus-tmp
+R=$(TMO=600 agp /plus/vhost/$D '{"php_version":"7.4"}'); has "拒绝并说明原因" "$R" '可能是一个链接'; has "是 422" "$R" 422
+[ "$(stat -c '%U %a' $VIC)" = 'root 755' ] && ok "链接指向的目录没有被改动" || bad "链接指向的目录没有被改动" "$(stat -c '%U %a' $VIC)"
+rm -f /var/www/$D/.dpplus-tmp; rmdir $VIC
+
 echo "[2] 站点切到 PHP 7.4"
 R=$(TMO=600 agp /plus/vhost/$D '{"php_version":"7.4","pathinfo":true}'); has "保存" "$R" '"ok":true'
 C=$(web $D /index.php/a/b); O=$(cat $WORK/web.out); has "200" "$C" 200; has "运行在 7.4" "$O" 'V=7.4.'; has "PATH_INFO" "$O" 'PI=/a/b'

@@ -45,7 +45,7 @@ without restarting the caller.
 ## Build and run
 
 ```sh
-docker build -t dpplus/workers-runtime:0.1.0 .
+docker build -t dpplus/workers-runtime:0.2.0 .
 # optional: --build-arg BASE_IMAGE=... --build-arg NPM_REGISTRY=https://registry.npmjs.org
 ```
 
@@ -65,7 +65,7 @@ docker run -d --name dpplus-workers \
   -p 127.0.0.1:8788:8788 \
   -v /var/lib/dockpanel/plus/workers:/data \
   -e DPPLUS_CONTROL_TOKEN=<random secret> \
-  dpplus/workers-runtime:0.1.0
+  dpplus/workers-runtime:0.2.0
 ```
 
 - The process runs as uid 1000 (`node`). `build/`, `state/` and `logs/` must be
@@ -179,6 +179,7 @@ Per worker (only `name` and `entry` are required):
 | `services` | `{binding, worker, entrypoint?}[]` | `[]` | `worker` is another worker's `name`. `entrypoint` selects a named `WorkerEntrypoint` export; omit for the default export |
 | `assets` | string or object | none | Directory of static files, absolute path under `/data`. Bound as `env.ASSETS`. Object form: `{"directory", "not_found_handling": "none"\|"404-page"\|"single-page-application", "html_handling": "auto-trailing-slash"\|"drop-trailing-slash"\|"force-trailing-slash"\|"none", "run_worker_first": bool\|string[]}` |
 | `crons` | string[] | `[]` | 5-field cron expressions, UTC |
+| `classic_weekdays` | boolean | `false` | Number the days of the week 0-7 from Sunday, see [Cron](#cron) |
 
 Binding names must match `^[A-Za-z_$][A-Za-z0-9_$]*$` and be unique within a
 worker across all binding kinds (`ASSETS` is taken when `assets` is set).
@@ -270,7 +271,7 @@ JSON in, JSON out. With `DPPLUS_CONTROL_TOKEN` set, send
 
 ```json
 {
-  "runtime": { "name": "dpplus-workers-runtime", "version": "0.1.0", "node": "v22.24.0",
+  "runtime": { "name": "dpplus-workers-runtime", "version": "0.2.0", "node": "v22.24.0",
                "miniflare": "5.20261217.1", "workerd": "1.20261217.1", "wrangler": "4.177.0",
                "esbuild": "0.28.2", "started_at": "2026-12-25T03:46:33.721Z", "uptime_s": 117, "pid": 1 },
   "manifest": { "path": "/data/manifest.json", "loaded_at": "2026-12-25T03:46:34.771Z",
@@ -397,13 +398,15 @@ object-style (`export default { fetch }`) and class-style
 
 ### Cron
 
-Standard 5 fields (`minute hour day-of-month month day-of-week`), evaluated in
-UTC at each minute boundary. Supported: `*`, lists, ranges, steps, month names
-`JAN-DEC`, day names `SUN-SAT`, day-of-week `0-7` (0 and 7 are Sunday). When
-both day fields are restricted, either may match (classic cron). Not supported:
-Quartz extensions (`L`, `W`, `#`, `?`); an unsupported expression puts that
-worker in `error`. Numeric day-of-week numbering differs between cron dialects,
-so prefer day names for expressions that must also run on Cloudflare. The
+5 fields (`minute hour day-of-month month day-of-week`), evaluated in UTC at
+each minute boundary, with the meaning they have on Cloudflare: `*`, lists,
+ranges, steps, month names `JAN-DEC`, day names `SUN-SAT`, day-of-week `1-7`
+where **1 is Sunday and 7 is Saturday**, `L`, `LW` and `15W` in the day of the
+month, `6L` (last Friday) and `6#2` (second Friday) in the day of the week. When
+both day fields are restricted, either may match. A worker with
+`"classic_weekdays": true` counts `0-7` with Sunday as 0 and 7 instead, as this
+runtime did before 0.2.0. An expression that is not understood puts that worker
+in `error`. The
 handler receives `controller.cron` and `controller.scheduledTime` (the minute
 boundary). A failing handler is logged and reported in `last_scheduled`; it
 never affects the service. Missed minutes (container down) are not replayed.
@@ -423,7 +426,7 @@ requests, dispose every instance (up to 5 s), exit 0.
 ## Measured numbers
 
 Measured in an isolated Docker-in-Docker lab on an x86-64 Linux host, image
-`dpplus/workers-runtime:0.1.0`, container limited to 2 CPUs and 1 GiB:
+`dpplus/workers-runtime:0.2.0`, container limited to 2 CPUs and 1 GiB:
 
 | What | Result |
 | --- | --- |
@@ -453,7 +456,7 @@ Measured in an isolated Docker-in-Docker lab on an x86-64 Linux host, image
   point into the bundled `worker.mjs`.
 - With `nodejs_compat` only the Node APIs `workerd` implements natively are
   available; wrangler's extra polyfills (unenv) are not applied.
-- Cron: no Quartz extensions, no catch-up of missed runs.
+- Cron: no catch-up of missed runs.
 - `/cdn-cgi/*` is not routed to workers.
 - Ports are read at boot only.
 - The control API has no TLS and only an optional bearer token; keep it on loopback.
@@ -468,7 +471,7 @@ Deploys to real Cloudflare with the pinned wrangler. Run it inside the image:
 ```sh
 docker run --rm -e CLOUDFLARE_API_TOKEN -e CLOUDFLARE_ACCOUNT_ID \
   -v /var/lib/dockpanel/plus/workers:/data:ro \
-  dpplus/workers-runtime:0.1.0 node /app/cf-deploy.mjs worker /data/deploy/hello.json
+  dpplus/workers-runtime:0.2.0 node /app/cf-deploy.mjs worker /data/deploy/hello.json
 ```
 
 - `node cf-deploy.mjs worker <spec.json> [--dry-run]`

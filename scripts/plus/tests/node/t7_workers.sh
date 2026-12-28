@@ -36,6 +36,21 @@ R=$(TMO=300 agp /plus/workers/$W "$(body "$V2" '{}')"); has "部署 v2" "$R" '"v
 C=$(web $H /); has "线上是 v2 且 KV 数据保留" "$(cat $WORK/web.out)" '"v":2,"n":4'
 R=$(TMO=300 ag POST /plus/workers/$W/rollback/1); has "回滚" "$R" '"ok":true'; sleep 1
 C=$(web $H /); has "回到 v1 的代码" "$(cat $WORK/web.out)" '"v":1'
+echo "[*] 重名、换语言后回滚、星期算法"
+R=$(TMO=300 agp "/plus/workers/$W?new=1" "$(body 'export default { fetch() { return new Response("other") } }' '{}')"); has "新建时重名被拒" "$R" 409; has "说明原因" "$R" '已经有一个叫'
+C=$(web $H /); has "原来的没有被动" "$(cat $WORK/web.out)" '"v":1'
+R=$(TMO=300 agp /plus/workers/$W "$(body 'const v: number = 5; export default { fetch(): Response { return Response.json({ v }) } }' '{"lang":"ts"}')"); has "改用 TypeScript" "$R" '"version":4'
+has "回滚到 JS 写的版本" "$(TMO=300 ag POST /plus/workers/$W/rollback/3)" '"ok":true'; sleep 1; C=$(web $H /); has "线上是那个版本" "$(cat $WORK/web.out)" '"v":1'
+has "语言跟着版本走" "$(ag GET /plus/workers)" '"lang":"js"'
+has "Cloudflare 没有的星期 0 被拒" "$(agp /plus/workers/$W "$(body "$V1" '{"crons":["0 2 * * 0"]}')")" '1（周日）'
+R=$(TMO=300 agp /plus/workers/$W "$(body "$V1" '{"crons":["0 2 * * 1","0 18 * * 6L","59 23 LW * *","0 9 * * 2#1"]}')"); has "Cloudflare 的写法都能用" "$R" '"state":"running"'
+D=/etc/dockpanel/plus/workers/$W.json; python3 - $D <<'PY'
+import json, sys
+j = json.load(open(sys.argv[1])); del j['classic_weekdays']; j['crons'] = ['0 2 * * 1']; json.dump(j, open(sys.argv[1], 'w'))
+PY
+has "以前建的沿用原来的星期算法" "$(ag GET /plus/workers)" '"classic_weekdays":true'
+has "发布到 Cloudflare 前提醒会差一天" "$(ag POST /plus/workers/$W/cloudflare '{"api_token":"x_invalid_token_for_test","account_id":"0000"}')" '差一天'
+R=$(TMO=300 agp /plus/workers/$W "$(body "$V1" '{}')"); has "恢复" "$R" '"ok":true'
 echo "[6] 校验与 Cloudflare 失败路径"
 has "非法名称被拒" "$(agp /plus/workers/Bad_Name '{"code":"x"}')" '400'
 has "缺少凭据被拒" "$(ag POST /plus/workers/$W/cloudflare '{}')" 'API 令牌'
@@ -44,7 +59,7 @@ R=$(TMO=900 ag POST /plus/workers/$W/cloudflare '{"api_token":"x_invalid_token_f
 has "假令牌得到 Cloudflare 的报错" "$R" '422'; hasnt "报错里没有令牌" "$R" 'x_invalid_token_for_test'
 echo "[7] 运行时重启后数据还在"
 docker restart dpplus-workers >/dev/null; for i in $(seq 30); do sleep 1; web $H / >/dev/null; grep -q '"v":1' $WORK/web.out && break; done
-has "重启后仍可访问且 KV 保留" "$(cat $WORK/web.out)" '"v":1,"n":6'
+has "重启后仍可访问且 KV 保留" "$(python3 -c "import json; d = json.load(open('$WORK/web.out')); print(d['v'], d['n'] > 6)")" "1 True"
 echo "[8] 删除"
 has "删除" "$(ag DELETE /plus/workers/$W)" '"ok":true'; sleep 1
 [ ! -e /etc/nginx/conf.d/dpplus-worker-$W.conf ] && [ ! -e /var/lib/dockpanel/plus/workers/workers/$W ] && [ ! -e /var/lib/dockpanel/plus/workers/state/$W ] && ok "配置、代码、数据已清理" || bad "配置、代码、数据已清理"

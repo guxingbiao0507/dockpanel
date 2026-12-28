@@ -6,15 +6,15 @@ import { useServer } from "../../context/ServerContext";
 import CfDialog from "../CfDialog";
 import { Badge, Btn, Card, Field, Notice, Page, Toggle, errText, inputCls, monoCls, useLoad } from "../ui";
 import ParsedInput from "../ParsedInput";
-import { LINES, WORDS, toLines, toWords, type Shape } from "../listText";
+import { LINES, WORDS, badVars, parseVars, toWords, type Shape } from "../listText";
 
 interface Worker {
   name: string; domains: string[]; code: string; lang: "js" | "ts"; enabled: boolean; compatibility_date: string; compatibility_flags: string[];
-  vars: Record<string, string>; kv: string[]; d1: string[]; r2: string[]; durable_objects: { name: string; class_name: string }[]; crons: string[];
+  vars: Record<string, string>; kv: string[]; d1: string[]; r2: string[]; durable_objects: { name: string; class_name: string }[]; crons: string[]; classic_weekdays: boolean;
   ssl_cert: string; ssl_key: string; force_https: boolean;
 }
 interface Row { worker: Worker; version: number | null; versions: number[]; state: string | null; error: string | null; serving: boolean | null }
-interface Data { runtime: { image: boolean; container: string; ready: boolean; versions?: Record<string, string> }; workers: Row[] }
+interface Data { runtime: { image: boolean; container: string; ready: boolean; outdated?: boolean; versions?: Record<string, string> }; workers: Row[] }
 interface LogLine { ts: string; level: string; msg: string }
 
 const SAMPLE = `export default {
@@ -29,13 +29,12 @@ const SAMPLE = `export default {
   },
 };
 `;
-const blank = (): Worker => ({ name: "", domains: [], code: SAMPLE, lang: "js", enabled: true, compatibility_date: "2026-01-01", compatibility_flags: ["nodejs_compat"], vars: {}, kv: [], d1: [], r2: [], durable_objects: [], crons: [], ssl_cert: "", ssl_key: "", force_https: false });
+const blank = (): Worker => ({ name: "", domains: [], code: SAMPLE, lang: "js", enabled: true, compatibility_date: "2026-01-01", compatibility_flags: ["nodejs_compat"], vars: {}, kv: [], d1: [], r2: [], durable_objects: [], crons: [], classic_weekdays: false, ssl_cert: "", ssl_key: "", force_https: false });
 const OBJECTS: Shape<Worker["durable_objects"]> = {
   format: (v) => v.map((d) => (d.class_name ? `${d.name}:${d.class_name}` : d.name)).join(" "),
   parse: (s) => toWords(s).map((x) => ({ name: x.split(":")[0], class_name: x.split(":")[1] ?? "" })),
 };
 const varsText = (v: Record<string, string>) => Object.entries(v).map(([k, x]) => `${k}=${x}`).join("\n");
-const parseVars = (t: string) => Object.fromEntries(toLines(t).filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1)]));
 
 export default function PlusWorkers() {
   const { activeServerId } = useServer();
@@ -56,9 +55,11 @@ export default function PlusWorkers() {
   const set = (patch: Partial<Worker>) => edit && setEdit({ ...edit, w: { ...edit.w, ...patch } });
   const save = async () => {
     if (!edit) return;
+    const bad = badVars(edit.vars);
+    if (bad.length) { setError(`环境变量第 ${bad.join("、")} 行没有写成 KEY=value，请改好再保存。`); return; }
     const w = { ...edit.w, vars: parseVars(edit.vars) };
     if (!/^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$|^[a-z0-9]$/.test(w.name)) { setError("名称只能用小写字母、数字和连字符。"); return; }
-    if (await act("save", () => longJob(api.put(`/plus/workers/${w.name}`, w)), "已部署并上线。")) setEdit(null);
+    if (await act("save", () => longJob(api.put(`/plus/workers/${w.name}${edit.isNew ? "?new=1" : ""}`, w)), "已部署并上线。")) setEdit(null);
   };
   const showLogs = (name: string) => api.get<{ lines: LogLine[] }>(`/plus/workers/${name}/logs`).then((r) => setLogs({ name, lines: r.lines })).catch((e) => setError(errText(e)));
 
@@ -77,6 +78,11 @@ export default function PlusWorkers() {
         </Card>
       )}
 
+      {rt?.ready && rt.outdated && (
+        <Notice kind="info">Workers 运行时还是旧版本。面板启动后会自动更新它；一直没有更新的话可以手动来，期间脚本会中断几秒。
+          <span className="ml-3"><Btn disabled={busy === "rt"} onClick={() => act("rt", () => longJob(api.post("/plus/workers-runtime/install")), "运行时已更新。")}>{busy === "rt" ? "更新中…" : "更新运行时"}</Btn></span></Notice>
+      )}
+
       {edit && (
         <Card dialog={() => setEdit(null)} title={edit.isNew ? "新建 Worker" : `编辑 · ${edit.w.name}`} actions={<><Btn kind="ghost" onClick={() => setEdit(null)}>取消</Btn><Btn onClick={save} disabled={busy === "save"}>{busy === "save" ? "部署中…" : "保存并部署"}</Btn></>}>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -89,7 +95,7 @@ export default function PlusWorkers() {
           </Field>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Field label="环境变量 / 密钥" hint="每行一个 KEY=value，在脚本里用 env.KEY 读取"><textarea className={monoCls} rows={3} spellCheck={false} value={edit.vars} onChange={(e) => setEdit({ ...edit, vars: e.target.value })} /></Field>
-            <Field label="定时触发（cron，UTC）" hint="每行一个，例如 */5 * * * *"><ParsedInput className={monoCls} rows={3} shape={LINES} value={edit.w.crons} onChange={(v) => set({ crons: v })} /></Field>
+            <Field label="定时触发（cron，UTC）" hint={edit.w.classic_weekdays ? "每行一个。星期沿用旧算法：1 是周一，0 和 7 是周日" : "每行一个，例如 */5 * * * *。星期和 Cloudflare 一致：1 是周日、2 是周一、7 是周六，也可以写 MON"}><ParsedInput className={monoCls} rows={3} shape={LINES} value={edit.w.crons} onChange={(v) => set({ crons: v })} /></Field>
             <Field label="KV 绑定名" hint="空格分隔，例如 CACHE"><ParsedInput className={monoCls} shape={WORDS} value={edit.w.kv} onChange={(v) => set({ kv: v })} /></Field>
             <Field label="D1 数据库绑定名" hint="例如 DB"><ParsedInput className={monoCls} shape={WORDS} value={edit.w.d1} onChange={(v) => set({ d1: v })} /></Field>
             <Field label="R2 存储桶绑定名" hint="例如 BUCKET"><ParsedInput className={monoCls} shape={WORDS} value={edit.w.r2} onChange={(v) => set({ r2: v })} /></Field>
@@ -100,6 +106,7 @@ export default function PlusWorkers() {
           <div className="flex gap-6">
             <Toggle checked={edit.w.enabled} onChange={(v) => set({ enabled: v })} label="启用" />
             <Toggle checked={edit.w.force_https} onChange={(v) => set({ force_https: v })} label="强制跳转到 HTTPS" />
+            {!edit.isNew && list.data?.workers.some((r) => r.worker.name === edit.w.name && r.worker.classic_weekdays) && <Toggle checked={edit.w.classic_weekdays} onChange={(v) => set({ classic_weekdays: v })} label="沿用旧的星期算法（1 是周一）" />}
           </div>
         </Card>
       )}

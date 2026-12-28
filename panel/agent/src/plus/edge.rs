@@ -175,6 +175,33 @@ pub fn backend_addrs() -> std::collections::BTreeSet<String> {
     all().iter().flat_map(|e| e.backends.iter().filter(|b| b.enabled).map(|b| with_port(&b.addr, &e.scheme))).collect()
 }
 
+/// Host names this site's requests go to.
+fn names_in(e: &Edge) -> impl Iterator<Item = String> + '_ {
+    e.backends.iter().filter(|b| b.enabled).filter_map(|b| super::names::host_of(&b.addr))
+}
+
+pub fn names() -> std::collections::BTreeSet<String> {
+    all().iter().flat_map(|e| names_in(e).collect::<Vec<_>>()).collect()
+}
+
+/// The site, and its dead backends, with names replaced by what `at` says they
+/// stand for: nginx is not to look anything up itself (see `names`).
+fn placed(e: &Edge, down: &[String], at: &dyn Fn(&str, u16) -> Vec<String>) -> (Edge, Vec<String>) {
+    let port = if e.scheme == "https" { 443 } else { 80 };
+    let mut out = e.clone();
+    out.backends.clear();
+    let mut dead = Vec::new();
+    for b in &e.backends {
+        for addr in at(&b.addr, port) {
+            if down.contains(&b.addr) {
+                dead.push(addr.clone());
+            }
+            out.backends.push(Backend { addr, ..b.clone() });
+        }
+    }
+    (out, dead)
+}
+
 fn is_pem(s: &str, what: &str) -> bool {
     s.len() < 64 * 1024 && s.contains(&format!("-----BEGIN {what}")) || (what == "PRIVATE KEY" && s.len() < 64 * 1024 && s.contains("PRIVATE KEY-----"))
 }
@@ -270,12 +297,6 @@ fn bind_ip() -> String {
         .unwrap_or_default()
 }
 
-fn listen(port: u16, ssl: bool, ip: &str) -> String {
-    let tail = if ssl { " ssl" } else { "" };
-    let first = if ip.is_empty() { format!("    listen {port}{tail};\n") } else { format!("    listen {ip}:{port}{tail};\n") };
-    format!("{first}    listen [::]:{port}{tail};\n")
-}
-
 /// `files`: the location holds static files only, so a login says nothing about
 /// what is in them.
 fn proxy_block(e: &Edge, minutes: Option<u32>, files: bool, pad: &str) -> String {
@@ -310,7 +331,11 @@ fn proxy_block(e: &Edge, minutes: Option<u32>, files: bool, pad: &str) -> String
     match minutes {
         Some(m) if e.cache.enabled && m > 0 => {
             l(&format!("proxy_cache dpp_edge_{id};"));
-            l(&format!("proxy_cache_key $scheme$host{};", if e.cache.ignore_query { "$uri" } else { "$request_uri" }));
+            // Forced caching does not look at `Vary`, so a compressed answer needs a
+            // place of its own, and the origin may only use what everybody else
+            // who is sent there understands too.
+            let enc = if e.cache.force { format!("#$dpp_enc_{id}") } else { String::new() };
+            l(&format!("proxy_cache_key $scheme$host{}{enc};", if e.cache.ignore_query { "$uri" } else { "$request_uri" }));
             l(&format!("proxy_cache_valid 200 206 301 302 {m}m;"));
             l("proxy_cache_valid 404 1m;");
             l("proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;");
@@ -321,6 +346,7 @@ fn proxy_block(e: &Edge, minutes: Option<u32>, files: bool, pad: &str) -> String
             l(&format!("proxy_cache_bypass {personal};"));
             l(&format!("proxy_no_cache {personal};"));
             if e.cache.force {
+                l(&format!("proxy_set_header Accept-Encoding $dpp_enc_{id};"));
                 l("proxy_ignore_headers Cache-Control Expires Set-Cookie Vary;");
                 l("proxy_hide_header Set-Cookie;");
             }
@@ -371,6 +397,9 @@ pub fn render(e: &Edge, down: &[String], ip: &str) -> String {
         ));
         s.push_str(&super::login_map(&format!("dpp_login_{id}")));
         s.push('\n');
+        if e.cache.force {
+            s.push_str(&format!("map $http_accept_encoding $dpp_enc_{id} {{ default ''; ~*gzip gzip; }}\n"));
+        }
     }
     s.push_str(&format!(
         "log_format dpp_edge_{id} '$time_iso8601\\t$remote_addr\\t$host\\t$request_method\\t$request_uri\\t$status\\t$body_bytes_sent\\t$upstream_cache_status\\t$upstream_addr\\t$request_time';\n"
@@ -378,14 +407,14 @@ pub fn render(e: &Edge, down: &[String], ip: &str) -> String {
     let names = e.domains.join(" ");
     let acme = "    location ^~ /.well-known/acme-challenge/ {\n        root /var/www/acme;\n        try_files $uri =404;\n    }\n";
     if ssl && e.force_https {
-        s.push_str(&format!("server {{\n{}    server_name {names};\n{acme}    location / {{\n        return 301 https://$host$request_uri;\n    }}\n}}\n", listen(80, false, ip)));
+        s.push_str(&format!("server {{\n{}    server_name {names};\n{acme}    location / {{\n        return 301 https://$host$request_uri;\n    }}\n}}\n", super::listen(80, false, ip)));
     }
     s.push_str("server {\n");
     if !(ssl && e.force_https) {
-        s.push_str(&listen(80, false, ip));
+        s.push_str(&super::listen(80, false, ip));
     }
     if ssl {
-        s.push_str(&listen(443, true, ip));
+        s.push_str(&super::listen(443, true, ip));
         s.push_str(&format!("    ssl_certificate {}/{id}.crt;\n    ssl_certificate_key {}/{id}.key;\n", etc_dir(), etc_dir()));
     }
     s.push_str(&format!("    server_name {names};\n    access_log {} dpp_edge_{id};\n    client_max_body_size 1024m;\n", log_file(id)));
@@ -463,7 +492,8 @@ async fn install(e: &Edge) -> Result<(), String> {
     }
     // Without health checks nothing would ever bring a backend back.
     let down = if e.health.enabled { down_list(&e.id) } else { Vec::new() };
-    super::install_nginx(&conf_file(&e.id), &render(e, &down, &bind_ip()), &cert).await
+    let (e, down) = placed(e, &down, &super::names::sockets);
+    super::install_nginx(&conf_file(&e.id), &render(&e, &down, &bind_ip()), &cert).await
 }
 
 // ── Health probe ────────────────────────────────────────────────────────────
@@ -480,10 +510,16 @@ async fn probe_once(e: &Edge, b: &Backend) -> Result<(), String> {
     let host = host.trim_start_matches("*.");
     let addr = with_port(&b.addr, &e.scheme);
     let port = addr.rsplit(':').next().unwrap_or("80");
-    let at: Vec<std::net::SocketAddr> = match tokio::time::timeout(limit, tokio::net::lookup_host(&addr)).await {
-        Err(_) => return Err("超时".into()),
-        Ok(Err(_)) => return Err("域名解析失败".into()),
-        Ok(Ok(l)) => l.collect(),
+    // The very addresses nginx uses; they stay good when a lookup fails.
+    let known: Vec<std::net::SocketAddr> = super::names::sockets(&addr, 80).iter().filter_map(|a| a.parse().ok()).collect();
+    let at: Vec<std::net::SocketAddr> = if !known.is_empty() {
+        known
+    } else {
+        match tokio::time::timeout(limit, tokio::net::lookup_host(&addr)).await {
+            Err(_) => return Err("超时".into()),
+            Ok(Err(_)) => return Err("域名解析失败".into()),
+            Ok(Ok(l)) => l.collect(),
+        }
     };
     let client = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
@@ -623,6 +659,25 @@ pub async fn refresh() {
     }
 }
 
+/// Whether the probe knows enough about a site for its file to be written again.
+fn judged(id: &str) -> bool {
+    probes().lock().map(|p| p.contains_key(id)).unwrap_or(false) && !undecided(id)
+}
+
+/// Put the current addresses of the backends' names into the files. Returns what
+/// went wrong.
+pub async fn follow() -> Vec<String> {
+    let mut wrong = Vec::new();
+    for e in all().iter().filter(|e| names_in(e).next().is_some()) {
+        let _guard = crate::site_lock::lock_site("dpplus-edge").await;
+        let Some(now) = load(&e.id).filter(|n| !n.health.enabled || judged(&n.id)) else { continue };
+        if let Err(x) = install(&now).await {
+            wrong.push(format!("{}: {x}", e.name));
+        }
+    }
+    wrong
+}
+
 // ── Cache purge and statistics ──────────────────────────────────────────────
 
 /// Remove cached responses whose key starts with one of `prefixes`
@@ -695,27 +750,74 @@ fn dir_size(dir: &std::path::Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// How much a site has in its cache, not older than a minute. Counting walks
+/// every file, so it runs once at a time and off the threads that answer
+/// requests; what takes longer than a moment is told next time.
+async fn cache_bytes(e: &Edge) -> Option<u64> {
+    type Sizes = HashMap<String, (std::time::Instant, Option<u64>, bool)>;
+    static SIZES: OnceLock<Mutex<Sizes>> = OnceLock::new();
+    let sizes = || SIZES.get_or_init(|| Mutex::new(HashMap::new())).lock().ok();
+    if !e.cache.enabled {
+        return Some(0);
+    }
+    let id = e.id.clone();
+    let last = {
+        let mut s = sizes()?;
+        let (at, last, busy) = s.get(&id).copied().unwrap_or((std::time::Instant::now(), None, false));
+        if busy || (last.is_some() && at.elapsed().as_secs() < 60) {
+            return last;
+        }
+        s.insert(id.clone(), (at, last, true));
+        last
+    };
+    let count = tokio::spawn(async move {
+        let dir = cache_dir(&id);
+        let n = tokio::task::spawn_blocking(move || dir_size(std::path::Path::new(&dir))).await.ok();
+        if let Some(mut s) = sizes() {
+            s.insert(id, (std::time::Instant::now(), n, false));
+        }
+        n
+    });
+    match tokio::time::timeout(std::time::Duration::from_secs(3), count).await {
+        Ok(n) => n.ok().flatten(),
+        Err(_) => last,
+    }
+}
+
 // ── HTTP API ────────────────────────────────────────────────────────────────
 
-fn status_of(e: &Edge) -> serde_json::Value {
+fn status_of(e: &Edge, cache_bytes: Option<u64>) -> serde_json::Value {
     let health = probes().lock().ok().and_then(|p| p.get(&e.id).cloned()).unwrap_or_default();
     serde_json::json!({
         "id": e.id, "name": e.name, "kind": e.kind, "domains": e.domains,
         "installed": std::path::Path::new(&conf_file(&e.id)).exists(),
         "rev": e.rev,
         "health": health,
-        "cache_bytes": if e.cache.enabled { dir_size(std::path::Path::new(&cache_dir(&e.id))) } else { 0 },
+        "cache_bytes": cache_bytes,
     })
 }
 
-async fn list() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "edges": all().iter().map(status_of).collect::<Vec<_>>() }))
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ListQuery {
+    /// Without the size of the caches; the panel asks like this every minute.
+    brief: Option<u8>,
+}
+
+async fn list(axum::extract::Query(q): axum::extract::Query<ListQuery>) -> Json<serde_json::Value> {
+    let mut out = Vec::new();
+    for e in all() {
+        let bytes = if q.brief.is_some() { None } else { cache_bytes(&e).await };
+        out.push(status_of(&e, bytes));
+    }
+    Json(serde_json::json!({ "edges": out }))
 }
 
 async fn upsert(Path(id): Path<String>, Json(mut e): Json<Edge>) -> Result<Json<serde_json::Value>, ApiErr> {
     e.id = id;
     e.domains = e.domains.iter().map(|d| d.trim().to_ascii_lowercase()).filter(|d| !d.is_empty()).collect();
     validate(&e).map_err(|x| err(StatusCode::BAD_REQUEST, &x))?;
+    super::names::learn(names_in(&e).collect()).await;
     // Held until the definition is saved, so that a health round in between does
     // not put the previous one back.
     let _guard = crate::site_lock::lock_site("dpplus-edge").await;
@@ -724,7 +826,7 @@ async fn upsert(Path(id): Path<String>, Json(mut e): Json<Edge>) -> Result<Json<
     super::write_atomic(&def_file(&e.id), body.as_bytes(), 0o600).map_err(|x| err(StatusCode::UNPROCESSABLE_ENTITY, &x))?;
     // Caching may just have been switched off.
     super::caches::sweep_soon();
-    Ok(Json(serde_json::json!({ "ok": true, "status": status_of(&e) })))
+    Ok(Json(serde_json::json!({ "ok": true, "status": status_of(&e, None) })))
 }
 
 async fn remove(Path(id): Path<String>) -> Result<Json<serde_json::Value>, ApiErr> {
@@ -781,7 +883,7 @@ async fn stats_route(Path(id): Path<String>) -> Result<Json<serde_json::Value>, 
     let e = (valid_id(&id)).then(|| load(&id)).flatten().ok_or_else(|| err(StatusCode::NOT_FOUND, "此节点上没有这个站点"))?;
     let id2 = e.id.clone();
     let s = tokio::task::spawn_blocking(move || stats(&id2)).await.unwrap_or_default();
-    Ok(Json(serde_json::json!({ "stats": s, "status": status_of(&e) })))
+    Ok(Json(serde_json::json!({ "stats": s, "status": status_of(&e, cache_bytes(&e).await) })))
 }
 
 pub fn router() -> Router<AppState> {
@@ -867,6 +969,32 @@ mod tests {
             // Pictures are the same for everybody, pages are not.
             assert_eq!(b.contains("$dpp_login_"), b.starts_with("/ {"), "{b}");
         }
+    }
+
+    #[test]
+    fn nginx_is_given_addresses_and_never_names() {
+        let mut e = sample();
+        e.scheme = "https".into();
+        e.backends[1].addr = "origin.example.com".into();
+        let at = |a: &str, port: u16| if a.starts_with("origin") { vec![format!("192.0.2.7:{port}"), format!("[2001:db8::7]:{port}")] } else { vec![a.to_string()] };
+        let (p, dead) = placed(&e, &["origin.example.com".to_string()], &at);
+        let c = render(&p, &dead, "");
+        assert!(!c.contains("server origin."), "{c}");
+        assert!(c.contains("server 192.0.2.7:443 weight=1 max_fails=3 fail_timeout=10s down;") && c.contains("server [2001:db8::7]:443 weight=1 max_fails=3 fail_timeout=10s down;"));
+        assert!(c.contains("server 10.0.0.2:8080 weight=3 max_fails=3 fail_timeout=10s;"));
+        assert_eq!(names_in(&e).collect::<Vec<_>>(), ["origin.example.com"]);
+    }
+
+    #[test]
+    fn a_forced_cache_keeps_compressed_answers_apart() {
+        let mut e = sample();
+        e.cache = Cache { enabled: true, default_minutes: 10, force: true, ..Default::default() };
+        let c = render(&e, &[], "");
+        crate::plus::ngx::scan(&c).expect("balanced");
+        assert!(c.contains("proxy_cache_key $scheme$host$request_uri#$dpp_enc_edge000001;") && c.contains("proxy_set_header Accept-Encoding $dpp_enc_edge000001;"));
+        e.cache.force = false;
+        let c = render(&e, &[], "");
+        assert!(c.contains("proxy_cache_key $scheme$host$request_uri;") && !c.contains("dpp_enc"));
     }
 
     #[test]

@@ -105,6 +105,42 @@ fn held(node: &Value, id: &str, config: &Value) -> Held {
     }
 }
 
+/// What a node said to a definition it did not accept: fingerprint, reason, when.
+/// Asking again every minute changes nothing, and the page has to say why.
+static REFUSED: std::sync::Mutex<std::collections::BTreeMap<(String, Uuid), (String, String, std::time::Instant)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// What it was refused for may have gone by itself, such as a name that did not resolve.
+const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Remember, or forget, a node's verdict on a definition.
+fn verdict(id: &str, sid: Uuid, config: &Value, refusal: Option<&ApiError>) {
+    let Ok(mut r) = REFUSED.lock() else { return };
+    match refusal {
+        Some(e) if is_refusal(e) => {
+            r.insert((id.to_string(), sid), (rev_of(config), why_of(e), std::time::Instant::now()));
+        }
+        // Not reached: that says nothing about the definition.
+        Some(_) => {}
+        None => {
+            r.remove(&(id.to_string(), sid));
+        }
+    }
+}
+
+/// Why a node does not have this very definition, and whether to leave it alone for now.
+fn refused(id: &str, sid: Uuid, config: &Value) -> Option<(String, bool)> {
+    let r = REFUSED.lock().ok()?;
+    let (rev, why, at) = r.get(&(id.to_string(), sid))?;
+    (*rev == rev_of(config)).then(|| (why.clone(), at.elapsed() < ASK_AGAIN))
+}
+
+fn is_refusal(e: &ApiError) -> bool {
+    e.0 == StatusCode::BAD_REQUEST || e.0 == StatusCode::UNPROCESSABLE_ENTITY
+}
+
+fn why_of(e: &ApiError) -> String {
+    e.1 .0.get("error").and_then(|m| m.as_str()).unwrap_or("未知错误").to_string()
+}
+
 /// Take a site off a node, or remember that it is still owed.
 async fn withdraw(state: &AppState, id: &str, name: &str, sid: Uuid) -> bool {
     let gone = match state.agents.for_server(sid).await {
@@ -132,15 +168,20 @@ pub async fn reconcile(db: &sqlx::PgPool, agents: &crate::services::agent::Agent
     for m in agents.online_fleet().await {
         let mine: Vec<&Row> = rows.iter().filter(|r| r.server_ids.contains(&m.id)).collect();
         if !mine.is_empty() {
-            let Ok(node) = m.agent.get("/plus/edge").await else { continue };
+            let Ok(node) = m.agent.get("/plus/edge?brief=1").await else { continue };
             for r in mine.iter().filter(|r| held(&node, &r.id, &r.config) != Held::Current) {
                 let _one = CHANGING.lock().await;
                 // As it is now, not as it was when this pass began.
                 let now: Option<(Value,)> = sqlx::query_as("SELECT config FROM plus_edge_sites WHERE id = $1 AND $2 = ANY(server_ids)").bind(&r.id).bind(m.id).fetch_optional(db).await.unwrap_or(None);
                 let Some((config,)) = now else { continue };
-                match m.agent.put(&format!("/plus/edge/{}", r.id), stamped(&config)).await {
+                if refused(&r.id, m.id, &config).is_some_and(|(_, wait)| wait) {
+                    continue;
+                }
+                let res = m.agent.put(&format!("/plus/edge/{}", r.id), stamped(&config)).await.map_err(|e| pass("Edge", e));
+                verdict(&r.id, m.id, &config, res.as_ref().err());
+                match res {
                     Ok(_) => tracing::info!("plus: edge site {} brought up to date on {}", r.name, m.name),
-                    Err(e) => tracing::warn!("plus: edge site {} is out of date on {} and could not be pushed: {e}", r.name, m.name),
+                    Err(e) => tracing::warn!("plus: edge site {} is out of date on {} and could not be pushed: {}", r.name, m.name, why_of(&e)),
                 }
             }
         }
@@ -285,7 +326,7 @@ async fn row(state: &AppState, claims: &Claims, id: &str) -> Result<Row, ApiErro
 }
 
 fn why(e: ApiError) -> String {
-    e.1 .0.get("error").and_then(|m| m.as_str()).unwrap_or("未知错误").to_string()
+    why_of(&e)
 }
 
 async fn list(State(state): State<AppState>, AdminUser(claims): AdminUser) -> R {
@@ -314,6 +355,10 @@ async fn list(State(state): State<AppState>, AdminUser(claims): AdminUser) -> R 
                         let st = v["edges"].as_array().and_then(|a| a.iter().find(|e| e["id"] == r.id.as_str())).cloned();
                         let error = match held(v, &r.id, &r.config) {
                             Held::Current => Value::Null,
+                            _ if refused(&r.id, *sid, &r.config).is_some() => {
+                                let (why, _) = refused(&r.id, *sid, &r.config).unwrap_or_default();
+                                json!(format!("这个节点不接受当前配置，还没有生效（每 10 分钟再试一次，改好后保存会立即重试）：{why}"))
+                            }
                             Held::Old => json!("节点上还是旧配置，面板会在一两分钟内自动重新下发"),
                             Held::Missing => json!("节点上没有这份配置，面板会在一两分钟内自动重新下发"),
                         };
@@ -359,6 +404,7 @@ async fn save(state: &AppState, claims: &Claims, id: &str, body: SaveBody, previ
             Ok(a) => a.put(&format!("/plus/edge/{id}"), stamped(&body.config)).await.map_err(|e| pass("Edge", e)),
             Err(e) => Err(err(StatusCode::BAD_GATEWAY, &format!("节点不可达：{e}"))),
         };
+        verdict(id, *sid, &body.config, res.as_ref().err());
         match res {
             Ok(_) => {
                 any_ok = true;
@@ -366,7 +412,7 @@ async fn save(state: &AppState, claims: &Claims, id: &str, body: SaveBody, previ
             }
             Err(e) => {
                 // A refusal of the definition itself is the same on every node.
-                if i == 0 && !any_ok && (e.0 == StatusCode::BAD_REQUEST || e.0 == StatusCode::UNPROCESSABLE_ENTITY) {
+                if i == 0 && !any_ok && is_refusal(&e) {
                     return Err(e);
                 }
                 results.push(json!({ "server_id": sid, "ok": false, "error": why(e) }));
@@ -490,6 +536,19 @@ mod tests {
         let got = to_trust(&[(Some("203.0.113.1".into()), None), (Some("edge.example.com".into()), said(&["10.0.0.5"]))], &now);
         assert_eq!(got, [ip("203.0.113.1"), ip("10.0.0.5"), ip("10.0.0.9")].into_iter().collect());
         assert!(to_trust(&[], &now).is_empty(), "no edge nodes, nobody to trust");
+    }
+
+    #[test]
+    fn a_refused_definition_is_left_alone_until_it_changes() {
+        let (id, sid) = ("refused-test", Uuid::new_v4());
+        let (a, b) = (json!({ "name": "a" }), json!({ "name": "b" }));
+        verdict(id, sid, &a, Some(&err(StatusCode::BAD_GATEWAY, "节点不可达")));
+        assert!(refused(id, sid, &a).is_none(), "not being reached is no refusal");
+        verdict(id, sid, &a, Some(&err(StatusCode::UNPROCESSABLE_ENTITY, "host not found")));
+        assert_eq!(refused(id, sid, &a), Some(("host not found".into(), true)));
+        assert!(refused(id, sid, &b).is_none() && refused(id, Uuid::new_v4(), &a).is_none());
+        verdict(id, sid, &a, None);
+        assert!(refused(id, sid, &a).is_none());
     }
 
     #[test]

@@ -68,6 +68,52 @@ st $U/x.jpg >/dev/null; has "图片不受登录状态影响" "$(st -b 'PHPSESSID
 D2=/var/lib/dockpanel/plus/cache/edge_$CDN; [ -d $D2 ] && ok "缓存目录在用" || bad "缓存目录在用"
 agp /plus/edge/$CDN "{\"name\":\"实验CDN\",\"kind\":\"cdn\",\"domains\":[\"$C\"],\"backends\":[{\"addr\":\"127.0.0.1:18801\"}],\"health\":{\"enabled\":false}}" >/dev/null
 
+echo "[*] 强制缓存与压缩、HTTP/2"
+python3 - <<'PY' >/dev/null 2>&1 &
+import gzip, http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        b = b'plain text ' * 60; z = 'gzip' in (self.headers.get('Accept-Encoding') or '')
+        if z: b = gzip.compress(b)
+        self.send_response(200); self.send_header('Vary', 'Accept-Encoding, Cookie'); self.send_header('Cache-Control', 'private')
+        if z: self.send_header('Content-Encoding', 'gzip')
+        self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
+http.server.ThreadingHTTPServer(('127.0.0.1', 18804), H).serve_forever()
+PY
+PZ=$!; sleep 1; F=labedge0006; FD=force.dockpanel.test
+R=$(agp /plus/edge/$F "$(python3 - $W $FD <<'PY'
+import json, sys
+c, k = (open(sys.argv[1] + f).read() for f in ('/c.pem', '/k.pem'))
+print(json.dumps({"name": "强制缓存", "kind": "cdn", "domains": [sys.argv[2]], "backends": [{"addr": "localhost:18804"}], "ssl_cert": c, "ssl_key": k, "health": {"enabled": False}, "cache": {"enabled": True, "default_minutes": 10, "force": True}}))
+PY
+)"); has "建强制缓存站点" "$R" '"ok":true'
+z() { curl -s -m 5 -o $W/z.out -D - "$@" -H "Host: $FD" $U/z | tr -d '\r'; }
+z -H 'Accept-Encoding: gzip, br' >/dev/null; has "支持压缩的访客命中压缩版" "$(z -H 'Accept-Encoding: gzip')" 'Content-Encoding: gzip'
+O=$(z); hasnt "不支持压缩的访客拿到原文" "$O" 'Content-Encoding'; has "内容可读" "$(head -c 40 $W/z.out | tr -d '\0')" 'plain text'; has "同样会缓存" "$(z)" 'X-Cache-Status: HIT'
+has "按 URL 清除时两份一起清" "$(ag POST /plus/edge/$F/purge "{\"urls\":[\"http://$FD/z\"]}")" '"removed":2'
+if nginx -V 2>&1 | grep -q http_v2_module; then has "HTTPS 用上了 HTTP/2" "$(curl -sk -m 5 -o /dev/null -w 'v=%{http_version}' --http2 --resolve $FD:443:$IP https://$FD/z)" 'v=2'; fi
+has "面板的定时查询不数缓存" "$(ag GET '/plus/edge?brief=1')" '"cache_bytes":null'; hasnt "页面查询时给出大小" "$(ag GET /plus/edge)" '"cache_bytes":null'
+
+echo "[*] 后端是域名"
+GONE=gone$RANDOM$RANDOM.invalid   # 每次换一个：地址表会记住上次的
+FC=/etc/nginx/conf.d/dpplus-edge-$F.conf; has "nginx 只拿到地址" "$(cat $FC)" 'server 127.0.0.1:18804 '; hasnt "没有域名" "$(cat $FC)" 'server localhost'
+has "解析不了的后端不接受" "$(ag PUT /plus/edge/labedge0007 '{"name":"x","domains":["gone.dockpanel.test"],"backends":[{"addr":"'$GONE':18804"}],"health":{"enabled":false}}')" 'host not found'
+# 地址变了、重启时解析不了：用代理程序自己记下的地址来模拟
+NF=/var/lib/dockpanel/plus/names.json; systemctl stop dockpanel-agent; cp $NF $W/names.json
+python3 - $NF $GONE <<'PY'
+import json, sys, time
+now = int(time.time()); j = json.load(open(sys.argv[1])); j['localhost'] = {'127.0.0.9': 1}; j[sys.argv[2]] = {'127.0.0.1': now}; j['far.invalid'] = {'192.0.2.1': now}; json.dump(j, open(sys.argv[1], 'w'))
+PY
+sed -i 's/server 127.0.0.1:18804 /server 127.0.0.9:18804 /' $FC; systemctl start dockpanel-agent
+for i in $(seq 1 40); do sleep 1; grep -q 'server 127.0.0.1:18804 ' $FC && break; done
+has "地址变了会自动跟上" "$(cat $FC)" 'server 127.0.0.1:18804 '; hasnt "旧地址不再使用" "$(cat $FC)" '127.0.0.9'
+R=$(agp /plus/edge/labedge0007 '{"name":"x","domains":["gone.dockpanel.test"],"backends":[{"addr":"'$GONE':18804"}],"health":{"enabled":true,"interval_secs":2,"fails":1}}'); has "一时解析不了时用上次的地址" "$R" '"ok":true'
+sleep 5; [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' -H 'Host: gone.dockpanel.test' $U/)" = 200 ] && ok "照常服务，健康检查也不误判" || bad "照常服务，健康检查也不误判"; hasnt "没有被摘除" "$(cat /etc/nginx/conf.d/dpplus-edge-labedge0007.conf)" ' down;'
+agp /plus/edge/labedge0008 '{"name":"y","domains":["far.dockpanel.test"],"backends":[{"addr":"far.invalid:80"}],"health":{"enabled":false}}' >/dev/null
+has "解析不了时仍说得出从哪个地址去源站" "$(ag GET /plus/realip | grep -o '"sources":[^]]*')" "\"$IP\""; ag DELETE /plus/edge/labedge0008 >/dev/null
+nginx -t 2>/dev/null && ok "nginx 健康（域名后端）" || bad "nginx 健康（域名后端）"
+ag DELETE /plus/edge/labedge0007 >/dev/null; ag DELETE /plus/edge/$F >/dev/null; kill $PZ
+
 echo "[4] 经自己的节点访问时的访客地址"
 S=lab.dockpanel.test; from() { curl -s -m 5 -o /dev/null -w '%{http_code}' --interface $1 -H "Host: $2" "${@:3}" $U/; }
 agp /plus/vhost/$S '{"waf":{"enabled":true,"ip_black":["127.0.0.2"]}}' >/dev/null

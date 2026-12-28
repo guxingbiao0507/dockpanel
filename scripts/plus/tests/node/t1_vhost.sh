@@ -54,6 +54,22 @@ done
 PX=/var/lib/dockpanel/plus/cache/px_php83_dockpanel_test; [ -d $PX ] && ok "缓存目录已建立" || bad "缓存目录已建立"
 C=$(web $D /index.php/x); has "代理与 PHP 并存" "$(cat $WORK/web.out)" 'PI=/x'
 
+python3 - <<'PY' >/dev/null 2>&1 &
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == '/app/go': self.send_response(302); self.send_header('Location', 'http://localhost:18809/app/next'); self.end_headers(); return
+        b = f"PATH={self.path} HOST={self.headers['Host']}".encode(); self.send_response(200); self.end_headers(); self.wfile.write(b)
+http.server.ThreadingHTTPServer(('127.0.0.1', 18809), H).serve_forever()
+PY
+PH=$!; sleep 1
+R=$(agp /plus/vhost/$D '{"proxies":[{"path":"^~ /named/","target":"http://localhost:18809/app/","host":"$proxy_host"},{"path":"^~ /app/","target":"http://localhost:18809"}]}'); has "目标是域名的代理" "$R" '"ok":true'
+hasnt "nginx 配置里没有要它自己解析的域名" "$(grep -E '^\s*(proxy_pass|upstream)' $CONF)" 'localhost;'; has "写的是地址" "$(cat $CONF)" 'server 127.0.0.1:18809;'
+C=$(web $D /named/x); has "路径和 Host 与原来一样" "$(cat $WORK/web.out)" 'PATH=/app/x HOST=localhost:18809'
+has "跳转地址改写成本站路径" "$(curl -s -o /dev/null -D - -H "Host: $D" http://$IP/named/go | tr -d '\r')" "Location: http://$D/named/next"
+has "不带路径的目标也改写" "$(curl -s -o /dev/null -D - -H "Host: $D" http://$IP/app/go | tr -d '\r')" "Location: http://$D/app/next"
+has "解析不了的目标不接受" "$(agp /plus/vhost/$D '{"proxies":[{"path":"/x/","target":"http://no-such-host.invalid/"}]}')" 'host not found'; kill $PH
+
 echo "[5] 防火墙"
 BODY=$(python3 - <<'P'
 import json

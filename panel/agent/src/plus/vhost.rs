@@ -513,15 +513,34 @@ fn render_proxies(domain: &str, cfg: &VhostPlus, p: &mut Parts) {
         ));
         p.http.push(super::login_map(&format!("dpp_login_{s}")));
     }
-    for r in active {
-        let Ok((scheme, authority, _)) = split_target(&r.target) else { continue };
+    for (i, r) in active.into_iter().enumerate() {
+        let Ok((scheme, authority, rest)) = split_target(&r.target) else { continue };
         let path = r.path.split_whitespace().collect::<Vec<_>>().join(" ");
-        let host = if r.host.is_empty() { "$host" } else { r.host.as_str() };
+        let mut host = if r.host.is_empty() { "$host" } else { r.host.as_str() };
+        // A name is replaced by its addresses, see `names`.
+        let to = super::names::sockets(authority, if scheme == "https" { 443 } else { 80 });
+        let named = to != [authority];
+        if named {
+            let servers: Vec<String> = to.iter().map(|a| format!("server {a};")).collect();
+            p.http.push(format!("upstream dpp_up_{s}_{i} {{ {} }} # {authority}", servers.join(" ")));
+            if host == "$proxy_host" {
+                host = authority;
+            }
+        }
         if !r.name.is_empty() {
             p.head.push(format!("    # {}", r.name.replace(['\n', '\r'], " ")));
         }
         p.head.push(format!("    location {path} {{"));
-        p.head.push(format!("        proxy_pass {};", r.target));
+        if named {
+            p.head.push(format!("        proxy_pass {scheme}://dpp_up_{s}_{i}{rest};"));
+            // What nginx does by itself when the target's name is in `proxy_pass`.
+            if !r.extra.contains("proxy_redirect") {
+                let loc = path.split(' ').next_back().unwrap_or("/");
+                p.head.push(if rest.is_empty() { format!("        proxy_redirect {scheme}://{authority}/ /;") } else { format!("        proxy_redirect {} {loc};", r.target) });
+            }
+        } else {
+            p.head.push(format!("        proxy_pass {};", r.target));
+        }
         p.head.push("        proxy_http_version 1.1;".into());
         p.head.push(format!("        proxy_set_header Host {host};"));
         p.head.push("        proxy_set_header X-Real-IP $remote_addr;".into());
@@ -887,19 +906,51 @@ pub async fn apply(domain: &str, cfg: &VhostPlus) -> Result<(), String> {
     Ok(())
 }
 
-/// Bring vhosts with a proxy cache up to what this version renders.
-pub async fn refresh() {
-    let names: Vec<String> = std::fs::read_dir(std::path::Path::new(&cfg_path("x")).parent().unwrap_or(std::path::Path::new("/nonexistent")))
-        .map(|rd| rd.flatten().filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".json").map(str::to_string)).collect())
-        .unwrap_or_default();
-    for domain in names.iter().filter(|d| is_valid_domain(d)) {
-        let Some(cfg) = load(domain).filter(|c| c.proxies.iter().any(|p| p.enabled && p.cache_minutes > 0)) else { continue };
-        if upstream::vhost_target(domain).is_live() {
-            if let Err(e) = apply(domain, &cfg).await {
-                tracing::warn!("plus: could not refresh the vhost of {domain}: {e}");
+/// Held from putting settings in place until they are saved, so that nothing in
+/// between renders the previous ones again.
+static CHANGING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn configured() -> Vec<String> {
+    std::fs::read_dir(cfg_dir())
+        .map(|rd| rd.flatten().filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".json").map(str::to_string)).filter(|d| is_valid_domain(d)).collect())
+        .unwrap_or_default()
+}
+
+/// Render the live vhosts whose settings are among `which` again. Returns what
+/// went wrong.
+async fn again(which: impl Fn(&VhostPlus) -> bool) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for domain in configured() {
+        let _changing = CHANGING.lock().await;
+        let Some(cfg) = load(&domain).filter(&which) else { continue };
+        if upstream::vhost_target(&domain).is_live() {
+            if let Err(e) = apply(&domain, &cfg).await {
+                wrong.push(format!("{domain}: {e}"));
             }
         }
     }
+    wrong
+}
+
+/// Bring vhosts with a proxy cache up to what this version renders.
+pub async fn refresh() {
+    for e in again(|c| c.proxies.iter().any(|p| p.enabled && p.cache_minutes > 0)).await {
+        tracing::warn!("plus: could not refresh a vhost: {e}");
+    }
+}
+
+fn names_in(cfg: &VhostPlus) -> impl Iterator<Item = String> + '_ {
+    cfg.proxies.iter().filter(|p| p.enabled).filter_map(|p| super::names::host_of(split_target(&p.target).ok()?.1))
+}
+
+/// Host names the reverse proxies pass requests to.
+pub fn names() -> std::collections::BTreeSet<String> {
+    configured().iter().filter_map(|d| load(d)).flat_map(|c| names_in(&c).collect::<Vec<_>>()).collect()
+}
+
+/// Put the current addresses of those names into the vhosts.
+pub async fn follow() -> Vec<String> {
+    again(|c| names_in(c).next().is_some()).await
 }
 
 /// Whether nginx refuses PHP under wp-content/uploads on this site, by the rule
@@ -915,12 +966,14 @@ pub fn uploads_locked(domain: &str) -> bool {
 
 /// Turn that rule on, leaving every other setting of the site as it is.
 pub async fn lock_uploads(domain: &str) -> Result<(), String> {
+    let _changing = CHANGING.lock().await;
     let mut cfg = match load(domain) {
         Some(c) => c,
         None if std::path::Path::new(&cfg_path(domain)).exists() => return Err("站点的 Plus 设置文件损坏，没有做任何改动".into()),
         None => VhostPlus::default(),
     };
     cfg.uploads_no_php = true;
+    super::names::learn(names_in(&cfg).collect()).await;
     apply(domain, &cfg).await?;
     save(domain, &cfg)
 }
@@ -1023,6 +1076,8 @@ async fn put_vhost(
             return Err(err(StatusCode::UNPROCESSABLE_ENTITY, &e));
         }
     }
+    super::names::learn(names_in(&cfg).collect()).await;
+    let _changing = CHANGING.lock().await;
     if let Err(e) = apply(&domain, &cfg).await {
         // Leave the pools as they were before this request.
         if !cfg.php_version.is_empty() {

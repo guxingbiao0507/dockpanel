@@ -52,6 +52,21 @@ printf '/a.css\n  X-A: 1\n/a.css\n  X-B: 2\n' > $W/v4/_headers; mkzip $W/v4 $W/v
 has "nginx 不接受的 _headers 不挡发布" "$R" '"ok":true'; has "并说明没有生效和原因" "$R" '_headers 整个没有生效'; has "原因来自 nginx" "$R" 'duplicate location'
 C=$(web $H /from); has "没问题的 _redirects 照常生效" "$C" 301
 has "切换版本时也说明" "$(ag POST /plus/pages/$P/rollback/4)" '"warning":"_redirects 里有'
+echo "[*] 全站的头、中文文件名、构建环境"
+mkdir -p $W/v6/assets; echo '<h1>V6</h1>' > $W/v6/index.html; echo x > $W/v6/assets/a.txt; echo cn > $W/v6/XXXX.txt; echo u8 > $W/v6/说明.txt
+printf '/*\n  X-Frame-Options: DENY\n  X-All: 1\n/assets/*\n  X-B: 1\n  X-All: 2\n' > $W/v6/_headers; mkzip $W/v6 $W/v6.zip sixth
+python3 - $W/v6.zip <<'PY'
+import base64, json, sys
+# Windows 自带的压缩：文件名是 GBK，没有 UTF-8 标记
+b = open(sys.argv[1], 'rb').read().replace(b'XXXX.txt', '中文'.encode('gbk') + b'.txt')
+json.dump({"zip_b64": base64.b64encode(b).decode()}, open(sys.argv[1] + '.json', 'w'))
+PY
+R=$(dep $W/v6.zip.json); has "发布成功" "$R" '"ok":true'
+O=$(cc /assets/a.txt); has "分路径后全站的头还在" "$O" 'X-Frame-Options: DENY'; has "自己的头也在" "$O" 'X-B: 1'; has "同名的以路径自己的为准" "$O" 'X-All: 2'; hasnt "不会出现两份" "$O" 'X-All: 1'
+C=$(web $H /%E4%B8%AD%E6%96%87.txt); has "GBK 文件名" "$C" 200; C=$(web $H /%E8%AF%B4%E6%98%8E.txt); has "UTF-8 文件名" "$C" 200
+python3 -m http.server 18815 --bind 127.0.0.1 --directory $W >/dev/null 2>&1 & PB=$!; sleep 1
+agp /plus/pages/$P "{\"name\":\"实验站点\",\"domains\":[\"$H\"],\"output_dir\":\"out\",\"build_command\":\"mkdir -p out && node -e \\\"const f=require('fs'),s=require('net').connect(18815,'127.0.0.1');const w=t=>{f.writeFileSync('out/index.html',t);process.exit()};s.on('connect',()=>w('REACHED'));s.on('error',()=>w('ISOLATED'))\\\"\"}" >/dev/null
+R=$(dep $W/v2.zip.json); has "构建成功" "$R" '"ok":true'; C=$(web $H /); has "构建时连不上本机的服务" "$(cat $WORK/web.out)" ISOLATED; kill $PB
 echo "[4] 恶意 zip（路径穿越）"
 python3 - "$W" <<'PY'
 import zipfile, base64, json, sys

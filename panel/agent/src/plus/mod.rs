@@ -14,6 +14,7 @@ pub mod guard;
 pub mod dbconf;
 pub mod offsite;
 pub mod own;
+pub mod names;
 pub mod ngx;
 pub mod pages;
 pub mod php;
@@ -33,6 +34,8 @@ use crate::routes::AppState;
 pub const VERSION: &str = "0.1.0";
 pub const ETC: &str = "/etc/dockpanel/plus";
 pub const VAR: &str = "/var/lib/dockpanel/plus";
+/// What scheduled tasks and guarded processes print.
+pub const LOGS: &str = "/var/log/dpplus";
 
 /// How long a MySQL dump may take to load. Upstream's ten minutes is less than a
 /// large shop needs when it is moved over.
@@ -189,6 +192,12 @@ pub async fn install_nginx(conf: &str, text: &str, cert: &CertPair) -> Result<()
     Ok(())
 }
 
+/// A directory only root can enter.
+pub fn private_dir(path: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+}
+
 /// The last `max` bytes of a file as text, starting at a line boundary.
 pub fn tail_file(path: &str, max: u64) -> String {
     let Ok(mut f) = std::fs::File::open(path) else { return String::new() };
@@ -215,6 +224,53 @@ pub fn login_map(var: &str) -> String {
     format!(
         "map \"$uri|$http_cookie\" ${var} {{ default 0; \"~*^[^|]*\\.(?:css|js|mjs|map|png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|webm)\\|\" 0; \"~*[|;] *[^=;|]*(?:sess|sid|login|logged|auth|token|jwt|remember)[^=;]*=\" 1; }}"
     )
+}
+
+/// How this host's nginx is told to speak HTTP/2.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Http2 {
+    No,
+    /// `listen … http2`, before 1.25.1.
+    Listen,
+    /// `http2 on;`
+    Directive,
+}
+
+/// Read from the output of `nginx -V`.
+fn http2_of(v: &str) -> Http2 {
+    if !v.contains("--with-http_v2_module") {
+        return Http2::No;
+    }
+    let text = v.split("nginx/").nth(1).and_then(|r| r.split(|c: char| !(c.is_ascii_digit() || c == '.')).next()).unwrap_or("");
+    let n: Vec<u32> = text.split('.').filter_map(|x| x.parse().ok()).collect();
+    if n.as_slice() >= [1, 25, 1].as_slice() { Http2::Directive } else { Http2::Listen }
+}
+
+fn http2() -> Http2 {
+    static H: std::sync::OnceLock<Http2> = std::sync::OnceLock::new();
+    *H.get_or_init(|| {
+        if cfg!(test) {
+            return Http2::No;
+        }
+        let out = std::process::Command::new("nginx").arg("-V").env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin").output();
+        out.map(|o| http2_of(&String::from_utf8_lossy(&o.stderr))).unwrap_or(Http2::No)
+    })
+}
+
+/// The `listen` lines of a server, on the address the ordinary sites use.
+pub fn listen(port: u16, ssl: bool, ip: &str) -> String {
+    listen_with(port, ssl, ip, if ssl { http2() } else { Http2::No })
+}
+
+fn listen_with(port: u16, ssl: bool, ip: &str, h2: Http2) -> String {
+    let tail = match (ssl, h2) {
+        (false, _) => "",
+        (true, Http2::Listen) => " ssl http2",
+        (true, _) => " ssl",
+    };
+    let at = if ip.is_empty() { String::new() } else { format!("{ip}:") };
+    let on = if ssl && h2 == Http2::Directive { "    http2 on;\n" } else { "" };
+    format!("    listen {at}{port}{tail};\n    listen [::]:{port}{tail};\n{on}")
 }
 
 /// `--plus-*` command-line modes. `Some(code)` means the flag was handled and
@@ -268,6 +324,13 @@ pub async fn startup() {
             tracing::warn!("plus: cannot create {d}: {e}");
         }
     }
+    // What tasks and guarded processes print may hold anything, and the last lines
+    // of it are kept with their results: no business of the sites' accounts.
+    for d in [LOGS.to_string(), format!("{VAR}/cron"), format!("{VAR}/offsite")] {
+        if let Err(e) = private_dir(&d) {
+            tracing::warn!("plus: {d} is still open to other accounts: {e}");
+        }
+    }
     // Where BaoTa bundles are dropped: private, and outside every web root.
     if std::fs::create_dir_all(btimport::INBOX).is_ok() {
         use std::os::unix::fs::PermissionsExt;
@@ -275,6 +338,7 @@ pub async fn startup() {
     }
     workers::lock_down();
     tokio::spawn(guard::move_env_out_of_units());
+    tokio::spawn(workers::upgrade_runtime());
     tokio::spawn(caches::sweep_loop());
     tokio::spawn(async {
         // What an earlier version rendered, rendered again: an update of the
@@ -284,6 +348,7 @@ pub async fn startup() {
         pages::refresh().await;
         vhost::refresh().await;
     });
+    tokio::spawn(names::watch_loop());
     tokio::spawn(edge::health_loop());
     tokio::spawn(guard::log_trim_loop());
     tokio::spawn(php::keep_running_loop());
@@ -346,6 +411,20 @@ mod tests {
         crate::plus::ngx::scan(&m).expect("balanced");
         assert!(m.starts_with("map \"$uri|$http_cookie\" $dpp_login_x { default 0; "));
         assert!(m.find("css|js").unwrap() < m.find("sess|sid").unwrap());
+    }
+
+    #[test]
+    fn http2_is_asked_for_the_way_this_nginx_knows() {
+        let v = |n: &str| format!("nginx version: nginx/{n} (Ubuntu)\nconfigure arguments: --with-http_ssl_module --with-http_v2_module");
+        assert_eq!(http2_of(&v("1.24.0")), Http2::Listen);
+        assert_eq!(http2_of(&v("1.25.0")), Http2::Listen);
+        for n in ["1.25.1", "1.26.0", "1.30", "2.0.0"] {
+            assert_eq!(http2_of(&v(n)), Http2::Directive, "{n}");
+        }
+        assert_eq!(http2_of("nginx version: nginx/1.28.0\nconfigure arguments: --with-http_ssl_module"), Http2::No);
+        assert_eq!(listen_with(443, true, "10.0.0.5", Http2::Listen), "    listen 10.0.0.5:443 ssl http2;\n    listen [::]:443 ssl http2;\n");
+        assert_eq!(listen_with(443, true, "", Http2::Directive), "    listen 443 ssl;\n    listen [::]:443 ssl;\n    http2 on;\n");
+        assert_eq!(listen_with(80, false, "", Http2::Listen), "    listen 80;\n    listen [::]:80;\n");
     }
 
     #[test]

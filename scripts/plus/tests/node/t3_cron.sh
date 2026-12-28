@@ -14,6 +14,8 @@ has "启动" "$(ag POST /plus/cron/$J/run)" '"ok":true'; sleep 3
 R=$(ag GET /plus/cron/$J/history); has "有执行记录" "$R" '"status":"ok"'; has "输出被记录" "$R" 'hello-root'
 LOG=$(printf '%s' "$R" | python3 -c 'import sys,json; print(json.loads(sys.stdin.read().rsplit("\n",1)[0])["runs"][0]["log"])')
 has "读取日志" "$(ag GET "/plus/cron/$J/log?file=$LOG")" 'hello-root'
+[ -s /var/log/dpplus/cron/$J/$LOG ] && ok "日志文件在" || bad "日志文件在"
+for f in /var/log/dpplus/cron/$J/$LOG /var/lib/dockpanel/plus/cron/$J.jsonl; do runuser -u www-data -- cat $f >/dev/null 2>&1 && bad "网站账号读不到 $(basename $(dirname $f)) 里的输出" || ok "网站账号读不到 $(basename $(dirname $f)) 里的输出"; done
 has "拒绝越权日志名" "$(ag GET "/plus/cron/$J/log?file=../../../etc/passwd")" 400
 ag PUT /plus/cron/$F "$(mk 读输入 '0 0 1 1 *' $'cat\necho after-cat' 60 root)" >/dev/null; ag POST /plus/cron/$F/run >/dev/null; sleep 3
 has "会读输入的命令不会吃掉后面的脚本" "$(ag GET /plus/cron/$F/history)" 'after-cat'; ag DELETE /plus/cron/$F >/dev/null

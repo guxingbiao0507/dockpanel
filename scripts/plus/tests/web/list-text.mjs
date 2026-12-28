@@ -9,7 +9,7 @@ const vite = await import(pathToFileURL(join(front, "node_modules/vite/dist/node
 const plus = join(front, "src/plus");
 const file = join(plus, "listText.ts");
 const js = (await (vite.transformWithOxc ?? vite.transformWithEsbuild)(readFileSync(file, "utf8"), file, { sourcemap: false })).code;
-const { LINES, WORDS, PAIRS, follow } = await import("data:text/javascript;base64," + Buffer.from(js).toString("base64"));
+const { LINES, WORDS, PAIRS, follow, parseVars, badVars } = await import("data:text/javascript;base64," + Buffer.from(js).toString("base64"));
 
 let failed = 0;
 const eq = (name, got, want) => {
@@ -34,6 +34,9 @@ eq("空格分隔的词", type(WORDS, "jpg png "), { text: "jpg png ", value: ["j
 eq("内容替换从空白开始打", type(PAIRS, "old => new\na=>b"), { text: "old => new\na=>b", value: [["old", "new"], ["a", "b"]] });
 eq("外面换了值就跟着换", follow("a.com\n", ["x.com", "y.com"], LINES), "x.com\ny.com");
 eq("外面没换值就不动原文", follow("a.com\n\n", ["a.com"], LINES), "a.com\n\n");
+
+eq("变量的值里可以有等号", parseVars("A=1\n\nURL=x?a=b"), { A: "1", URL: "x?a=b" });
+eq("没写成 KEY=value 的行会被指出来", badVars("A=1\nsecret\n\n=x\nB="), [2, 4]);
 
 // 别再写回老写法：把一组值拼成文字直接放进受控的输入框
 const files = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(d, e.name)) : e.name.endsWith(".tsx") ? [join(d, e.name)] : []));

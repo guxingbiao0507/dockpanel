@@ -37,7 +37,7 @@ fn bundle_dir(dir: &str) -> Result<PathBuf, String> {
         return Err(format!("不是目录：{dir}"));
     }
     if p.starts_with("/var/www") || p.starts_with("/www/wwwroot") {
-        return Err("迁移包不能放在网站目录里（会被外部下载到），请移到 /root 之类的位置".into());
+        return Err(format!("迁移包不能放在网站目录里（会被外部下载到），请移到 {INBOX}/ 下"));
     }
     if !p.join("manifest.json").is_file() {
         return Err("目录里没有 manifest.json，这不是 bt-export.py 导出的迁移包".into());

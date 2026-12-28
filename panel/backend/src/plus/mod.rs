@@ -221,6 +221,7 @@ async fn cron_remove(State(state): State<AppState>, AdminUser(claims): AdminUser
     let id = seg(&id)?;
     let out = agent.delete(&format!("/plus/cron/{id}")).await.map_err(|e| pass("Scheduled tasks", e))?;
     audit(&state, &claims, Some(server_id), "plus.cron.remove", "cron", id).await;
+    watch::close(&state.db, claims.sub, server_id, "cron_failure", &format!("plus:{id}"), "计划任务").await;
     Ok(Json(out))
 }
 
@@ -351,10 +352,17 @@ async fn workers_runtime_install(State(state): State<AppState>, AdminUser(claims
     .await
 }
 
-async fn workers_save(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(name): Path<String>, Json(body): Json<Value>) -> R {
+#[derive(serde::Deserialize)]
+struct WorkerQuery {
+    /// Meant as a new worker, so an existing one of that name is not replaced.
+    new: Option<u8>,
+}
+
+async fn workers_save(State(state): State<AppState>, AdminUser(claims): AdminUser, ServerScope(server_id, agent): ServerScope, Path(name): Path<String>, Query(q): Query<WorkerQuery>, Json(body): Json<Value>) -> R {
     let name = seg(&name)?.to_string();
+    let new = if q.new.is_some() { "?new=1" } else { "" };
     jobs::run(claims.sub, async move {
-        let out = agent.put_long(&format!("/plus/workers/{name}"), body, 300).await.map_err(|e| pass("Workers", e))?;
+        let out = agent.put_long(&format!("/plus/workers/{name}{new}"), body, 300).await.map_err(|e| pass("Workers", e))?;
         audit(&state, &claims, Some(server_id), "plus.workers.deploy", "workers", &name).await;
         Ok(Json(out))
     })

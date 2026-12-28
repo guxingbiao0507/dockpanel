@@ -65,7 +65,9 @@ function pkgVersion(name) {
 }
 
 const VERSIONS = {
-  runtime: pkgVersion('.'),
+  // Not taken from package.json: changing that file would make every upgrade
+  // of the image install all of its dependencies again.
+  runtime: '0.2.0',
   node: process.version,
   miniflare: pkgVersion('miniflare'),
   workerd: pkgVersion('workerd'),
@@ -232,7 +234,7 @@ class WorkerLog extends Log {
 }
 
 // ---------------------------------------------------------------------------
-// Cron (standard 5-field, UTC)
+// Cron (5-field, UTC, days of the week as Cloudflare numbers them)
 // ---------------------------------------------------------------------------
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -275,23 +277,71 @@ function parseCronField(src, min, max, names, base) {
   return out;
 }
 
-function parseCron(expr) {
+const lastOfMonth = (d) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+
+// `15W`: the weekday nearest to the 15th, never leaving the month.
+function nearestWeekday(d, n) {
+  const last = lastOfMonth(d);
+  if (n > last) return 0;
+  const wd = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), n)).getUTCDay();
+  if (wd === 6) return n === 1 ? 3 : n - 1;
+  if (wd === 0) return n === last ? n - 2 : n + 1;
+  return n;
+}
+
+// Splits a day field into plain items and tests for the `L`, `W` and `#` ones.
+function specials(src, make) {
+  const plain = [];
+  const tests = [];
+  for (const part of src.split(',')) {
+    const t = make(part);
+    if (t) tests.push(t);
+    else plain.push(part);
+  }
+  return { plain: plain.join(','), tests };
+}
+
+function domSpecial(part) {
+  if (/^L$/i.test(part)) return (d) => d.getUTCDate() === lastOfMonth(d);
+  if (/^(LW|WL)$/i.test(part)) return (d) => d.getUTCDate() === nearestWeekday(d, lastOfMonth(d));
+  const m = /^(\d+)W$/i.exec(part);
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (n < 1 || n > 31) throw new Error(`"${part}" is outside 1-31`);
+  return (d) => d.getUTCDate() === nearestWeekday(d, n);
+}
+
+// `classic` is the numbering this runtime used at first and which existing
+// workers keep: 0-7, Sunday is 0 and 7. Cloudflare's is 1-7, Sunday is 1.
+function weekdays(src, classic) {
+  const set = classic ? parseCronField(src, 0, 7, DAYS, 0) : parseCronField(src, 1, 7, DAYS, 1);
+  return new Set([...set].map((v) => (classic ? v % 7 : v - 1)));
+}
+
+function dowSpecial(part, classic) {
+  const m = /^([a-z]{3}|\d)(?:(L)|#([1-5]))$/i.exec(part);
+  if (!m) return null;
+  const [wd] = weekdays(m[1], classic);
+  if (m[2]) return (d) => d.getUTCDay() === wd && d.getUTCDate() + 7 > lastOfMonth(d);
+  return (d) => d.getUTCDay() === wd && Math.ceil(d.getUTCDate() / 7) === Number(m[3]);
+}
+
+function parseCron(expr, classic = false) {
   if (typeof expr !== 'string') throw new Error('cron must be a string');
   const f = expr.trim().split(/\s+/);
   if (f.length !== 5) throw new Error(`cron "${expr}" must have exactly 5 fields`);
   try {
-    const dow = parseCronField(f[4], 0, 7, DAYS, 0);
-    if (dow.has(7)) {
-      dow.delete(7);
-      dow.add(0);
-    }
+    const dom = specials(f[2], domSpecial);
+    const dow = specials(f[4], (p) => dowSpecial(p, classic));
     return {
       expr: expr.trim(),
       minute: parseCronField(f[0], 0, 59),
       hour: parseCronField(f[1], 0, 23),
-      dom: parseCronField(f[2], 1, 31),
+      dom: dom.plain || !dom.tests.length ? parseCronField(dom.plain, 1, 31) : new Set(),
+      domTests: dom.tests,
       month: parseCronField(f[3], 1, 12, MONTHS, 1),
-      dow,
+      dow: dow.plain || !dow.tests.length ? weekdays(dow.plain, classic) : new Set(),
+      dowTests: dow.tests,
       domAny: f[2] === '*',
       dowAny: f[4] === '*',
     };
@@ -302,8 +352,8 @@ function parseCron(expr) {
 
 function cronMatches(c, d) {
   if (!c.minute.has(d.getUTCMinutes()) || !c.hour.has(d.getUTCHours()) || !c.month.has(d.getUTCMonth() + 1)) return false;
-  const dom = c.dom.has(d.getUTCDate());
-  const dow = c.dow.has(d.getUTCDay());
+  const dom = c.dom.has(d.getUTCDate()) || c.domTests.some((t) => t(d));
+  const dow = c.dow.has(d.getUTCDay()) || c.dowTests.some((t) => t(d));
   if (c.domAny || c.dowAny) return dom && dow;
   return dom || dow; // both restricted: classic cron ORs them
 }
@@ -442,7 +492,9 @@ function normalizeWorker(raw) {
     return { binding: binding(s.binding, `services[${i}]`), worker: s.worker, entrypoint: s.entrypoint ?? null };
   });
 
-  const crons = strList('crons').map((c) => parseCron(c));
+  const classic = raw.classic_weekdays ?? false;
+  if (typeof classic !== 'boolean') fail('"classic_weekdays" must be a boolean');
+  const crons = strList('crons').map((c) => parseCron(c, classic));
 
   return {
     name: raw.name,
@@ -459,6 +511,7 @@ function normalizeWorker(raw) {
     services,
     assets,
     crons,
+    classic_weekdays: classic,
   };
 }
 
@@ -1315,7 +1368,7 @@ async function onControlRequest(req, res) {
       const cron = typeof body.cron === 'string' ? body.cron : '';
       if (cron !== '') {
         try {
-          parseCron(cron);
+          parseCron(cron, rec.live.spec.classic_weekdays);
         } catch (e) {
           return sendJson(res, 400, { ok: false, error: errText(e) });
         }

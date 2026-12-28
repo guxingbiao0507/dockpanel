@@ -9,6 +9,11 @@ export const toWords = (s: string) => s.split(/[\s,，]+/).filter(Boolean);
 export const LINES: Shape<string[]> = { format: (v) => v.join("\n"), parse: toLines };
 export const WORDS: Shape<string[]> = { format: (v) => v.join(" "), parse: toWords };
 
+/** 每行一条「KEY=value」 */
+export const parseVars = (t: string): Record<string, string> => Object.fromEntries(toLines(t).filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1)]));
+/** 没写成 KEY=value 的是第几行。只报行号：那一行可能就是密钥。 */
+export const badVars = (t: string) => t.split("\n").flatMap((l, i) => (l.trim() && l.trim().indexOf("=") < 1 ? [i + 1] : []));
+
 /** 每行一条「原文本 => 新文本」 */
 export const PAIRS: Shape<[string, string][]> = {
   format: (v) => v.map(([a, b]) => `${a} => ${b}`).join("\n"),
