@@ -36,10 +36,12 @@ jobs:
         run: bash scripts/plus/sync-upstream.sh --check
       - name: 更新脚本不会换回原版
         run: sudo bash scripts/plus/tests/check_update.sh
+      - name: 安装脚本
+        run: sudo bash scripts/plus/tests/check_install.sh
       - name: 脚本语法
         run: |
           set -e
-          for f in scripts/plus/*.sh scripts/plus/tests/*.sh scripts/plus/tests/node/*.sh scripts/plus/tests/panel/*.sh scripts/plus/dev/*.sh scripts/plus/dev/in/*.sh; do bash -n "$f"; done
+          for f in scripts/plus/*.sh scripts/plus/release/*.sh scripts/plus/tests/*.sh scripts/plus/tests/node/*.sh scripts/plus/tests/panel/*.sh scripts/plus/dev/*.sh scripts/plus/dev/in/*.sh; do bash -n "$f"; done
           python3 -m py_compile scripts/plus/*.py scripts/plus/tests/node/*.py scripts/plus/tests/panel/*.py
           docker compose -f scripts/plus/dev/compose.yml config -q
           pwsh -NoProfile -Command '$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("scripts/plus/dev/dev.ps1", [ref]$null, [ref]$e); if ($e.Count) { $e | ForEach-Object { $_.ToString() }; exit 1 }'

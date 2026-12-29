@@ -735,9 +735,9 @@ async fn send_alerts(pool: &PgPool, monitor: &MonitorRow, message: &str, severit
     // "Alert", so a monitor coming back up opened a new PagerDuty incident.
     // The key is the monitor's id, shared by the down page and the recovery.
     let subject = if recovered {
-        format!("DockPanel Resolved: {}", monitor.name)
+        format!("QuickPanel Resolved: {}", monitor.name)
     } else {
-        format!("DockPanel Alert: {}", monitor.name)
+        format!("QuickPanel Alert: {}", monitor.name)
     };
     let pd_key = format!("dockpanel:monitor:{}", monitor.id);
     let html = format!(

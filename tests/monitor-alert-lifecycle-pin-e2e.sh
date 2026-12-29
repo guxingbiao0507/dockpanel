@@ -52,7 +52,7 @@ grep -q "resolving && dedup_key.is_none()" "$N" && ok "a resolve without a key i
 body=$(fn "$N" "pub async fn try_fire_alert("); grep -q "Some(&pd_key)" <<<"$body" && ok "the firing page carries the alert's key" || bad "try_fire_alert sends no key"
 body=$(fn "$N" "pub async fn resolve_alert("); grep -q "Some(&pd_key)" <<<"$body" && ok "the recovery carries the same key" || bad "resolve_alert sends no key"
 grep -q "pagerduty_dedup_key" "$A" && ok "escalation re-pages carry the same key" || bad "escalation re-pages open new PagerDuty incidents"
-grep -q 'DockPanel Resolved: {}' "$U" && grep -q 'dockpanel:monitor:{}' "$U" && ok "a monitor recovery is a resolve on the monitor's key" || bad "a monitor recovery is sent as a trigger"
+grep -q 'QuickPanel Resolved: {}' "$U" && grep -q 'dockpanel:monitor:{}' "$U" && ok "a monitor recovery is a resolve on the monitor's key" || bad "a monitor recovery is sent as a trigger"
 S="$REPO/panel/backend/src/routes/sites.rs"; R="$REPO/panel/backend/src/routes/ssl.rs"
 body=$(fn "$S" "pub async fn remove("); b1=${body%%DELETE FROM sites WHERE id*}
 grep -q "close_site_ssl_alert" <<<"$b1" && ok "deleting a site closes its ssl_expiry alert BEFORE the row (and its link) is gone" || bad "site delete leaves the ssl_expiry alert firing"

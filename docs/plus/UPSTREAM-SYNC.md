@@ -66,7 +66,11 @@
 | `panel/backend/src/routes/update.rs` | `apply_update`、`apply_fleet` 开头：`crate::plus::update::refuse()?;` | 面板自带的更新只能下载到原版程序，会把 Plus 换掉，所以拒绝 |
 | `panel/backend/src/routes/agent_updates.rs` | `resolve_agent_target` 末尾：`crate::plus::update::agent_target(…)` | 同上，不让节点自动换成原版 |
 | `panel/agent/src/routes/panel_update.rs` | `start_agent_self_update` 里校验版本号之后：`crate::plus::may_self_update()…?;` | 同上，节点这一侧也拒绝 |
-| `scripts/update.sh` | “DockPanel Plus” 一段；`GITHUB_REPO` 可用 `DOCKPANEL_GITHUB_REPO` 指定；拉取代码时用 `$SYNC_BRANCH` | 不下载原版程序；从源码更新时跟着当前分支，不换成 `main` |
+| `scripts/update.sh` | “DockPanel Plus” 一段；`GITHUB_REPO` 可用 `DOCKPANEL_GITHUB_REPO` 指定；拉取代码时用 `$SYNC_BRANCH`；`PLUS_URL` 几处 | 不下载原版程序；从源码更新时跟着当前分支，不换成 `main` |
+| `scripts/setup.sh` | `PLUS_URL`、`GITHUB_REPO` 两行，`download_binaries` 里用到 `PLUS_URL` 的四处 | 从 Plus 网站下载，没有下载地址时拒绝装成原版；取不到校验表就停止 |
+| `scripts/install-agent.sh` | `BASE_URL` 后面的 `PLUS_URL` 一段；两处取不到校验值改为停止 | 新节点装 Plus 节点程序，而不是原版 |
+| `panel/frontend/vite.config.ts` | `brand()` 插件 | 产品名 QuickPanel。前端源码仍写 DockPanel，构建时由 `panel/frontend/brand.ts` 统一替换，合并时照收原版的写法即可 |
+| `panel/backend/src`、`panel/agent/src`、三个安装脚本 | 邮件、告警标题、两步验证名称、提示文字里的 QuickPanel | 产品名。配置文件里的 `Managed by DockPanel`、请求头 `X-DockPanel-*` 是程序识别用的，不能改 |
 | `panel/frontend/src/pages/Telemetry.tsx` | `<UpdateNote />` 与三处 `PLUS_BUILD` | 说明为什么不能更新，停用几个按钮 |
 | `panel/frontend/src/{api.ts,context/ServerContext.tsx,context/AuthContext.tsx,pages/Migration.tsx}` | 用 `plus/activeServer.ts` 的 `getActiveServer`、`setActiveServer` 代替 `localStorage` 里的 `dp-active-server` | 每个标签页各记各的节点 |
 | `panel/frontend/src/main.tsx` | `import "./plus/i18n";`、`import { plusRoutes } …`、`{plusRoutes}` | 中文界面与页面路由 |

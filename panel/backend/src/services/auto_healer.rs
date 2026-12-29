@@ -744,7 +744,7 @@ async fn ssl_renewal_blocked(
         "critical",
         &format!("SSL renewal blocked: {domain}"),
         &format!(
-            "DockPanel cannot renew the certificate for {domain}: {reason}. \
+            "QuickPanel cannot renew the certificate for {domain}: {reason}. \
              Until this is fixed the certificate will expire and the site will \
              stop loading. Set a contact address under Settings → SSL, or on the \
              site owner's account."
@@ -813,7 +813,7 @@ async fn ssl_dns01_downgraded_alert(
         &format!("SSL certificate downgraded: {domain}"),
         &format!(
             "The certificate for {domain} covered {losing} and could not be re-ordered over \
-             DNS-01 before it expired, so DockPanel issued a single-name certificate for \
+             DNS-01 before it expired, so QuickPanel issued a single-name certificate for \
              {domain} instead. Any other name it covered is no longer covered. Add the \
              Cloudflare zone and API token under DNS management, then re-issue from the \
              site's SSL tab."
@@ -898,7 +898,7 @@ async fn auto_renew_ssl(pool: &PgPool, agents: &AgentRegistry) {
         if let Some(issuer) = crate::helpers::foreign_cert_issuer(&agent, domain).await {
             tracing::info!(
                 "Auto-heal: NOT renewing {domain} — the installed certificate was issued \
-                 by {issuer}, not by DockPanel. Renewing would replace it."
+                 by {issuer}, not by QuickPanel. Renewing would replace it."
             );
             continue;
         }
@@ -1336,7 +1336,7 @@ async fn send_weekly_digest(pool: &PgPool) {
 
     let body_html = format!(
         r#"<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
-            <h2 style="color: #4f46e5;">DockPanel Weekly Summary</h2>
+            <h2 style="color: #4f46e5;">QuickPanel Weekly Summary</h2>
             <p>Here's what happened in the last 7 days:</p>
             <table style="border-collapse: collapse; width: 100%; margin: 16px 0;">
                 <tr><td style="padding: 8px; border-bottom: 1px solid #e5e7eb; font-weight: 600;">Alerts</td><td style="padding: 8px; border-bottom: 1px solid #e5e7eb;">{}</td></tr>
@@ -1345,7 +1345,7 @@ async fn send_weekly_digest(pool: &PgPool) {
                 <tr><td style="padding: 8px; border-bottom: 1px solid #e5e7eb; font-weight: 600;">Deploys</td><td style="padding: 8px; border-bottom: 1px solid #e5e7eb;">{}</td></tr>
                 <tr><td style="padding: 8px; border-bottom: 1px solid #e5e7eb; font-weight: 600;">Security Scans</td><td style="padding: 8px; border-bottom: 1px solid #e5e7eb;">{}</td></tr>
             </table>
-            <p style="color: #6b7280; font-size: 14px;">Log in to your DockPanel dashboard for full details.</p>
+            <p style="color: #6b7280; font-size: 14px;">Log in to your QuickPanel dashboard for full details.</p>
         </div>"#,
         alerts_7d.0, backups_7d.0, incidents_7d.0, deploys_7d.0, security_scans_7d.0,
     );
@@ -1362,7 +1362,7 @@ async fn send_weekly_digest(pool: &PgPool) {
         if let Err(e) = crate::services::email::send_email(
             pool,
             email,
-            "DockPanel Weekly Summary",
+            "QuickPanel Weekly Summary",
             &body_html,
         )
         .await

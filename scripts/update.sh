@@ -34,6 +34,7 @@ if [ -z "${DOCKPANEL_UPDATE_DETACHED:-}" ] && command -v systemd-run >/dev/null 
             --setenv=INSTALL_FROM_RELEASE="${INSTALL_FROM_RELEASE:-}" \
             --setenv=DOCKPANEL_GITHUB_REPO="${DOCKPANEL_GITHUB_REPO:-}" \
             --setenv=DOCKPANEL_VERSION="${DOCKPANEL_VERSION:-}" \
+            --setenv=DOCKPANEL_PLUS_URL="${DOCKPANEL_PLUS_URL:-}" \
             --setenv=DOCKPANEL_NO_SELF_REFRESH="${DOCKPANEL_NO_SELF_REFRESH:-}" \
             bash "$0" "$@"
     fi
@@ -206,6 +207,8 @@ CLI_BIN="/usr/local/bin/dockpanel"
 MCP_BIN="/usr/local/bin/dockpanel-mcp"
 INSTALL_FROM_RELEASE="${INSTALL_FROM_RELEASE:-0}"
 GITHUB_REPO="${DOCKPANEL_GITHUB_REPO:-ovexro/dockpanel}"
+# Plus: where this build's own releases are (written by scripts/plus/release/install.sh)
+PLUS_URL="${DOCKPANEL_PLUS_URL:-$(cat "$REPO_DIR/scripts/plus/download-url" 2>/dev/null || true)}"
 
 # ── Mode detection (must run BEFORE self-refresh) ─────────────────────────
 # Self-refresh is gated on INSTALL_FROM_RELEASE=1, so the auto-detect that
@@ -242,10 +245,16 @@ fi
 # ── DockPanel Plus ────────────────────────────────────────────────────────
 # Upstream's releases do not contain Plus: installing one over a Plus panel
 # removes every Plus feature. Refuse before anything is touched.
-if [ "$INSTALL_FROM_RELEASE" = "1" ] && [ "$GITHUB_REPO" = "ovexro/dockpanel" ]; then
+if [ "$INSTALL_FROM_RELEASE" = "1" ] && [ -n "$PLUS_URL" ] && [ "${SELF_REFRESHED:-0}" != "1" ]; then
+    # Installed from the Plus site: its installer fetches the tree of the new
+    # version, checks it, and comes back here with SELF_REFRESHED=1.
+    export DOCKPANEL_PLUS_URL="$PLUS_URL"
+    exec bash "$REPO_DIR/scripts/plus/release/install.sh"
+fi
+if [ "$INSTALL_FROM_RELEASE" = "1" ] && [ -z "$PLUS_URL" ] && [ "$GITHUB_REPO" = "ovexro/dockpanel" ]; then
     error "这是 Plus 版的源码，下载安装会换成原版程序，Plus 功能会全部消失，已停止，什么都没有改动。"
     error "请从源码更新（需要 Rust 和 Node.js）：BUILD_FROM_SOURCE=1 bash $0"
-    error "如果你自己的仓库发布了编译好的 Plus 版：DOCKPANEL_GITHUB_REPO=用户名/仓库 INSTALL_FROM_RELEASE=1 bash $0"
+    error "或者用 Plus 网站上的安装命令，它会识别出已经装过，改为升级。"
     exit 1
 fi
 
@@ -289,7 +298,7 @@ if [ "$INSTALL_FROM_RELEASE" != "1" ] && [ ! -d "$AGENT_SRC/src" ]; then
 fi
 
 echo ""
-echo -e "${GREEN}${BOLD}DockPanel Updater${NC}"
+echo -e "${GREEN}${BOLD}QuickPanel Updater${NC}"
 echo ""
 
 # ── Sync repo to origin/main ──────────────────────────────────────────────
@@ -461,6 +470,7 @@ if [ "$INSTALL_FROM_RELEASE" = "1" ]; then
         log "Latest release: $RELEASE_TAG"
     fi
     BASE_URL="https://github.com/${GITHUB_REPO}/releases/download/${RELEASE_TAG}"
+    [ -z "$PLUS_URL" ] || BASE_URL="$PLUS_URL/$RELEASE_TAG"
 
     # Verify every downloaded asset against the release's checksums.txt before
     # installing it — parity with scripts/agent-self-update.sh. The release ships

@@ -31,7 +31,7 @@ CLI_BIN="/usr/local/bin/dockpanel"
 DB_PORT=5450
 DB_CONTAINER="dockpanel-postgres"
 INSTALL_FROM_RELEASE="${INSTALL_FROM_RELEASE:-0}"
-GITHUB_REPO="ovexro/dockpanel"
+GITHUB_REPO="${DOCKPANEL_GITHUB_REPO:-ovexro/dockpanel}"
 # Set to 1 by configure_nginx when the panel is served over a self-signed
 # certificate (no domain → no Let's Encrypt). print_summary reads it to print
 # the right scheme and explain the browser warning before it happens.
@@ -47,6 +47,10 @@ FW_MGR="none"
 # ── Resolve repo root ───────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+# Plus: where this build's own releases are (written by scripts/plus/release/install.sh)
+PLUS_URL="${DOCKPANEL_PLUS_URL:-$(cat "$REPO_DIR/scripts/plus/download-url" 2>/dev/null || true)}"
+# 安装失败时提示的重试命令
+RETRY_CMD="sudo bash $REPO_DIR/scripts/setup.sh"; [ -z "$PLUS_URL" ] || RETRY_CMD="curl -fsSL ${PLUS_URL%/dl}/install.sh -o install.sh && sudo bash install.sh"
 FRONTEND_DIR="$REPO_DIR/panel/frontend"
 AGENT_SRC="$REPO_DIR/panel/agent"
 API_SRC="$REPO_DIR/panel/backend"
@@ -184,7 +188,7 @@ on_exit() {
     if [ "$INSTALL_DONE" = "1" ]; then return 0; fi
     echo ""
     echo -e "${RED}${BOLD}╔══════════════════════════════════════════════════════╗${NC}"
-    echo -e "${RED}${BOLD}║           DockPanel install did not finish           ║${NC}"
+    echo -e "${RED}${BOLD}║          QuickPanel install did not finish           ║${NC}"
     echo -e "${RED}${BOLD}╚══════════════════════════════════════════════════════╝${NC}"
     echo ""
     echo -e "  Stopped during: ${BOLD}${CURRENT_STEP_NAME}${NC} (exit code ${rc})"
@@ -197,9 +201,9 @@ on_exit() {
     fi
     echo ""
     echo -e "  Re-running the installer is safe — it picks up where it left off:"
-    echo -e "    ${BOLD}curl -sL https://dockpanel.dev/install.sh | sudo bash${NC}"
+    echo -e "    ${BOLD}${RETRY_CMD}${NC}"
     echo ""
-    echo -e "  Stuck? Open an issue: https://github.com/ovexro/dockpanel/issues"
+    echo -e "  Stuck? Run: dockpanel diagnose"
     echo ""
 }
 trap on_exit EXIT
@@ -586,15 +590,15 @@ print_banner() {
     echo ""
     echo -e "${CYAN}${BOLD}"
     cat << 'BANNER'
-    ____             __   ____                  __
-   / __ \____  _____/ /__/ __ \____ _____  ___  / /
-  / / / / __ \/ ___/ //_/ /_/ / __ `/ __ \/ _ \/ /
- / /_/ / /_/ / /__/ ,< / ____/ /_/ / / / /  __/ /
-/_____/\____/\___/_/|_/_/    \__,_/_/ /_/\___/_/
+   ____        _      _    ____                  _
+  / __ \ _   _(_) ___| | _|  _ \ __ _ _ __   ___| |
+ | |  | | | | | |/ __| |/ / |_) / _` | '_ \ / _ \ |
+ | |__| | |_| | | (__|   <|  __/ (_| | | | |  __/ |
+  \___\_\\__,_|_|\___|_|\_\_|   \__,_|_| |_|\___|_|
 BANNER
     echo -e "${NC}"
     echo -e "  ${BOLD}Your server. Your rules. Your panel.${NC}"
-    echo -e "  Free & open source — https://dockpanel.dev"
+    echo -e "  Free & open source, based on DockPanel (AGPL-3.0)"
     echo ""
 }
 
@@ -1251,6 +1255,12 @@ download_binaries() {
     # files, nginx templates and install-agent.sh are deployed from the tree,
     # so that skew is the same class that stranded the v2.8.13 -> v2.8.14
     # upgrade path. Honour the pin here; `main` (the default) means "latest".
+    # Plus: upstream's releases do not contain it, so they are used only when asked for by name.
+    if [ -z "$PLUS_URL" ] && [ -z "${DOCKPANEL_GITHUB_REPO:-}" ]; then
+        error "这是 Plus 版的源码，直接下载会装成没有 Plus 功能的原版，已停止。"
+        error "请用 Plus 网站上的安装命令，或从源码安装：BUILD_FROM_SOURCE=1 bash $0"
+        exit 1
+    fi
     local RELEASE_TAG
     if [ -n "${DOCKPANEL_VERSION:-}" ] && [ "${DOCKPANEL_VERSION}" != "main" ]; then
         RELEASE_TAG="$DOCKPANEL_VERSION"
@@ -1258,6 +1268,8 @@ download_binaries() {
             [0-9]*) RELEASE_TAG="v$RELEASE_TAG" ;;
         esac
         log "Pinned release: $RELEASE_TAG (DOCKPANEL_VERSION)"
+    elif [ -n "$PLUS_URL" ]; then
+        RELEASE_TAG=$(curl --retry 3 -fsSL "$PLUS_URL/latest.txt" | tr -d ' \r\n') || RELEASE_TAG=""
     else
         RELEASE_TAG=$(latest_release_tag "$GITHUB_REPO") || RELEASE_TAG=""
         [ -z "$RELEASE_TAG" ] || log "Latest release: $RELEASE_TAG"
@@ -1269,6 +1281,7 @@ download_binaries() {
     fi
     INSTALLED_VERSION="$RELEASE_TAG"
     BASE_URL="https://github.com/${GITHUB_REPO}/releases/download/${RELEASE_TAG}"
+    [ -z "$PLUS_URL" ] || BASE_URL="$PLUS_URL/$RELEASE_TAG"
 
     # Checksum manifest first — every later download is verified against it.
     # mktemp (root-owned, O_EXCL, unpredictable) so a local user can't pre-seed
@@ -1282,6 +1295,7 @@ download_binaries() {
     # unverified. The fail-open policy is deliberate and is unchanged: three
     # attempts, then warn and continue.
     if [ -z "$CHECKSUMS_FILE" ] || ! dp_fetch "${BASE_URL}/checksums.txt" "$CHECKSUMS_FILE" 2>/dev/null; then
+        [ -z "$PLUS_URL" ] || { error "取不到校验表 ${BASE_URL}/checksums.txt，不安装没有校验过的程序"; exit 1; }
         warn "checksums.txt not available — skipping integrity verification"
         : > "$CHECKSUMS_FILE" 2>/dev/null || CHECKSUMS_FILE=""
     fi
@@ -2280,7 +2294,7 @@ print_summary() {
     echo -e "  ${CYAN}$(progress_bar 100)${NC} ${WHITE}100%${NC} ${DIM}${mins}m ${secs}s${NC}"
     echo ""
     echo -e "${GREEN}${BOLD}╔══════════════════════════════════════════════════════╗${NC}"
-    echo -e "${GREEN}${BOLD}║         DockPanel installed successfully!            ║${NC}"
+    echo -e "${GREEN}${BOLD}║        QuickPanel installed successfully!            ║${NC}"
     echo -e "${GREEN}${BOLD}╚══════════════════════════════════════════════════════╝${NC}"
     echo ""
     if [ -n "$INSTALLED_VERSION" ]; then

@@ -505,7 +505,7 @@ async fn create_external(
             if !has_admin {
                 return Err(err(
                     StatusCode::BAD_REQUEST,
-                    &format!("\"{server_name}\" has no admin login, so DockPanel cannot create databases on it. Link an existing database instead."),
+                    &format!("\"{server_name}\" has no admin login, so QuickPanel cannot create databases on it. Link an existing database instead."),
                 ));
             }
             // MySQL caps a user name at 32 characters, and the login is named
@@ -575,7 +575,7 @@ async fn create_external(
             if e.to_string().contains("idx_databases_external_provisioned_name") {
                 return Err(err(
                     StatusCode::CONFLICT,
-                    &format!("DockPanel already provisioned a database named \"{}\" on \"{server_name}\"", body.name),
+                    &format!("QuickPanel already provisioned a database named \"{}\" on \"{server_name}\"", body.name),
                 ));
             }
             return Err(internal_error("create external database", e));
@@ -866,7 +866,7 @@ pub async fn remove(
                 .await?
                 .ok_or_else(|| err(
                     StatusCode::BAD_REQUEST,
-                    &format!("\"{server_name}\" has no admin login stored, so DockPanel cannot drop the database there"),
+                    &format!("\"{server_name}\" has no admin login stored, so QuickPanel cannot drop the database there"),
                 ))?;
             // Another panel row (a link from another stack or host) using the
             // same database on this server would be left pointing at nothing.

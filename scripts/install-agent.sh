@@ -52,7 +52,7 @@ if [[ "$PANEL_URL" == --* || "$TOKEN" == --* || "$SERVER_ID" == --* ]]; then
 fi
 
 echo "======================================"
-echo "  DockPanel Agent Installer (Remote)"
+echo "  QuickPanel Agent Installer (Remote)"
 echo "======================================"
 echo ""
 
@@ -228,6 +228,16 @@ chmod 600 /etc/dockpanel/agent.env
 # rename over a running executable is allowed, writing to it is not.
 ASSET="dockpanel-agent-linux-${ARCH_LABEL}"
 BASE_URL="https://github.com/ovexro/dockpanel/releases/latest/download"
+# Plus: these two lines are filled in by scripts/plus/release/install.sh on the
+# panel. Upstream's agent has no Plus, and the panel's Plus pages need it.
+PLUS_URL="${DOCKPANEL_PLUS_URL:-}"
+PLUS_VERSION="${DOCKPANEL_VERSION:-}"
+if [ -z "$PLUS_URL" ] || [ -z "$PLUS_VERSION" ]; then
+    echo "Error: 这个面板是从源码编译的，没有可下载的 Plus 节点程序；原版节点程序没有 Plus 功能，已停止。"
+    echo "  请先用 Plus 网站上的安装命令升级面板，再来添加节点。"
+    exit 1
+fi
+BASE_URL="$PLUS_URL/$PLUS_VERSION"
 DOWNLOAD_URL="$BASE_URL/$ASSET"
 AGENT_TMP="/usr/local/bin/.dockpanel-agent.dl.$$"
 echo "[5/7] Downloading agent binary..."
@@ -255,10 +265,10 @@ if curl -fsSL "$BASE_URL/checksums.txt" -o "$AGENT_TMP.sums" 2>/dev/null; then
         fi
         echo "  sha256 verified against the release checksums.txt"
     else
-        echo "  WARNING: checksums.txt has no entry for $ASSET — installing unverified"
+        rm -f "$AGENT_TMP" "$AGENT_TMP.sums"; echo "Error: checksums.txt has no entry for $ASSET — refusing to install."; exit 1
     fi
 else
-    echo "  WARNING: could not fetch checksums.txt — installing unverified"
+    rm -f "$AGENT_TMP" "$AGENT_TMP.sums"; echo "Error: could not fetch checksums.txt — refusing to install."; exit 1
 fi
 rm -f "$AGENT_TMP.sums"
 
@@ -435,7 +445,7 @@ fi
 
 echo ""
 echo "======================================"
-echo "  DockPanel Agent installed!"
+echo "  QuickPanel Agent installed!"
 echo "======================================"
 echo ""
 echo "  Agent listening on: 0.0.0.0:${AGENT_PORT}"
@@ -443,6 +453,6 @@ echo "  Token: ${TOKEN:0:12}..."
 echo "  Server ID: ${SERVER_ID}"
 echo "  Config: /etc/dockpanel/agent.env"
 echo ""
-echo "  Return to your DockPanel and click"
+echo "  Return to your QuickPanel and click"
 echo "  'Test Connection' to verify."
 echo ""

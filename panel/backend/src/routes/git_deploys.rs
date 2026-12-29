@@ -3739,7 +3739,7 @@ async fn set_github_status(token: &str, repo_url: &str, sha: &str, state: &str, 
 
     let target_url = target_url.unwrap_or_default();
     let description = match state {
-        "success" => "Deployed successfully via DockPanel",
+        "success" => "Deployed successfully via QuickPanel",
         "failure" => "Deploy failed",
         "pending" => "Deploying...",
         _ => "Deploy status update",

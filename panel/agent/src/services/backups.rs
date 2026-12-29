@@ -1727,7 +1727,7 @@ async fn extract_payload(archive: &str, stage: &Path) -> Result<Option<Manifest>
 
     if manifest.schema > MANIFEST_SCHEMA {
         return Err(format!(
-            "Backup was made by a newer DockPanel (manifest schema {}, this agent understands {MANIFEST_SCHEMA}). Update this server before restoring it.",
+            "Backup was made by a newer QuickPanel (manifest schema {}, this agent understands {MANIFEST_SCHEMA}). Update this server before restoring it.",
             manifest.schema
         ));
     }

@@ -12,5 +12,5 @@ find /opt/dockpanel/scripts -name '*.sh' -exec sed -i 's/\r$//' {} +
 VER="v$(grep -m1 '^version' /src/panel/agent/Cargo.toml | cut -d'"' -f2)"
 echo "安装原版 $VER（下载编译好的程序，需要能访问 GitHub）…"
 [ "${DPPLUS_MIRROR:-}" = cn ] && export DOWNLOAD_URL=https://mirrors.aliyun.com/docker-ce
-INSTALL_FROM_RELEASE=1 DOCKPANEL_VERSION="$VER" TERM=dumb bash /opt/dockpanel/scripts/setup.sh </dev/null
+DOCKPANEL_GITHUB_REPO=ovexro/dockpanel INSTALL_FROM_RELEASE=1 DOCKPANEL_VERSION="$VER" TERM=dumb bash /opt/dockpanel/scripts/setup.sh </dev/null
 systemctl is-active dockpanel-agent dockpanel-api

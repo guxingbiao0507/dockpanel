@@ -30,7 +30,11 @@ let dictionary: Promise<Translator> | null = null;
 
 function loadDictionary(): Promise<Translator> {
   if (!dictionary) {
-    dictionary = import("./zh-CN").then((m) => createTranslator(m.exact, m.patterns));
+    dictionary = import("./zh-CN").then((m) => {
+      // 字典里的产品名在构建时换掉了，后端返回的文字里可能还是原名，先换成一样的再查
+      const tr = createTranslator(m.exact, m.patterns);
+      return { ...tr, translate: (text, ...rest) => tr.translate(text.replace(/\bDock(?=Panel\b)/g, "Quick"), ...rest) };
+    });
     // a failed chunk load must not stick: the next switch tries again
     dictionary.catch(() => { dictionary = null; });
   }

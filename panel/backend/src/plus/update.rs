@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 
 use crate::error::{err, ApiError};
 
-const WHY: &str = "当前是 Plus 版，不能在面板里更新：能下载到的只有原版程序，换上后 Plus 功能会全部消失。请先把原版的新提交合并进 plus 分支，再重新编译替换，做法见 docs/plus/UPSTREAM-SYNC.md";
+const WHY: &str = "当前是 Plus 版，不能在面板里更新：这里能下载到的只有原版程序，换上后 Plus 功能会全部消失。请在服务器上执行 bash /opt/dockpanel/scripts/update.sh，做法见 docs/plus/README.md 的「怎么更新」";
 
 /// Refuse an update of the panel or of its nodes.
 pub fn refuse() -> Result<(), ApiError> {

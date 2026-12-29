@@ -459,6 +459,10 @@ pub async fn init(db: &sqlx::PgPool) {
             tracing::error!("plus: could not prepare a table: {e}");
         }
     }
+    // Upstream's first migration stores its own name as the panel name; a name the admin chose stays.
+    if let Err(e) = sqlx::query("UPDATE settings SET value = 'QuickPanel' WHERE key = 'panel_name' AND value = 'DockPanel'").execute(db).await {
+        tracing::error!("plus: could not set the panel name: {e}");
+    }
 }
 
 /// Work the panel does on its own: bring nodes that missed an update up to date,

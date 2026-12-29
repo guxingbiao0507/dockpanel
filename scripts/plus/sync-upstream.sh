@@ -57,8 +57,18 @@ hooks() {
   check panel/backend/src/routes/agent_updates.rs 'crate::plus::update::agent_target('
   check panel/agent/src/routes/panel_update.rs 'crate::plus::may_self_update()'
   check scripts/update.sh '[ "$GITHUB_REPO" = "ovexro/dockpanel" ]; then'
+  check scripts/update.sh 'exec bash "$REPO_DIR/scripts/plus/release/install.sh"'
+  check scripts/update.sh '[ -z "$PLUS_URL" ] || BASE_URL="$PLUS_URL/$RELEASE_TAG"'
+  check scripts/setup.sh '[ -z "$PLUS_URL" ] || BASE_URL="$PLUS_URL/$RELEASE_TAG"'
+  check scripts/setup.sh 'if [ -z "$PLUS_URL" ] && [ -z "${DOCKPANEL_GITHUB_REPO:-}" ]; then'
+  check scripts/setup.sh '[ -z "$PLUS_URL" ] || { error'
+  check scripts/install-agent.sh 'BASE_URL="$PLUS_URL/$PLUS_VERSION"'
+  count scripts/install-agent.sh 'refusing to install."; exit 1' 2
   check scripts/update.sh 'git fetch --depth=1 origin "$SYNC_BRANCH"'
   check panel/frontend/src/pages/Telemetry.tsx '<UpdateNote />'
+  check panel/frontend/vite.config.ts 'brand()'
+  check scripts/setup.sh 'QuickPanel installed successfully'
+  check panel/backend/src/routes/settings.rs '"QuickPanel".into()'
   check panel/frontend/src/api.ts 'getActiveServer()'
   check panel/frontend/src/context/AuthContext.tsx 'setActiveServer(null)'
   if grep -rn --include='*.ts' --include='*.tsx' '[a-z]Storage\.[a-z]*Item("dp-active-server"' panel/frontend/src >&2; then echo "当前节点要用 plus/activeServer.ts 读写，不能直接用 localStorage（见上面几处）" >&2; missing=1; fi

@@ -1416,7 +1416,7 @@ pub async fn try_fire_alert(
 
     // Build the notification payload once — both the NULL-policy fan-out and the
     // policy-driven fan-out reuse it.
-    let subject = format!("DockPanel Alert: {title}");
+    let subject = format!("QuickPanel Alert: {title}");
     let (title_html, message_html) = (html_escape(title), html_escape(message));
     let html = format!(
         "<div style=\"font-family:sans-serif;max-width:600px;margin:0 auto\">\
@@ -1647,7 +1647,7 @@ pub async fn resolve_alert(
         if is_type_muted(&channels, alert_type) {
             tracing::debug!("Alert type '{alert_type}' muted for user {user_id} — skipping recovery notice");
         } else {
-            let subject = format!("DockPanel Resolved: {title}");
+            let subject = format!("QuickPanel Resolved: {title}");
             let (title_html, message_html) = (html_escape(title), html_escape(message));
             let html = format!(
                 "<div style=\"font-family:sans-serif;max-width:600px;margin:0 auto\">\

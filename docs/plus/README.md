@@ -1,4 +1,6 @@
-# DockPanel Plus
+# QuickPanel
+
+产品名是 QuickPanel，以前叫 DockPanel Plus。程序名、服务名、`/opt/dockpanel` 和 `DOCKPANEL_` 开头的环境变量沿用原版，升级和合并原版都不受影响。
 
 在原版 [DockPanel](https://github.com/ovexro/dockpanel) 之上，补齐从宝塔迁移时最缺的功能，并加入多节点负载均衡、CDN 与 Pages 静态发布。
 所有增强都在侧边栏的 **「Plus 增强」** 分组里，仅管理员可见；界面右下角可切换 中 / EN。
@@ -32,6 +34,7 @@
 
 ## 文档
 
+- [下载网站与发布版本](website.md)：网站、安装包、部署到 Cloudflare
 - [与原版保持同步](UPSTREAM-SYNC.md)：分支约定、钩子清单、同步脚本
 - [从宝塔迁移](bt-migration.md)：导出脚本用法与注意事项
 - [单点登录](sso.md)：四种格式的设置方法，authentik 的完整步骤
@@ -39,6 +42,10 @@
 ## 怎么更新
 
 **不要用原版的安装脚本或原版的程序包更新 Plus 版**：那里面没有 Plus，换上后 Plus 功能会全部消失。面板里的「面板更新」因此只告诉你原版有没有新版本，不提供更新按钮；节点自动更新也不会执行。
+
+**从 Plus 网站装的**：在面板服务器上执行 `bash /opt/dockpanel/scripts/update.sh`，再到各节点上重新执行一次添加节点的命令。网站怎么搭、怎么发布版本见 [website.md](website.md)。
+
+**自己编译的**：
 
 1. 按 [与原版保持同步](UPSTREAM-SYNC.md) 把原版的新提交合并进 `plus` 分支并推送。
 2. 在面板服务器上，从这个仓库的 `plus` 分支克隆出来的目录里执行（需要 Rust 1.95+、Node.js 20.19+ 和约 4 GB 内存，编译要几分钟）：`BUILD_FROM_SOURCE=1 bash scripts/update.sh`。它会拉取当前分支的最新代码，丢掉这个目录里没有提交的改动。
@@ -48,7 +55,7 @@
 
 ## 多节点怎么用
 
-1. 在「服务器」里添加节点，节点上的代理程序需要是 Plus 版本（用本仓库编译出的 `dockpanel-agent` 替换）。
+1. 在「服务器」里添加节点，节点上的代理程序需要是 Plus 版本。面板是从 Plus 网站装的，添加命令会自动下载同版本的 Plus 节点程序；面板是自己编译的，添加命令会停下并说明原因，要自己把编译出的 `dockpanel-agent` 装到节点上。
 2. 在「负载均衡与 CDN」里新建站点，勾选要部署到的节点，保存即下发。
 3. 把域名解析到这些节点的 IP（多条 A 记录，或交给智能 DNS）。
 

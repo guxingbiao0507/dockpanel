@@ -7,7 +7,7 @@
 
 另有一个不需要节点的前端小测试 `web/list-text.mjs`：逐个按键往「每行一个」这类输入框里打字，回车和空格不能丢。装好前端依赖后运行 `node scripts/plus/tests/web/list-text.mjs`。`web/worker-cron.mjs` 核对 Workers 的定时规则和 Cloudflare 含义一致，有 Node 就能运行。`web/tabs-purge.mjs` 核对每个标签页各记各的节点，以及清 CDN 缓存有节点失败时的提示。
 
-`check_update.sh` 核对 `scripts/update.sh` 不会把 Plus 换回原版：在临时目录里跑，不动本机的面板，要用 root 运行。
+`check_update.sh` 核对 `scripts/update.sh` 不会把 Plus 换回原版：在临时目录里跑，不动本机的面板，要用 root 运行。`check_install.sh` 用同样的办法核对网站上的安装脚本：校验、版本号、已装宝塔、升级、节点程序的来源。
 
 ## 节点测试
 
