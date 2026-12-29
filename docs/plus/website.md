@@ -20,8 +20,8 @@ curl -fsSL https://你的网站/install.sh -o install.sh && sudo bash install.sh
 ## 发布一个版本
 
 1. 提交代码。打包的是提交过的内容，没提交的改动不会进去。
-2. 编译打包，需要 Linux 或 WSL，以及 Docker：`bash scripts/plus/release/build.sh v2.273.3-plus.1`。版本号是「v 原版版本 -plus. 序号」，国内网络加 `DPPLUS_MIRROR=cn`。第一次大约要一小时。
-3. 上传到 Cloudflare R2：`node scripts/plus/release/publish.mjs dist-release/v2.273.3-plus.1`。网站项目默认在本仓库旁边的 `quickpanel-site`，在别处时用 `SITE_DIR` 指定。加 `--local` 只放进本机的模拟存储，用来预览。
+2. 编译打包，需要 Linux 或 WSL，以及 Docker：`bash scripts/plus/release/build.sh v2.273.4-plus.1`。版本号是「v 原版版本 -plus. 序号」，国内网络加 `DPPLUS_MIRROR=cn`。第一次大约要一小时。
+3. 上传到 Cloudflare R2：`node scripts/plus/release/publish.mjs dist-release/v2.273.4-plus.1`。网站项目默认在本仓库旁边的 `quickpanel-site`，在别处时用 `SITE_DIR` 指定。加 `--local` 只放进本机的模拟存储，用来预览。
 
 已经发布的版本不能换内容，有问题就用下一个序号重新发。文件全部上传完才会切换最新版本，中途失败不影响用户。
 

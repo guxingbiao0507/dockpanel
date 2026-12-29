@@ -2,7 +2,7 @@
 # QuickPanel（基于 DockPanel 修改）安装 / 升级。没装过就安装，装过就升级到最新版，站点和数据保留。
 #   curl -fsSL https://你的网站/install.sh -o install.sh && sudo bash install.sh
 # 可选的环境变量：
-#   DOCKPANEL_VERSION=v2.273.3-plus.1   装指定版本，默认最新版
+#   DOCKPANEL_VERSION=v2.273.4-plus.1   装指定版本，默认最新版
 #   PANEL_DOMAIN=panel.example.com      面板域名，不设会询问，可留空用 IP 访问
 #   DOCKPANEL_PLUS_URL=https://…        换一个下载地址
 set -euo pipefail

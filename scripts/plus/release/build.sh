@@ -1,12 +1,12 @@
 #!/bin/bash
 # 编译并打包一个 Plus 版本：四个程序（x86_64、arm64，静态链接）、网页、源码包、校验表。
-# 用法: scripts/plus/release/build.sh v2.273.3-plus.1 [输出目录]      需要 Linux/WSL 和 Docker
+# 用法: scripts/plus/release/build.sh v2.273.4-plus.1 [输出目录]      需要 Linux/WSL 和 Docker
 #   REF=提交号       打包哪个提交，默认 HEAD（没有提交的改动不会进包）
 #   ARCHES="amd64"   只编译一种架构，默认两种都编
 #   DPPLUS_MIRROR=cn 从国内镜像下载编译工具和依赖
 set -euo pipefail
 TAG="${1:-}"; REF="${REF:-HEAD}"; ARCHES="${ARCHES:-amd64 arm64}"
-[[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-plus\.[0-9]+$ ]] || { echo "版本号要写成 v原版版本-plus.序号，例如 v2.273.3-plus.1" >&2; exit 2; }
+[[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-plus\.[0-9]+$ ]] || { echo "版本号要写成 v原版版本-plus.序号，例如 v2.273.4-plus.1" >&2; exit 2; }
 BASE="${BASH_REMATCH[1]}"
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd); OUT="${2:-$ROOT/dist-release}/$TAG"
 g() { git -c safe.directory='*' -C "$ROOT" "$@"; }

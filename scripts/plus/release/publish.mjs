@@ -1,5 +1,5 @@
 // 把 build.sh 打好的版本上传到网站的 R2 存储桶。
-// 用法: node scripts/plus/release/publish.mjs dist-release/v2.273.3-plus.1 [--local]
+// 用法: node scripts/plus/release/publish.mjs dist-release/v2.273.4-plus.1 [--local]
 //   网站是单独的项目，默认在本仓库旁边的 quickpanel-site，放在别处时用 SITE_DIR=目录 指定；要先装好它的依赖
 //   第一次还要在网站目录执行 npx wrangler login 和 npx wrangler r2 bucket create quickpanel-releases
 //   --local 只放进本机的模拟存储，配合网站的 pnpm preview:cf 试用，不碰 Cloudflare 账户
