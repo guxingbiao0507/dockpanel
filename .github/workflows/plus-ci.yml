@@ -38,6 +38,8 @@ jobs:
         run: sudo bash scripts/plus/tests/check_update.sh
       - name: 安装脚本
         run: sudo bash scripts/plus/tests/check_install.sh
+      - name: 添加节点时核对面板证书
+        run: bash scripts/plus/tests/check_join.sh
       - name: 脚本语法
         run: |
           set -e

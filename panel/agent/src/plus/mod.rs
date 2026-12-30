@@ -21,6 +21,7 @@ pub mod names;
 pub mod ngx;
 mod panelweb;
 pub mod pages;
+pub mod panelpin;
 pub mod php;
 pub mod predeploy;
 pub mod realip;

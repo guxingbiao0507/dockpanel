@@ -11,6 +11,7 @@ pub mod dns;
 mod edge;
 mod jobs;
 mod offsite;
+pub mod join;
 pub mod notify;
 mod presets;
 mod traffic;

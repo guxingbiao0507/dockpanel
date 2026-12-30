@@ -73,7 +73,9 @@
 | `scripts/{agent-self-update.sh,restore-snapshot.sh}` | `chmod 0711 "$STATE_DIR"`，原版是 0700 | 旧版 PHP 的套接字和 CDN 缓存在 `/var/lib/dockpanel/plus` 下，0700 会让 nginx 进不去，升级后这些网站全部 502 |
 | `scripts/update.sh` | “DockPanel Plus” 一段；`GITHUB_REPO` 可用 `DOCKPANEL_GITHUB_REPO` 指定；拉取代码时用 `$SYNC_BRANCH`；`PLUS_URL` 几处 | 不下载原版程序；从源码更新时跟着当前分支，不换成 `main` |
 | `scripts/setup.sh` | `PLUS_URL`、`GITHUB_REPO` 两行，`download_binaries` 里用到 `PLUS_URL` 的四处 | 从 Plus 网站下载，没有下载地址时拒绝装成原版；取不到校验表就停止 |
-| `scripts/install-agent.sh` | `BASE_URL` 后面的 `PLUS_URL` 一段；两处取不到校验值改为停止 | 新节点装 Plus 节点程序，而不是原版 |
+| `scripts/install-agent.sh` | `BASE_URL` 后面的 `PLUS_URL` 一段；两处取不到校验值改为停止；`--panel-pin` 和安装前连一次面板 | 新节点装 Plus 节点程序，而不是原版；连不上面板的节点装了也没用，先停下 |
+| `panel/backend/src/routes/servers.rs` | 添加节点的命令：`crate::plus::join::address`、`join::finish` | 没设域名的面板给出正在用的地址，并带上证书指纹，否则节点不认自签名证书，永远「待连接」 |
+| `panel/agent/src/services/phone_home.rs` | `crate::plus::panelpin::client()` 两处、`panelpin::why` 一处 | 按指纹核对面板证书；连不上时日志写出具体原因 |
 | `panel/frontend/vite.config.ts` | `brand()` 插件 | 产品名 QuickPanel。前端源码仍写 DockPanel，构建时由 `panel/frontend/brand.ts` 统一替换，合并时照收原版的写法即可 |
 | `panel/backend/src`、`panel/agent/src`、三个安装脚本 | 邮件、告警标题、两步验证名称、提示文字里的 QuickPanel | 产品名。配置文件里的 `Managed by DockPanel`、请求头 `X-DockPanel-*` 是程序识别用的，不能改 |
 | `panel/frontend/src/pages/Telemetry.tsx` | `<UpdateNote />` 与三处 `PLUS_BUILD` | 一键升级的界面；停用原版的几个按钮 |

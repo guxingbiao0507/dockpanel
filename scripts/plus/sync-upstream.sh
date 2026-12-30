@@ -77,6 +77,11 @@ hooks() {
   check scripts/setup.sh 'if [ -z "$PLUS_URL" ] && [ -z "${DOCKPANEL_GITHUB_REPO:-}" ]; then'
   check scripts/setup.sh '[ -z "$PLUS_URL" ] || { error'
   check scripts/install-agent.sh 'BASE_URL="$PLUS_URL/$PLUS_VERSION"'
+  check scripts/install-agent.sh '--panel-pin) PANEL_PIN="$2"; shift 2 ;;'
+  check scripts/install-agent.sh 'DOCKPANEL_PANEL_PIN=$PANEL_PIN'
+  check panel/backend/src/routes/servers.rs 'crate::plus::join::address(&headers)'
+  check panel/backend/src/routes/servers.rs 'crate::plus::join::finish(install_script, panel_url.as_deref())'
+  count panel/agent/src/services/phone_home.rs 'crate::plus::panelpin::client()' 2
   count scripts/install-agent.sh 'refusing to install."; exit 1' 2
   check scripts/update.sh 'git fetch --depth=1 origin "$SYNC_BRANCH"'
   check panel/frontend/src/pages/Telemetry.tsx '<UpdateNote />'

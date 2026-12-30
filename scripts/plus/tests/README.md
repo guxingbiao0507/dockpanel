@@ -7,7 +7,7 @@
 
 另有一个不需要节点的前端小测试 `web/list-text.mjs`：逐个按键往「每行一个」这类输入框里打字，回车和空格不能丢。装好前端依赖后运行 `node scripts/plus/tests/web/list-text.mjs`。`web/worker-cron.mjs` 核对 Workers 的定时规则和 Cloudflare 含义一致，有 Node 就能运行。`web/tabs-purge.mjs` 核对每个标签页各记各的节点，以及清 CDN 缓存有节点失败时的提示。
 
-`check_update.sh` 核对 `scripts/update.sh` 不会把 Plus 换回原版：在临时目录里跑，不动本机的面板，要用 root 运行。`check_install.sh` 用同样的办法核对网站上的安装脚本：校验、版本号、已装宝塔、升级、节点程序的来源。
+`check_update.sh` 核对 `scripts/update.sh` 不会把 Plus 换回原版：在临时目录里跑，不动本机的面板，要用 root 运行。`check_install.sh` 用同样的办法核对网站上的安装脚本：校验、版本号、已装宝塔、升级、节点程序的来源。`check_join.sh` 对着仿真的自签名面板核对添加节点的脚本：指纹对得上才继续，换了证书、证书不受信任、连不上时停下并说明。
 
 ## 节点测试
 
@@ -43,6 +43,7 @@
 | `p10_traffic` | 防火墙和监控报表的面板接口：按网站开关、封禁与解封的审计、参数转发、不合法的域名 |
 | `p11_sso` | 单点登录：对着仿真登录服务（`panel/idpmock.py`）走完整的 OIDC 和 OAuth 2.0 登录；签名、受众、过期、nonce、state 不对的一律不收；用户组限制与管理员升降；按邮箱匹配的规则；自己绑定、两步验证、改密码后绑定失效；密钥的保管 |
 | `p12_update` | 一键升级：对着本机的仿真下载网站检查新版本；网站出错时留着上次的结果；版本不对、从源码编译的面板拒绝；节点没升上去就不动面板；面板没升成时说清原因、可以重来。`/opt/dockpanel/scripts` 里的升级脚本在测试期间换成假的，结束时换回 |
+| `p13_join` | 用 IP 访问的面板加节点：命令里是正在用的地址和面板证书的指纹；用域名时照常检查证书；不安全或节点用不了的地址不写进命令 |
 
 新增面板接口时要在 `panel/routes.txt` 里加一行，`p6_access` 会核对这份清单和源码一致。不要求管理员身份的接口写在 `panel/routes-open.txt`，并说明原因。
 

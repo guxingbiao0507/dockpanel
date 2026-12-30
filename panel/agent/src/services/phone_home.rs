@@ -130,7 +130,7 @@ pub async fn run(config: PhoneHomeConfig, cpu: CpuSampler) {
         auto_update_loop(update_config).await;
     });
 
-    let client = reqwest::Client::new();
+    let client = crate::plus::panelpin::client();
     let checkin_url = format!("{}/api/agent/checkin", config.central_url);
 
     loop {
@@ -159,7 +159,7 @@ pub async fn run(config: PhoneHomeConfig, cpu: CpuSampler) {
                 }
             }
             Err(e) => {
-                tracing::warn!("Phone-home checkin error: {e}");
+                tracing::warn!("Phone-home checkin error: {}", crate::plus::panelpin::why(&e));
             }
         }
 
@@ -180,7 +180,7 @@ pub async fn run(config: PhoneHomeConfig, cpu: CpuSampler) {
 /// does not come up, and is pinned by tests. So the timer goes through it, and
 /// nothing in this file touches a binary any more (s233).
 async fn auto_update_loop(config: PhoneHomeConfig) {
-    let client = reqwest::Client::new();
+    let client = crate::plus::panelpin::client();
     let version_url = format!("{}/api/agent/version", config.central_url);
     let current_version = env!("CARGO_PKG_VERSION");
 

@@ -164,7 +164,7 @@ pub async fn create(
     // forever. Fall back to the address the operator just typed for this server
     // — they are on the panel, so they know where it is.
     let panel_url = if state.config.base_url.trim().is_empty() {
-        None
+        crate::plus::join::address(&headers)
     } else {
         Some(state.config.base_url.trim().trim_end_matches('/').to_string())
     };
@@ -182,6 +182,8 @@ pub async fn create(
             server.id
         ),
     };
+
+    let install_script = crate::plus::join::finish(install_script, panel_url.as_deref()).await;
 
     let caller_ip = crate::routes::client_ip(&headers);
 

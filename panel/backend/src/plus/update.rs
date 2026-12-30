@@ -32,6 +32,8 @@ use crate::AppState;
 
 /// Written by the site's installer; a panel built by hand has none.
 const URL_FILE: &str = "/opt/dockpanel/scripts/plus/download-url";
+/// Where `update.sh` leaves how it went.
+const VERDICT: &str = "/var/lib/dockpanel/last-panel-update.json";
 const SEEN: &str = "plus_update_seen";
 const ASKED: &str = "plus_update_asked";
 
@@ -332,6 +334,10 @@ async fn start(State(state): State<AppState>, AdminUser(claims): AdminUser, Json
     let run = if plan.is_empty() { None } else {
         Some(panel_update::create_fleet_run(&state.db, &target, &plan, true, b.panel, Some(claims.sub)).await.map_err(|e| internal_error("update run", e))?)
     };
+    if b.panel {
+        // Tried again within a second of a failure, the old reason would pass for this run's.
+        let _ = tokio::fs::remove_file(VERDICT).await;
+    }
     let ask = Ask { at: Utc::now(), target: target.clone(), by: claims.email.clone(), panel: b.panel, run, error: String::new() };
     save(&state.db, ASKED, &ask).await.map_err(|e| internal_error("update run", e))?;
     audit(&state, &claims, None, "plus.update.start", "panel", &target).await;

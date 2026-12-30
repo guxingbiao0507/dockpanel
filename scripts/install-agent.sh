@@ -14,6 +14,7 @@ PANEL_URL=""
 TOKEN=""
 SERVER_ID=""
 AGENT_PORT="9443"
+PANEL_PIN=""   # Plus: the public key of a panel that signed its own certificate
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -22,6 +23,7 @@ while [[ $# -gt 0 ]]; do
         --token) TOKEN="$2"; shift 2 ;;
         --server-id) SERVER_ID="$2"; shift 2 ;;
         --port) AGENT_PORT="$2"; shift 2 ;;
+        --panel-pin) PANEL_PIN="$2"; shift 2 ;;
         *) echo "Unknown argument: $1"; exit 1 ;;
     esac
 done
@@ -50,6 +52,22 @@ if [[ "$PANEL_URL" == --* || "$TOKEN" == --* || "$SERVER_ID" == --* ]]; then
     echo "  --server-id '$SERVER_ID'). One of the values is probably missing."
     exit 1
 fi
+
+# Plus: a node that cannot report in stays "pending" for ever, so find out now.
+# With a pin, `-k` only drops the check of who signed the certificate: curl still
+# refuses any other key.
+PIN_ARGS=()
+if [ -n "$PANEL_PIN" ]; then
+    [[ "$PANEL_PIN" =~ ^sha256//[A-Za-z0-9+/]{43}=$ ]] || { echo "Error: --panel-pin 不对，请从面板重新复制完整的命令。"; exit 1; }
+    PIN_ARGS=(-k --pinnedpubkey "$PANEL_PIN")
+fi
+PIN_RC=0; curl -fsS --max-time 20 "${PIN_ARGS[@]}" -o /dev/null "${PANEL_URL%/}/api/auth/setup-status" || PIN_RC=$?
+case $PIN_RC in
+    0) ;;
+    90) echo "Error: $PANEL_URL 的证书不是添加命令里写的那一张，已停止。面板换过证书的话，请删除这个节点重新添加；没换过，说明连到的不是你的面板。"; exit 1 ;;
+    60) echo "Error: $PANEL_URL 的证书不受信任，节点不会向它报到，已停止。请给面板换上正式证书，或者用 IP 打开面板重新添加节点，那样命令里会带上证书指纹。"; exit 1 ;;
+    *) echo "Error: 这台服务器连不上面板 $PANEL_URL（curl 退出码 $PIN_RC），装了也报到不了，已停止。请检查地址、面板服务器的防火墙和安全组。"; exit 1 ;;
+esac
 
 echo "======================================"
 echo "  QuickPanel Agent Installer (Remote)"
@@ -208,6 +226,7 @@ AGENT_LISTEN_TCP=0.0.0.0:$AGENT_PORT
 DOCKPANEL_SERVER_TOKEN=$TOKEN
 DOCKPANEL_SERVER_ID=$SERVER_ID
 DOCKPANEL_CENTRAL_URL=$PANEL_URL
+DOCKPANEL_PANEL_PIN=$PANEL_PIN
 ENVEOF
 chmod 600 /etc/dockpanel/agent.env
 
