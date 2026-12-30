@@ -27,7 +27,7 @@ IN
 WEB=$!
 echo "[2/2] 编译程序：$ARCHES（第一次要十几分钟）"
 docker run --rm -i -v "$OUT:/out" -v dpplus-release-cargo:/usr/local/cargo/registry -v dpplus-release-target:/target \
-  -e CN="${DPPLUS_MIRROR:-}" -e ARCHES="$ARCHES" -e CARGO_BUILD_JOBS="${JOBS:-}" "${REG}rust:1-bookworm" bash -euo pipefail <<'IN'
+  -e CN="${DPPLUS_MIRROR:-}" -e ARCHES="$ARCHES" -e DPPLUS_VERSION="${TAG#v}" -e CARGO_BUILD_JOBS="${JOBS:-}" "${REG}rust:1-bookworm" bash -euo pipefail <<'IN'
 [ -n "$CARGO_BUILD_JOBS" ] || unset CARGO_BUILD_JOBS
 PIP=(); if [ "$CN" = cn ]; then
   PIP=(-i https://pypi.tuna.tsinghua.edu.cn/simple); export RUSTUP_DIST_SERVER=https://rsproxy.cn

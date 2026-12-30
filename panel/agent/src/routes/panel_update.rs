@@ -88,6 +88,9 @@ static STATE: Mutex<AgentUpdateState> = Mutex::new(AgentUpdateState::Idle);
 #[derive(Debug, Deserialize)]
 struct UpdateRequest {
     target_version: String,
+    /// Plus: where the panel gets its own releases from.
+    #[serde(default)]
+    plus_url: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -134,7 +137,7 @@ async fn apply_panel_update(
     Json(body): Json<UpdateRequest>,
 ) -> Result<Json<ApplyResponse>, (axum::http::StatusCode, String)> {
     let target = body.target_version.trim().to_string();
-    match start_agent_self_update(&target).await {
+    match start_agent_self_update(&target, body.plus_url.as_deref()).await {
         Ok(()) => Ok(Json(ApplyResponse {
             accepted: true,
             target_version: target,
@@ -181,12 +184,15 @@ impl std::fmt::Display for StartUpdateError {
 /// own periodic check, so both get the same validation, the same liveness
 /// guard, and the same checksum-verified, health-verified, rollback-capable
 /// updater.
-pub(crate) async fn start_agent_self_update(target: &str) -> Result<(), StartUpdateError> {
+pub(crate) async fn start_agent_self_update(target: &str, plus_url: Option<&str>) -> Result<(), StartUpdateError> {
     let target = target.trim().to_string();
-    if !validate_target_version(&target) {
+    if !validate_target_version(&target) && !crate::plus::is_release(&target) {
         return Err(StartUpdateError::Invalid(target));
     }
-    crate::plus::may_self_update().map_err(StartUpdateError::Internal)?;
+    let plus_url = crate::plus::may_self_update(&target, plus_url).map_err(StartUpdateError::Internal)?;
+    if crate::plus::updater_running().await {
+        return Err(StartUpdateError::InFlight);
+    }
     // A full panel install keeps the panel updater (it has an API, a frontend
     // and a database to move). Everything else — i.e. every box added with
     // install-agent.sh, which is the entire fleet population — gets the
@@ -245,7 +251,7 @@ pub(crate) async fn start_agent_self_update(target: &str) -> Result<(), StartUpd
     }
 
     tokio::spawn(async move {
-        run_update_subprocess(target, mode).await;
+        run_update_subprocess(target, mode, plus_url).await;
     });
 
     Ok(())
@@ -273,7 +279,10 @@ async fn write_agent_update_script() -> std::io::Result<()> {
     Ok(())
 }
 
-async fn run_update_subprocess(target: String, mode: UpdateMode) {
+async fn run_update_subprocess(target: String, mode: UpdateMode, plus_url: String) {
+    // Plus: the restart this performs forgets when it began, so an earlier run's
+    // verdict left on disk would be reported as this one's.
+    let _ = std::fs::remove_file(AGENT_UPDATE_RESULT_PATH);
     // Both updaters restart dockpanel-agent.service, and that unit is
     // KillMode=control-group — so anything still in this process's cgroup when
     // that happens is SIGTERMed mid-update. PID1 has to own the work
@@ -292,7 +301,8 @@ async fn run_update_subprocess(target: String, mode: UpdateMode) {
     cmd.arg("--quiet")
         .arg("--collect")
         .arg(format!("--unit={unit}"))
-        .arg(format!("--setenv=DOCKPANEL_VERSION={target}"));
+        .arg(format!("--setenv=DOCKPANEL_VERSION={target}"))
+        .arg(format!("--setenv=DOCKPANEL_PLUS_URL={plus_url}"));
 
     match mode {
         UpdateMode::FullPanel => {
@@ -548,7 +558,7 @@ async fn get_panel_update_status() -> Json<serde_json::Value> {
             // binary that is executing, not a prediction made by the process
             // that launched the update. A panel too old to check `/health`
             // still gets a truthful answer from this.
-            Some(Ok(version)) if version == env!("CARGO_PKG_VERSION") => {
+            Some(Ok(version)) if version == crate::plus::running() => {
                 value = serde_json::to_value(AgentUpdateState::Succeeded {
                     version,
                     completed_at: chrono::Utc::now(),
@@ -562,7 +572,7 @@ async fn get_panel_update_status() -> Json<serde_json::Value> {
     if let Some(obj) = value.as_object_mut() {
         obj.insert(
             "running_version".into(),
-            serde_json::Value::String(env!("CARGO_PKG_VERSION").to_string()),
+            serde_json::Value::String(crate::plus::running().to_string()),
         );
     }
     Json(value)

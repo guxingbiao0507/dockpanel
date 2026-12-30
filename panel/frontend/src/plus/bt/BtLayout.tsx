@@ -7,6 +7,8 @@ import { Icon } from "../../data/icons";
 import { isMenuHidden } from "../../data/menuOptions";
 import type { NavItem } from "../../data/navItems";
 import { badgeCount, useLayoutState } from "../../hooks/useLayoutState";
+import { api } from "../../api";
+import type { PlusUpdate } from "../UpdateNote";
 import { getLang, LANG_EVENT, type Lang } from "../i18n";
 import { btFeatured, btMain, type BtEntry } from "./menu";
 import { setUiMode } from "./mode";
@@ -97,6 +99,19 @@ function useLang(): Lang {
 }
 
 /** 多于一个节点时才出现的节点切换。 */
+/** 有新版本时顶栏提醒管理员；进面板时查一次，查的是后端存着的结果，不联网 */
+function UpdateChip({ zh, admin }: { zh: boolean; admin: boolean }) {
+  const [latest, setLatest] = useState("");
+  useEffect(() => {
+    if (!admin) return;
+    let on = true;
+    api.get<PlusUpdate>("/plus/update").then((d) => { if (on && d.can && d.fresh) setLatest(d.latest); }).catch(() => {});
+    return () => { on = false; };
+  }, [admin]);
+  if (!latest) return null;
+  return <Link to="/telemetry" className="bt-chip font-semibold" title={zh ? `有新版本 v${latest}` : `v${latest} is available`}><span className="w-2 h-2 rounded-full bg-warn-500" />{zh ? "有新版本" : "Update"}</Link>;
+}
+
 function NodePicker({ zh }: { zh: boolean }) {
   const { servers, activeServer, setActiveServerId } = useServer();
   const [open, setOpen] = useState(false);
@@ -326,6 +341,7 @@ export default function BtLayout() {
             </span>
           )}
           <span className="flex-1" />
+          <UpdateChip zh={zh} admin={state.user.role === "admin"} />
           {state.firingCount > 0 && (
             <Link to="/monitoring?tab=alerts" className="bt-chip !bg-danger-500/10 !text-danger-500 font-semibold">
               {zh ? `${badgeCount(state.firingCount)} 条告警` : `${badgeCount(state.firingCount)} firing`}

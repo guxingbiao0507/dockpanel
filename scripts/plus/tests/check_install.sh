@@ -23,11 +23,17 @@ go A=1; [ $RC = 0 ] && grep -q "RAN-update $V" <<<"$O" && [ "$(cat "$D/keep-me")
 # 升级失败、安装中断：另做一个版本，它的 update.sh 会失败
 V2=v9.9.9-plus.2; mkdir -p "$W/$V2"; echo 'exit 3' > "$S/update.sh"; echo 'echo RAN-setup; exit 4' > "$S/setup.sh"; tar czf "$W/$V2/dockpanel-src.tar.gz" -C "$T/src" dockpanel; (cd "$W/$V2" && sha256sum dockpanel-src.tar.gz > checksums.txt)
 go DOCKPANEL_VERSION=$V2; [ $RC = 3 ] && [ "$(cat "$D/PLUS_VERSION")" = $V ] && grep -qF "PLUS_VERSION=\"\${DOCKPANEL_VERSION:-$V}\"" "$D/scripts/install-agent.sh"; ck "升级失败：版本记录改回原来的" $?
+# 面板里点升级时，只能从这份记录里知道为什么没开始
+J="$T/a/var/lib/dockpanel/last-panel-update.json"; said() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not (d["ok"] is False and d["stage"]=="download" and d["target_version"]==sys.argv[2] and sys.argv[3] in d["detail"]))' "$J" "$@"; }
+[ ! -e "$J" ]; ck "交给 update.sh 之后由它自己记录" $?
+go DOCKPANEL_VERSION=v8.8.8-plus.1; [ $RC != 0 ] && said v8.8.8-plus.1 '取不到'; ck "升级没开始就停下：记下原因" $?
+cp -r "$W/$V" "$W/v7.7.7-plus.1"; echo x >> "$W/v7.7.7-plus.1/dockpanel-src.tar.gz"; go DOCKPANEL_VERSION=v7.7.7-plus.1; [ $RC != 0 ] && said v7.7.7-plus.1 '对不上' && [ "$(cat "$D/PLUS_VERSION")" = $V ]; ck "升级包和校验表对不上：记下原因，版本不变" $?
+printf 'not a tar' > "$W/v7.7.7-plus.1/dockpanel-src.tar.gz"; (cd "$W/v7.7.7-plus.1" && sha256sum dockpanel-src.tar.gz > checksums.txt); go DOCKPANEL_VERSION=v7.7.7-plus.1; [ $RC != 0 ] && said v7.7.7-plus.1 '出错'; ck "升级包解不开：记下原因" $?
 R=e; go DOCKPANEL_VERSION=$V2; r1=$RC; mkdir -p "$T/e/usr/local/bin"; cp "$T/a/usr/local/bin/dockpanel-api" "$T/e/usr/local/bin/"; go DOCKPANEL_VERSION=$V2; [ $r1 = 4 ] && [ $RC = 4 ] && grep -q RAN-setup <<<"$O"; ck "安装中断后重新执行：继续安装，不当成升级" $?
 [ ! -e "$D/.git" ] && ls -d "$D"/.git.before-plus-* >/dev/null; ck "以前克隆的 .git 收起来，没有删" $?
 R=b; mkdir -p "$T/b/www/server/panel"; go A=1; [ $RC != 0 ] && grep -q '装着宝塔' <<<"$O" && [ ! -e "$T/b/opt" ]; ck "装着宝塔时停下，什么都没改" $?
 R=c; go DOCKPANEL_VERSION='v1; rm'; [ $RC != 0 ] && grep -q '版本号不对' <<<"$O"; ck "版本号格式不对时停下" $?
-go DOCKPANEL_VERSION=v8.8.8-plus.1; [ $RC != 0 ] && [ ! -e "$T/c/opt" ]; ck "没有这个版本时停下，什么都没改" $?
+go DOCKPANEL_VERSION=v8.8.8-plus.1; [ $RC != 0 ] && [ ! -e "$T/c/opt" ] && [ ! -e "$T/c/var" ]; ck "没有这个版本时停下，什么都没改" $?
 go DOCKPANEL_PLUS_URL=http://example.invalid/dl; [ $RC != 0 ] && grep -q '必须是 https' <<<"$O"; ck "不接受不加密的下载地址" $?
 echo tampered >> "$W/$V/dockpanel-src.tar.gz"; go A=1; [ $RC != 0 ] && grep -q '对不上' <<<"$O" && [ ! -e "$T/c/opt" ]; ck "文件被改过时停下，什么都没改" $?
 : > "$W/$V/checksums.txt"; go A=1; [ $RC != 0 ] && [ ! -e "$T/c/opt" ]; ck "校验表是空的也停下" $?

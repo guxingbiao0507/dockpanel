@@ -15,7 +15,7 @@
 curl -fsSL https://你的网站/install.sh -o install.sh && sudo bash install.sh
 ```
 
-没装过就安装，装过就升级。之后也可以直接 `sudo bash /opt/dockpanel/scripts/update.sh`，它记得下载地址。
+没装过就安装，装过就升级。装好以后在面板的「面板更新」里点一下就能升级面板和所有节点；也可以在服务器上执行 `sudo bash /opt/dockpanel/scripts/update.sh`，它记得下载地址。面板靠 `/dl/latest.json` 发现新版本，节点从面板告诉它的同一个地址下载。
 
 ## 发布一个版本
 
@@ -30,6 +30,7 @@ curl -fsSL https://你的网站/install.sh -o install.sh && sudo bash install.sh
 - 只接受 https 的下载地址（本机除外）。
 - 源码包、网页和程序都要和 `checksums.txt` 对上才会安装；取不到校验表就停止。
 - 升级没成功时，版本记录会改回原来的版本。
+- 面板和节点只接受「v 原版版本 -plus. 序号」这种版本号，不会降级，也不会换成原版。
 - 校验表和文件在同一个地方，能发现下载损坏，挡不住存储账户被盗。目前没有数字签名。
 
 ## 测试

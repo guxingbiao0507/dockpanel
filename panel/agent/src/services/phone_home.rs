@@ -90,7 +90,7 @@ fn collect_system_info(cpu: &CpuSampler) -> serde_json::Value {
         "disk_gb": disk_total_gb,
         "disk_used_gb": disk_used_gb,
         "disk_usage_pct": disk_usage_pct,
-        "agent_version": env!("CARGO_PKG_VERSION"),
+        "agent_version": crate::plus::running(),
         // Live metrics
         "cpu_usage": cpu.usage(),
         "mem_used_mb": sys.as_ref().map_or(0, |s| (s.used_memory() / 1_048_576) as i64),
@@ -215,7 +215,7 @@ async fn auto_update_loop(config: PhoneHomeConfig) {
                         "Panel target is {target}, running {current_version} — starting self-update"
                     );
                     if let Err(e) =
-                        crate::routes::panel_update::start_agent_self_update(&target).await
+                        crate::routes::panel_update::start_agent_self_update(&target, None).await
                     {
                         tracing::warn!("Agent self-update did not start: {e}");
                     }

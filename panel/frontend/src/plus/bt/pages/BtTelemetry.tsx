@@ -183,6 +183,8 @@ function PanelUpdate({ s }: { s: Shared }) {
   const [config, setConfig] = useState<Config | null>(null);
   const [failed, setFailed] = useState(false);
   const { status, statusError, unreachable, refresh } = s;
+  // 用安装命令装的面板从自己的网站升级，原版有没有新版本和它无关；还不知道是哪种时先不显示
+  const [own, setOwn] = useState<boolean | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -217,19 +219,27 @@ function PanelUpdate({ s }: { s: Shared }) {
   const target = status?.target_version || "";
   const url = safeUrl(config?.update_release_url);
   const verdicts = [
-    ...(status?.last_panel_update ? [{ v: status.last_panel_update as Verdict, name: t(`更新到 v${bare(status.last_panel_update.target_version)}`, `Update to v${bare(status.last_panel_update.target_version)}`), restore: false }] : []),
+    ...(own === false && status?.last_panel_update ? [{ v: status.last_panel_update as Verdict, name: t(`更新到 v${bare(status.last_panel_update.target_version)}`, `Update to v${bare(status.last_panel_update.target_version)}`), restore: false }] : []),
     ...(status?.last_restore ? [{ v: status.last_restore as Verdict, name: t("快照回滚", "Snapshot rollback"), restore: true }] : []),
   ].sort((a, b) => b.v.finished_at.localeCompare(a.v.finished_at));
   return (
     <BtCard>
-      <div className="mb-3"><UpdateNote /></div>
+      <div className="mb-4"><UpdateNote onLoad={setOwn} /></div>
       {notices}
       {unreachable && <div className="mb-3"><BtNotice kind="error">{t(`更新状态获取失败：${statusError}`, `Update status: ${statusError}`)} <button type="button" className="bt-link" onClick={() => { void refresh(); }}>{t("重试", "Retry")}</button></BtNotice></div>}
-      {flying && <div className="mb-3"><BtNotice kind="info">{target.startsWith("rollback:") ? t("正在回滚到快照…", "Rolling back to a snapshot…") : t(`正在更新到 v${bare(target)}…`, `Updating to v${bare(target)}…`)}{status?.last_log_line && <span className="block font-mono text-xs mt-1 break-all">{status.last_log_line}</span>}</BtNotice></div>}
+      {flying && (own === false || target.startsWith("rollback:")) && <div className="mb-3"><BtNotice kind="info">{target.startsWith("rollback:") ? t("正在回滚到快照…", "Rolling back to a snapshot…") : t(`正在更新到 v${bare(target)}…`, `Updating to v${bare(target)}…`)}{status?.last_log_line && <span className="block font-mono text-xs mt-1 break-all">{status.last_log_line}</span>}</BtNotice></div>}
       {!config ? <div className="bt-empty">{failed ? <>{t("加载失败。", "Could not load. ")}<button type="button" className="bt-link" onClick={() => { setError(""); void load(); }}>{t("重试", "Retry")}</button></> : t("加载中…", "Loading…")}</div> : (
         <>
+          {own && (
+            <label className="inline-flex items-center gap-2 mb-3">{t("自动检查新版本", "Automatic check")}
+              <select className="bt-select" style={{ width: "auto" }} value={status?.channel === "hold" ? "hold" : "stable"} disabled={!status || !!busy} onChange={(e) => { void channel(e.target.value); }}>
+                <option value="stable">{t("每 6 小时一次", "Every 6 hours")}</option>
+                <option value="hold">{t("不检查", "Off")}</option>
+              </select>
+            </label>
+          )}
+          {own === false && <>
           <dl className="bt-kv mb-4">
-            <div><dt>{t("当前版本", "Installed")}</dt><dd>v{bare(status?.current_version || config.current_version) || "-"}</dd></div>
             <div><dt>{t("原版最新版本", "Latest upstream")}</dt><dd className={next ? "text-warn-500" : undefined}>{next ? `v${next}` : config.update_checked_at ? t("没有发现新版本", "No newer version found") : t("还没检查过", "Not checked yet")}</dd></div>
             <div><dt>{t("上次检查", "Last checked")}</dt><dd>{config.update_checked_at ? localTime(config.update_checked_at) : "-"}</dd></div>
           </dl>
@@ -245,7 +255,8 @@ function PanelUpdate({ s }: { s: Shared }) {
               </select>
             </label>
           </BtToolbar>
-          {next && (
+          </>}
+          {own === false && next && (
             <div className="bt-section mb-4">
               <h3 className="bt-section-title mb-2">{t(`原版 v${next} 更新说明`, `v${next} release notes`)}{url && <a className="bt-link ml-3 text-xs font-normal" href={url} target="_blank" rel="noopener noreferrer">{t("在 GitHub 查看", "View on GitHub")}</a>}</h3>
               <pre className="bt-pre" style={{ maxHeight: 320, whiteSpace: "pre-wrap" }}>{config.update_release_notes || t("（没有说明）", "(none)")}</pre>
@@ -269,11 +280,11 @@ function PanelUpdate({ s }: { s: Shared }) {
           ))}
         </>
       )}
-      {!flying && (status?.state === "rolled_back" || status?.state === "failed") && !verdicts.some((x) => !x.v.ok) && (
+      {own === false && !flying && (status?.state === "rolled_back" || status?.state === "failed") && !verdicts.some((x) => !x.v.ok) && (
         <div className="mb-3"><BtNotice kind="error">{status.state === "rolled_back" ? t(`更新到 v${bare(status.attempted_version)} 没有成功，已退回当前版本。`, `The update to v${bare(status.attempted_version)} did not take; the panel is on its previous version.`) : t(`上次更新失败：${status.reason || "没有给出原因"}`, `The last update failed: ${status.reason || "no reason given"}`)}</BtNotice></div>
       )}
       <ul className="bt-tips mt-3">
-        <li>{t("这里只告诉你原版有没有新版本。测试版会包括还没正式发布的版本；暂停自动检查时仍可以手动检查。", "This only tells you whether upstream has a newer version. Candidate includes pre-releases. Hold stops automatic checks; manual checks still work.")}</li>
+        <li>{own ? t("升级不影响网站，数据保留。升级前的面板快照在「面板快照」里，需要时可以退回去。", "Updating does not affect sites. The snapshot taken before it is under Snapshots.") : t("这里只告诉你原版有没有新版本。测试版会包括还没正式发布的版本；暂停自动检查时仍可以手动检查。", "This only tells you whether upstream has a newer version. Candidate includes pre-releases. Hold stops automatic checks; manual checks still work.")}</li>
       </ul>
     </BtCard>
   );
@@ -400,7 +411,6 @@ function Fleet({ s }: { s: Shared }) {
   return (
     <>
       <BtCard>
-        <div className="mb-3"><UpdateNote /></div>
         {notices}
         {Object.entries(errors).map(([k, e]) => <div key={k} className="mb-3"><BtNotice kind="error">{k === "nodes" ? t("节点列表", "Nodes") : t("更新记录", "Update runs")}{t("加载失败：", " could not load: ")}{e}</BtNotice></div>)}
         <BtToolbar>
@@ -409,7 +419,7 @@ function Fleet({ s }: { s: Shared }) {
         </BtToolbar>
         <BtTable rows={nodes || []} columns={nodeCols} rowKey={idOf} loading={nodes === null} empty={errors.nodes ? t("加载失败，请刷新重试", "Could not load") : t("没有节点", "No nodes")} />
         <ul className="bt-tips mt-3">
-          <li>{t("更新节点：把自己编译的 dockpanel-agent 换到那台服务器的 /usr/local/bin/，再重启 dockpanel-agent 服务。网站不受影响。", "To update a node, put your own build of dockpanel-agent into its /usr/local/bin/ and restart the dockpanel-agent service. Sites are not affected.")}</li>
+          <li>{t("升级节点在「面板更新」页签里，和面板一起升，也可以单独补上落后的节点。面板是自己编译的，就把编译出的 dockpanel-agent 换到那台服务器的 /usr/local/bin/，再重启 dockpanel-agent 服务。网站不受影响。", "Nodes are updated from the Panel update tab. If you built the panel yourself, put your own dockpanel-agent into /usr/local/bin/ on that server and restart the service.")}</li>
         </ul>
       </BtCard>
       <BtCard>

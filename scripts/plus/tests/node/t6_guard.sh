@@ -39,6 +39,6 @@ has "删除" "$(ag DELETE /plus/guard/$G)" '"ok":true'
 [ ! -e /etc/systemd/system/$U ] && [ ! -e $L ] && [ ! -e $EF ] && ok "文件已清理" || bad "文件已清理"
 systemctl is-active $U >/dev/null 2>&1 && bad "进程已停" || ok "进程已停"
 echo "[*] 节点程序不会自己换成原版"
-R=$(ag POST /panel/update '{"target_version":"v9.9.9"}'); has "更新请求被拒并说明" "$R" 'Plus 功能会全部消失'
-has "没有更新在进行" "$(ag GET /panel/update/status)" '"idle"'
+R=$(ag POST /panel/update '{"target_version":"v9.9.9"}'); has "更新请求被拒并说明" "$R" 'Plus 功能全部消失'
+hasnt "没有更新在进行" "$(ag GET /panel/update/status)" '"in_flight"'
 summary

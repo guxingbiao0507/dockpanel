@@ -63,15 +63,20 @@
 | `panel/backend/src/routes/oauth.rs` | `crate::plus::sso::panel_url(&state)` 代替 `config.base_url`；`oauth_authorize` 开头的 `crate::plus::sso::reauth(…)` | 没配 `BASE_URL` 时，原版第三方登录用「面板地址」设置；重新登录时去对的地方 |
 | `panel/frontend/src/pages/Login.tsx` | `<SsoLogin … />` | 单点登录按钮；第三方登录后的两步验证 |
 | `panel/frontend/src/pages/Account.tsx` | `<SsoLinks />` | 单点登录绑定 |
-| `panel/backend/src/routes/update.rs` | `apply_update`、`apply_fleet` 开头：`crate::plus::update::refuse()?;` | 面板自带的更新只能下载到原版程序，会把 Plus 换掉，所以拒绝 |
+| `panel/backend/src/routes/update.rs` | `apply_update`、`apply_fleet` 开头：`crate::plus::update::refuse()?;` | 原版的更新接口只能下载到原版程序，会把 Plus 换掉，所以拒绝；升级走 `/api/plus/update/*` |
 | `panel/backend/src/routes/agent_updates.rs` | `resolve_agent_target` 末尾：`crate::plus::update::agent_target(…)` | 同上，不让节点自动换成原版 |
-| `panel/agent/src/routes/panel_update.rs` | `start_agent_self_update` 里校验版本号之后：`crate::plus::may_self_update()…?;` | 同上，节点这一侧也拒绝 |
+| `panel/agent/src/routes/panel_update.rs` | `start_agent_self_update` 里校验版本号之后：`crate::plus::may_self_update(…)`、`updater_running()`；`UpdateRequest` 加 `plus_url` 并传给升级脚本；开始前删掉旧结论 | 节点只收 Plus 版本，从面板给的地址下载；上一次没收尾时不再开始，也不会把旧的失败原因当成这次的 |
+| `panel/agent/src/{routes/health.rs,routes/panel_update.rs,services/phone_home.rs}` | `crate::plus::running()` 代替 `env!("CARGO_PKG_VERSION")`（1、2、1 处） | 报 Plus 的版本号。两个 Plus 版本可以基于同一个原版版本，只看原版版本号分不出有没有升上去 |
+| `panel/backend/src/{routes/update.rs,services/panel_snapshot.rs,services/panel_update.rs}` | `crate::plus::update::running()` 代替 `env!("CARGO_PKG_VERSION")`（1、1、3 处）；`is_release(…)`；发给节点的 `plus_url` | 同上。一键升级用的是原版的升级调度 |
+| `panel/backend/src/services/telemetry_collector.rs` | `check_for_updates_inner` 开头：`crate::plus::update::poll(pool)` | 查自己的新版本；从源码编译的面板仍查原版 |
+| `scripts/agent-self-update.sh` | `DOCKPANEL_PLUS_URL` 两处 | 节点从自己的地址下载 |
+| `scripts/{agent-self-update.sh,restore-snapshot.sh}` | `chmod 0711 "$STATE_DIR"`，原版是 0700 | 旧版 PHP 的套接字和 CDN 缓存在 `/var/lib/dockpanel/plus` 下，0700 会让 nginx 进不去，升级后这些网站全部 502 |
 | `scripts/update.sh` | “DockPanel Plus” 一段；`GITHUB_REPO` 可用 `DOCKPANEL_GITHUB_REPO` 指定；拉取代码时用 `$SYNC_BRANCH`；`PLUS_URL` 几处 | 不下载原版程序；从源码更新时跟着当前分支，不换成 `main` |
 | `scripts/setup.sh` | `PLUS_URL`、`GITHUB_REPO` 两行，`download_binaries` 里用到 `PLUS_URL` 的四处 | 从 Plus 网站下载，没有下载地址时拒绝装成原版；取不到校验表就停止 |
 | `scripts/install-agent.sh` | `BASE_URL` 后面的 `PLUS_URL` 一段；两处取不到校验值改为停止 | 新节点装 Plus 节点程序，而不是原版 |
 | `panel/frontend/vite.config.ts` | `brand()` 插件 | 产品名 QuickPanel。前端源码仍写 DockPanel，构建时由 `panel/frontend/brand.ts` 统一替换，合并时照收原版的写法即可 |
 | `panel/backend/src`、`panel/agent/src`、三个安装脚本 | 邮件、告警标题、两步验证名称、提示文字里的 QuickPanel | 产品名。配置文件里的 `Managed by DockPanel`、请求头 `X-DockPanel-*` 是程序识别用的，不能改 |
-| `panel/frontend/src/pages/Telemetry.tsx` | `<UpdateNote />` 与三处 `PLUS_BUILD` | 说明为什么不能更新，停用几个按钮 |
+| `panel/frontend/src/pages/Telemetry.tsx` | `<UpdateNote />` 与三处 `PLUS_BUILD` | 一键升级的界面；停用原版的几个按钮 |
 | `panel/frontend/src/{api.ts,context/ServerContext.tsx,context/AuthContext.tsx,pages/Migration.tsx}` | 用 `plus/activeServer.ts` 的 `getActiveServer`、`setActiveServer` 代替 `localStorage` 里的 `dp-active-server` | 每个标签页各记各的节点 |
 | `panel/frontend/src/main.tsx` | `import "./plus/i18n";`、`import { plusRoutes } …`、`{plusRoutes}` | 中文界面与页面路由 |
 | `panel/frontend/src/main.tsx` | `import LayoutShell from "./plus/bt/Shell";` | 宝塔风格界面（外壳入口；非宝塔风格时原样交给原版的 `LayoutShell`） |

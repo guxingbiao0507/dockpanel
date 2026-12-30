@@ -294,7 +294,7 @@ async fn build_snapshot_inner(
         });
     }
 
-    let from_version = env!("CARGO_PKG_VERSION").to_string();
+    let from_version = crate::plus::update::running().to_string();
     let metadata = serde_json::json!({
         "snapshot_id": snapshot_id.to_string(),
         "from_version": from_version,

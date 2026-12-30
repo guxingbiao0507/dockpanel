@@ -357,6 +357,9 @@ pub async fn check_for_updates_manual(pool: &PgPool) {
 }
 
 async fn check_for_updates_inner(pool: &PgPool, channel: &str) {
+    if crate::plus::update::poll(pool).await {
+        return;
+    }
     let url = match channel {
         "candidate" => GITHUB_RELEASES_LIST_URL,
         _ => GITHUB_RELEASES_LATEST_URL,

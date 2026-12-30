@@ -64,7 +64,7 @@ pub async fn get_status(
             .map_err(|e| internal_error("update status", e))?;
     Ok(Json(StatusResponse {
         state: s,
-        current_version: env!("CARGO_PKG_VERSION").to_string(),
+        current_version: crate::plus::update::running().to_string(),
         available_version: available_version.map(|r| r.0),
         channel: channel.map(|r| r.0).unwrap_or_else(|| "stable".into()),
         last_restore: panel_snapshot::last_restore_result().await,

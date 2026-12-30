@@ -99,7 +99,9 @@ LOG_TAG=dockpanel-restore
 BINS=(dockpanel-api dockpanel-agent dockpanel)
 
 mkdir -p "$STATE_DIR"
-chmod 0700 "$STATE_DIR" 2>/dev/null || true
+# Plus: may be passed through, not listed. 0700 cut nginx off from the PHP sockets
+# and caches Plus keeps in here, and every site that uses them answered 502.
+chmod 0711 "$STATE_DIR" 2>/dev/null || true
 
 stage="init"
 finished=0

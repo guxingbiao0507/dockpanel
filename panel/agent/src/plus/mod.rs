@@ -46,10 +46,55 @@ pub const LOGS: &str = "/var/log/dpplus";
 /// large shop needs when it is moved over.
 pub const DB_RESTORE_SECS: u64 = 3600;
 
-/// This agent does not update itself: the only builds there are to download are
-/// upstream's, and with one of those everything in this module is gone.
-pub fn may_self_update() -> Result<(), String> {
-    Err("这是 Plus 版的节点程序，自动更新只能下载到原版，Plus 功能会全部消失，所以没有执行。请用自己编译的 dockpanel-agent 替换".into())
+/// What this program calls itself: the Plus release it was built as
+/// (`2.273.4-plus.1`, set by `scripts/plus/release/build.sh`), or upstream's
+/// version when it was built by hand. Two Plus releases can share an upstream
+/// version, so the crate's own version cannot tell whether an update landed.
+pub fn running() -> &'static str {
+    match option_env!("DPPLUS_VERSION") {
+        Some(v) if !v.is_empty() => v,
+        _ => env!("CARGO_PKG_VERSION"),
+    }
+}
+
+/// `v2.273.4-plus.1`, with or without the `v`. It ends up in a download path.
+pub fn is_release(v: &str) -> bool {
+    let num = |s: &str| !s.is_empty() && s.len() <= 9 && s.bytes().all(|b| b.is_ascii_digit());
+    let v = v.strip_prefix('v').unwrap_or(v);
+    v.split_once("-plus.").is_some_and(|(core, n)| num(n) && core.split('.').count() == 3 && core.split('.').all(num))
+}
+
+/// The address the panel says this build's releases are at. Encrypted, except on this machine.
+pub fn is_download_url(u: &str) -> bool {
+    let host = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://").filter(|r| ["127.0.0.1", "localhost"].contains(&r.split([':', '/']).next().unwrap_or(""))));
+    host.is_some_and(|r| !r.is_empty() && u.len() <= 300 && u.bytes().all(|b| b.is_ascii_alphanumeric() || b".:/-_~".contains(&b)))
+}
+
+/// Only this fork's own releases, from the address the panel gives: with
+/// upstream's program everything in this module is gone. The agent's own timer
+/// has no address and is refused here.
+pub fn may_self_update(target: &str, url: Option<&str>) -> Result<String, String> {
+    match url {
+        Some(u) if is_release(target) && is_download_url(u) => Ok(u.trim_end_matches('/').to_string()),
+        Some(_) if is_release(target) => Err("下载地址不对：必须是 https".into()),
+        _ => Err("这是 Plus 版的节点程序，只能升级到 Plus 版本，换成原版会让 Plus 功能全部消失，所以没有执行。请在面板的「面板更新」里升级".into()),
+    }
+}
+
+/// Others may pass through this directory; what they may read in it does not change.
+fn let_through(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(dir)?.permissions().mode();
+    if mode & 0o011 == 0o011 {
+        return Ok(());
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o011))
+}
+
+/// Is an updater still at work? The agent forgets the one that restarted it,
+/// while that one is still checking the new program and may put the old one back.
+pub async fn updater_running() -> bool {
+    run("systemctl", &["list-units", "--plain", "--no-legend", "--state=active,activating", "dockpanel-agent-update-*"], 15).await.is_ok_and(|out| !out.trim().is_empty())
 }
 
 pub type ApiErr = (StatusCode, Json<serde_json::Value>);
@@ -344,6 +389,12 @@ pub async fn startup() {
             tracing::warn!("plus: cannot create {d}: {e}");
         }
     }
+    // An updater from before this was fixed left the directory above closed to nginx.
+    if let Some(up) = std::path::Path::new(VAR).parent() {
+        if let Err(e) = let_through(up) {
+            tracing::warn!("plus: {} is still closed to nginx: {e}", up.display());
+        }
+    }
     // What tasks and guarded processes print may hold anything, and the last lines
     // of it are kept with their results: no business of the sites' accounts.
     for d in [LOGS.to_string(), format!("{VAR}/cron"), format!("{VAR}/offsite"), monitor::DIR.to_string()] {
@@ -388,6 +439,34 @@ pub async fn startup() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn this_agent_only_moves_to_this_forks_releases_from_an_encrypted_address() {
+        let (v, u) = ("v2.273.4-plus.2", "https://a.example/dl/");
+        assert_eq!(may_self_update(v, Some(u)).unwrap(), "https://a.example/dl");
+        assert!(may_self_update("2.273.4-plus.2", Some("http://127.0.0.1:8099")).is_ok());
+        // No address is what the agent's own timer has.
+        assert!(may_self_update(v, None).unwrap_err().contains("Plus 功能全部消失"));
+        for bad in ["v9.9.9", "v9.9.9-rc.1", "", "v1.2.3-plus.", "v1.2.3-plus.1/../x", "v1.2-plus.1", "v1.2.3-plus.1 x"] {
+            assert!(may_self_update(bad, Some(u)).is_err(), "{bad}");
+        }
+        for bad in ["", "https://", "http://a.example/dl", "http://localhost@a.example", "https://a.example/x y", "https://a.example/$(id)", "https://a.example/\"x"] {
+            assert!(may_self_update(v, Some(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_directory_an_updater_closed_can_be_passed_through_again_but_not_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dpplus-through-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (was, want) in [(0o700, 0o711), (0o750, 0o751), (0o755, 0o755)] {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(was)).unwrap();
+            let_through(&dir).unwrap();
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, want);
+        }
+        std::fs::remove_dir(&dir).unwrap();
+    }
 
     #[test]
     fn tail_starts_on_a_line_boundary() {

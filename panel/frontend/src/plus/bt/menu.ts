@@ -21,6 +21,7 @@ export const btMain: BtEntry[] = [
   { to: "/plus/cron", zh: "计划任务", en: "Cron" },
   { to: "/backup-orchestrator", zh: "备份", en: "Backups" },
   { to: "/settings", zh: "面板设置", en: "Settings" },
+  { to: "/telemetry", zh: "面板更新", en: "Updates" },
 ];
 
 export const btFeatured: BtEntry[] = [

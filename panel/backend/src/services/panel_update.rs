@@ -316,7 +316,7 @@ pub async fn current_state(handle: &UpdateStateHandle, pool: &PgPool) -> UpdateS
             // The running binary is ground truth, so correct the record at the
             // read site rather than trusting the stamp. No schema change, no new
             // state variant — this is what `RolledBack` already means.
-            let running = env!("CARGO_PKG_VERSION");
+            let running = crate::plus::update::running();
             if to != running {
                 return UpdateState::RolledBack {
                     attempted_version: to,
@@ -353,7 +353,7 @@ pub async fn start_panel_update(
     operator: Option<String>,
 ) -> Result<UpdateState, OrchestratorError> {
     let target_version = target_version.trim().to_string();
-    if !validate_target_version(&target_version) {
+    if !validate_target_version(&target_version) && !crate::plus::update::is_release(&target_version) {
         return Err(OrchestratorError::InvalidTargetVersion(target_version));
     }
 
@@ -571,7 +571,7 @@ async fn finalize_failed_update(
     snapshot_id: Uuid,
 ) {
     *handle.write().await = UpdateState::Idle;
-    let current = env!("CARGO_PKG_VERSION");
+    let current = crate::plus::update::running();
     if let Err(e) = sqlx::query(
         "UPDATE panel_snapshots SET to_version = $1 WHERE id = $2 AND to_version IS NULL",
     )
@@ -724,7 +724,7 @@ pub async fn finalize_pending_on_startup(pool: &PgPool) {
         }
     };
 
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let current_version = crate::plus::update::running().to_string();
     for snap in &pending {
         let result = sqlx::query("UPDATE panel_snapshots SET to_version = $1 WHERE id = $2")
             .bind(&current_version)
@@ -1057,7 +1057,7 @@ async fn update_one_server(
     // tolerance does not rescue it, because fleet targets are by definition
     // servers on OLDER builds whose on-disk update.sh predates that heal.
     let normalized = format!("v{}", target_version.trim_start_matches('v'));
-    let payload = Some(serde_json::json!({ "target_version": normalized }));
+    let payload = Some(serde_json::json!({ "target_version": normalized, "plus_url": crate::plus::update::download_url() }));
     if let Err(e) = handle.post("/panel/update", payload).await {
         let raw = e.to_string();
         // Agents before 2.11.8 could only run the PANEL updater, which is not

@@ -77,12 +77,15 @@ if [ -z "${DOCKPANEL_AGENT_UPDATE_DETACHED:-}" ] && command -v systemd-run >/dev
             --setenv=DOCKPANEL_AGENT_UPDATE_DETACHED=1 \
             --setenv=DOCKPANEL_VERSION="$TARGET" \
             --setenv=DOCKPANEL_GITHUB_REPO="$GITHUB_REPO" \
+            --setenv=DOCKPANEL_PLUS_URL="${DOCKPANEL_PLUS_URL:-}" \
             bash "$0"
     fi
 fi
 
 mkdir -p "$STATE_DIR"
-chmod 0700 "$STATE_DIR" 2>/dev/null || true
+# Plus: may be passed through, not listed. 0700 cut nginx off from the PHP sockets
+# and caches Plus keeps in here, and every site that uses them answered 502.
+chmod 0711 "$STATE_DIR" 2>/dev/null || true
 
 stage="init"
 finished=0
@@ -195,6 +198,7 @@ case "$(uname -m)" in
 esac
 ASSET="dockpanel-agent-linux-${ARCH_LABEL}"
 BASE="https://github.com/${GITHUB_REPO}/releases/download/${TARGET}"
+[ -z "${DOCKPANEL_PLUS_URL:-}" ] || BASE="$DOCKPANEL_PLUS_URL/$TARGET"   # Plus: this build's own releases
 
 # ── 2. Download to a file, then verify, then install ─────────────────────
 # Never `curl | install`: once the bytes have been streamed into the consumer

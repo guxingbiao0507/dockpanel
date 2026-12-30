@@ -55,7 +55,21 @@ hooks() {
   check panel/agent/src/services/backups.rs 'std::fs::remove_file(&filepath).ok();'
   count panel/backend/src/routes/update.rs 'crate::plus::update::refuse()?;' 2
   check panel/backend/src/routes/agent_updates.rs 'crate::plus::update::agent_target('
-  check panel/agent/src/routes/panel_update.rs 'crate::plus::may_self_update()'
+  check panel/agent/src/routes/panel_update.rs 'crate::plus::may_self_update(&target, plus_url)'
+  check panel/agent/src/routes/panel_update.rs 'crate::plus::updater_running().await'
+  check panel/agent/src/routes/panel_update.rs 'DOCKPANEL_PLUS_URL={plus_url}'
+  count panel/agent/src/routes/panel_update.rs 'crate::plus::running()' 2
+  check panel/agent/src/routes/health.rs 'version: crate::plus::running()'
+  check panel/agent/src/services/phone_home.rs '"agent_version": crate::plus::running()'
+  check panel/backend/src/routes/update.rs 'crate::plus::update::running()'
+  check panel/backend/src/services/panel_snapshot.rs 'crate::plus::update::running()'
+  count panel/backend/src/services/panel_update.rs 'crate::plus::update::running()' 3
+  check panel/backend/src/services/panel_update.rs 'crate::plus::update::is_release(&target_version)'
+  check panel/backend/src/services/panel_update.rs '"plus_url": crate::plus::update::download_url()'
+  check panel/backend/src/services/telemetry_collector.rs 'crate::plus::update::poll(pool).await'
+  check scripts/agent-self-update.sh 'chmod 0711 "$STATE_DIR"'
+  check scripts/restore-snapshot.sh 'chmod 0711 "$STATE_DIR"'
+  check scripts/agent-self-update.sh 'BASE="$DOCKPANEL_PLUS_URL/$TARGET"'
   check scripts/update.sh '[ "$GITHUB_REPO" = "ovexro/dockpanel" ]; then'
   check scripts/update.sh 'exec bash "$REPO_DIR/scripts/plus/release/install.sh"'
   check scripts/update.sh '[ -z "$PLUS_URL" ] || BASE_URL="$PLUS_URL/$RELEASE_TAG"'
