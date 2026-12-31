@@ -1,7 +1,8 @@
 // 宝塔式的「终端」页：左边是可以开多个标签的终端，右边是可连接的对象和常用命令。
-// 连接方式和原版相同：先向 /api/terminal/token 要一张票据，再连节点代理的 WebSocket。
-// 服务器终端只给管理员；网站终端以网站用户身份进入该网站目录，权限受限。
-// 录像、分享链接、SSH 连接信息留在原版页面。
+// 服务器终端（只给管理员）经面板中转：浏览器连面板的 /api/plus/terminal/ws，面板再连那台节点的代理，
+// 所以每个节点都能开，会话的时间、来源、命令和屏幕录像都留在面板上（「终端审计」页）。
+// 网站终端和原版相同：先向 /api/terminal/token 要一张票据，再直接连本机节点代理的 WebSocket，
+// 以网站用户身份进入该网站目录，权限受限。分享链接、SSH 连接信息留在原版页面。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { FitAddon } from "@xterm/addon-fit";
@@ -11,16 +12,20 @@ import "@xterm/xterm/css/xterm.css";
 import { api, ApiError } from "../../../api";
 import { listAll } from "../../requests";
 import { useAuth } from "../../../context/AuthContext";
+import { useServer } from "../../../context/ServerContext";
 import { BtBtn, BtConfirm, BtDialog, BtPage, BtRow, errText, useT } from "../kit";
 
 interface Site { id: string; domain: string }
-interface Session { key: number; site: string }
+/** site：网站终端的网站编号；node：服务器终端的节点编号。两者有且只有一个。 */
+interface Session { key: number; site: string; node: string }
 interface Command { label: string; cmd: string }
 type State = "connecting" | "on" | "off";
 interface Handle { type: (text: string) => void; copy: () => Promise<void>; reconnect: () => void; focus: () => void; find: (text: string, back: boolean) => void }
 
 const IDLE = 30 * 60 * 1000;
 const RETRIES = 3;
+/** 面板明确拒绝（终端被停用、节点离线、证书不符……）时用的关闭码：原因已经显示出来，重拨没有用 */
+const REFUSED = 4403;
 const MAX_TABS = 8;
 const CMDS_KEY = "dpplus-bt-term-cmds";
 const FONT_KEY = "dp-terminal-font"; // 和原版终端共用
@@ -45,7 +50,7 @@ const loadCommands = (): Command[] => {
 };
 
 /** 一个终端标签。切走时只是藏起来，连接和内容都留着。 */
-function Pane({ site, active, font, onState, onHandle }: { site: string; active: boolean; font: number; onState: (s: State) => void; onHandle: (h: Handle | null) => void }) {
+function Pane({ site, node, active, font, onState, onHandle }: { site: string; node: string; active: boolean; font: number; onState: (s: State) => void; onHandle: (h: Handle | null) => void }) {
   const t = useT();
   const box = useRef<HTMLDivElement>(null);
   const term = useRef<XTerm | null>(null);
@@ -114,10 +119,16 @@ function Pane({ site, active, font, onState, onHandle }: { site: string; active:
       leaving = false;
       state("connecting");
       try {
-        const { token, domain } = await api.get<{ token: string; domain: string | null }>(`/terminal/token${site ? `?site_id=${site}` : ""}`);
-        if (stale()) return;
         const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-        const sock = new WebSocket(`${proto}//${window.location.host}/agent/terminal/ws?token=${token}&domain=${encodeURIComponent(domain || "")}&cols=${x.cols}&rows=${x.rows}`);
+        let url: string;
+        if (site) {
+          const { token, domain } = await api.get<{ token: string; domain: string | null }>(`/terminal/token?site_id=${site}`);
+          if (stale()) return;
+          url = `${proto}//${window.location.host}/agent/terminal/ws?token=${token}&domain=${encodeURIComponent(domain || "")}&cols=${x.cols}&rows=${x.rows}`;
+        } else {
+          url = `${proto}//${window.location.host}/api/plus/terminal/ws?server=${node}&cols=${x.cols}&rows=${x.rows}`;
+        }
+        const sock = new WebSocket(url);
         ws = sock;
         sock.onopen = () => {
           if (stale()) return;
@@ -136,8 +147,10 @@ function Pane({ site, active, font, onState, onHandle }: { site: string; active:
           clearTimeout(bye);
           if (leaving && GOODBYE.test(tail)) bye = setTimeout(over, 800);
         };
-        sock.onclose = () => {
+        sock.onclose = (e) => {
           if (stale()) return;
+          // 面板拒绝的：原因它已经写在上面了
+          if (e.code === REFUSED) return stop(33, cb.current.t("按回车重试。", "Press Enter to retry."));
           // 用户自己退出的，不要又给连回去
           if (leaving && GOODBYE.test(tail)) return over();
           // 节点代理给每个会话定了 30 分钟上限，到点会先说一句再断开
@@ -228,7 +241,7 @@ function Pane({ site, active, font, onState, onHandle }: { site: string; active:
       term.current = null;
       cb.current.onHandle(null);
     };
-  }, [site]);
+  }, [site, node]);
 
   useEffect(() => {
     if (!term.current) return;
@@ -248,6 +261,9 @@ export default function BtTerminal() {
   const isAdmin = user?.role === "admin";
   const [params] = useSearchParams();
   const wanted = params.get("site") || "";
+  const wantedNode = params.get("node") || "";
+  const { servers, loading: serversLoading } = useServer();
+  const localId = servers.find((s) => s.is_local)?.id || "";
   const [sites, setSites] = useState<Site[] | null>(null);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [active, setActive] = useState(0);
@@ -263,24 +279,32 @@ export default function BtTerminal() {
   const handles = useRef<Record<number, Handle>>({});
   const next = useRef(1);
 
-  const start = useCallback((site: string) => {
+  const start = useCallback((site: string, node = "") => {
     const key = next.current++;
-    setSessions((old) => [...old, { key, site }]);
+    setSessions((old) => [...old, { key, site, node }]);
     setActive(key);
   }, []);
 
   useEffect(() => {
     listAll<Site>("/sites").then(setSites).catch((e) => { setSites([]); setNote(errText(e)); });
   }, []);
-  // 进来就连上：地址里点名的网站；管理员默认本机；其他账号默认自己的第一个网站
+  // 进来就连上：地址里点名的网站或节点；管理员默认本机；其他账号默认自己的第一个网站
   const begun = useRef(false);
   useEffect(() => {
     if (!user || begun.current) return;
-    const first = wanted || (isAdmin ? "" : sites?.[0]?.id);
+    if (wanted) { begun.current = true; start(wanted); return; }
+    if (isAdmin) {
+      if (serversLoading) return;
+      const node = servers.find((s) => s.id === wantedNode)?.id || localId;
+      begun.current = true;
+      if (node) start("", node);
+      return;
+    }
+    const first = sites?.[0]?.id;
     if (first === undefined) return;
     begun.current = true;
     start(first);
-  }, [user, wanted, isAdmin, sites, start]);
+  }, [user, wanted, wantedNode, isAdmin, sites, start, servers, serversLoading, localId]);
   useEffect(() => {
     try { localStorage.setItem(FONT_KEY, String(font)); } catch { /* 存不了就只在本次生效 */ }
   }, [font]);
@@ -292,7 +316,11 @@ export default function BtTerminal() {
 
   if (!user) return null;
 
-  const nameOf = (site: string) => (site ? sites?.find((s) => s.id === site)?.domain || t("网站", "Site") : t("本机服务器", "Server"));
+  const nameOf = (x: Session) => {
+    if (x.site) return sites?.find((s) => s.id === x.site)?.domain || t("网站", "Site");
+    const n = servers.find((s) => s.id === x.node);
+    return n && !n.is_local ? n.name : t("本机服务器", "Server");
+  };
   const session = sessions.find((s) => s.key === active);
   const hand = () => handles.current[active];
   const connected = states[active] === "on";
@@ -349,12 +377,12 @@ export default function BtTerminal() {
               <span key={s.key} className={`bt-term-tab${s.key === active ? " active" : ""}`}>
                 <button type="button" role="tab" aria-selected={s.key === active} onClick={() => setActive(s.key)}>
                   <span className={`bt-term-dot ${states[s.key] || "connecting"}`} title={states[s.key] === "on" ? t("已连接", "Connected") : states[s.key] === "off" ? t("已断开", "Disconnected") : t("连接中", "Connecting")} />
-                  {nameOf(s.site)}
+                  {nameOf(s)}
                 </button>
-                <button type="button" aria-label={t(`关闭 ${nameOf(s.site)}`, `Close ${nameOf(s.site)}`)} onClick={() => (states[s.key] === "on" ? setClosing(s.key) : close(s.key))}>×</button>
+                <button type="button" aria-label={t(`关闭 ${nameOf(s)}`, `Close ${nameOf(s)}`)} onClick={() => (states[s.key] === "on" ? setClosing(s.key) : close(s.key))}>×</button>
               </span>
             ))}
-            {(isAdmin || session) && <button type="button" className="bt-term-new" disabled={full} title={full ? t(`最多同时开 ${MAX_TABS} 个`, `Up to ${MAX_TABS} at a time`) : t("再开一个同样的终端", "Open another")} aria-label={t("新建终端", "New terminal")} onClick={() => start(session?.site ?? "")}>+</button>}
+            {(isAdmin || session) && <button type="button" className="bt-term-new" disabled={full} title={full ? t(`最多同时开 ${MAX_TABS} 个`, `Up to ${MAX_TABS} at a time`) : t("再开一个同样的终端", "Open another")} aria-label={t("新建终端", "New terminal")} onClick={() => start(session?.site ?? "", session?.node || localId)}>+</button>}
             <span className="flex-1" />
             {note && <span role="status" className="bt-term-note">{note}</span>}
             <button type="button" onClick={() => setFont(Math.max(10, font - 1))} aria-label={t("缩小字号", "Smaller")}>A-</button>
@@ -372,7 +400,7 @@ export default function BtTerminal() {
           )}
           <div className="bt-term-body">
             {sessions.map((s) => (
-              <Pane key={s.key} site={s.site} active={s.key === active} font={font}
+              <Pane key={s.key} site={s.site} node={s.node} active={s.key === active} font={font}
                 onState={(v) => setStates((old) => (old[s.key] === v ? old : { ...old, [s.key]: v }))}
                 onHandle={(h) => { if (h) handles.current[s.key] = h; else delete handles.current[s.key]; }} />
             ))}
@@ -387,7 +415,12 @@ export default function BtTerminal() {
           </div>
           {side === "targets" ? (
             <ul className="bt-term-list">
-              {isAdmin && <li className="bt-term-item"><button type="button" className="flex-1 min-w-0 text-left" disabled={full} onClick={() => start("")}><span className="block">{t("本机服务器", "Server")}</span><span className="block text-xs text-dark-300">{t("root，完整权限", "root, full access")}</span></button></li>}
+              {isAdmin && servers.filter((n) => n.status === "online" || n.is_local).map((n) => (
+                <li key={n.id} className="bt-term-item"><button type="button" className="flex-1 min-w-0 text-left" disabled={full} onClick={() => start("", n.id)}><span className="block truncate">{n.is_local ? t("本机服务器", "Server") : n.name}</span><span className="block text-xs text-dark-300">{n.is_local ? t("root，完整权限，会话有记录", "root, full access, recorded") : t(`节点 ${n.ip_address || ""} · root，会话有记录`, `Node ${n.ip_address || ""} · root, recorded`)}</span></button></li>
+              ))}
+              {isAdmin && servers.filter((n) => n.status !== "online" && !n.is_local).map((n) => (
+                <li key={n.id} className="bt-term-item"><span className="flex-1 min-w-0 text-dark-300"><span className="block truncate">{n.name}</span><span className="block text-xs">{n.status === "offline" ? t("节点离线，连不上", "Offline") : t("等待接入", "Pending")}</span></span></li>
+              ))}
               {(sites || []).map((s) => <li key={s.id} className="bt-term-item"><button type="button" className="flex-1 min-w-0 text-left" disabled={full} onClick={() => start(s.id)}><span className="block truncate">{s.domain}</span><span className="block text-xs text-dark-300">{t("网站用户，仅限网站目录", "Site user, site folder only")}</span></button></li>)}
             </ul>
           ) : (
@@ -398,7 +431,8 @@ export default function BtTerminal() {
           )}
           <div className="bt-term-side-foot">
             {side === "cmds" && <BtBtn kind="primary" onClick={() => setAdding({ label: "", cmd: "" })}>{t("添加命令", "Add command")}</BtBtn>}
-            <Link className="bt-link" to={`/terminal?view=orig${session?.site ? `&site=${session.site}` : ""}`}>{isAdmin ? t("录像、分享、SSH 信息", "Recording, sharing, SSH info") : t("录像", "Recording")}</Link>
+            {isAdmin && <Link className="bt-link" to="/plus/term-audit">{t("终端审计：谁连过、敲了什么、回放", "Terminal audit: sessions, commands, replay")}</Link>}
+            <Link className="bt-link" to={`/terminal?view=orig${session?.site ? `&site=${session.site}` : ""}`}>{isAdmin ? t("分享、SSH 信息（原版页面）", "Sharing, SSH info (original page)") : t("录像", "Recording")}</Link>
           </div>
         </aside>
       </div>

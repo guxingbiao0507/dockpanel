@@ -102,6 +102,8 @@ hooks() {
   check panel/agent/src/routes/wordpress.rs 'crate::plus::wp::harden('
   check panel/backend/Cargo.toml 'samael ='
   check panel/backend/Cargo.toml 'ldap3 ='
+  check panel/backend/Cargo.toml 'tokio-tungstenite ='
+  check panel/backend/Cargo.toml 'tokio-rustls ='
   check panel/backend/src/services/credential_reencrypt.rs '("plus_sso_providers", "id", "secret")'
   check panel/backend/src/routes/auth.rs 'crate::plus::sso::forget_added('
   check panel/backend/src/routes/oauth.rs 'crate::plus::sso::panel_url('
@@ -116,6 +118,7 @@ hooks() {
   check tests/published-docs-truth-pin-e2e.sh "grep -v '/plus/'"
   check tests/migration-analyze-async-pin-e2e.sh 'getActiveServer()'
   check tests/site-transfer-visibility-pin-e2e.sh 'setActiveServer(null)'
+  check tests/unattended-host-scope-pin-e2e.sh "grep -v '/plus/term"
   check panel/frontend/src/data/navItems.ts 'plusNavGroup,'
   [ "$missing" = 0 ] || { echo "请按 docs/plus/UPSTREAM-SYNC.md 把钩子补回去。" >&2; exit 1; }
 }

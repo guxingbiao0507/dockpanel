@@ -58,6 +58,7 @@
 | `panel/agent/src/services/database_backup.rs` | MySQL 恢复的时限用 `crate::plus::DB_RESTORE_SECS` | 大数据库导入不会在 10 分钟时中断 |
 | `panel/agent/src/routes/wordpress.rs` | `crate::plus::wp::check(…)`、`crate::plus::wp::harden(…)` | 上传目录禁止运行 PHP 由 nginx 执行 |
 | `panel/backend/Cargo.toml` | `samael`、`ldap3` 两个依赖 | 单点登录的 SAML 和 LDAP |
+| `panel/backend/Cargo.toml` | `tokio-tungstenite`、`tokio-rustls` 两个依赖 | 面板中转节点终端（`plus/term.rs`）。两个库原版的依赖树里本来就有，只是没有直接用；`Cargo.lock` 里相应多两行 |
 | `panel/backend/src/services/credential_reencrypt.rs` | `SIMPLE_SUBJECTS` 里的 `("plus_sso_providers", "id", "secret")` | 更换主密钥时一起重新加密 |
 | `panel/backend/src/routes/auth.rs` | `revoke_user_credentials` 里的 `crate::plus::sso::forget_added(…)` | 改密码、重置密码时清掉自己加的单点登录绑定 |
 | `panel/backend/src/routes/oauth.rs` | `crate::plus::sso::panel_url(&state)` 代替 `config.base_url`；`oauth_authorize` 开头的 `crate::plus::sso::reauth(…)` | 没配 `BASE_URL` 时，原版第三方登录用「面板地址」设置；重新登录时去对的地方 |
@@ -90,6 +91,7 @@
 | `panel/frontend/src/data/navItems.ts` | `import { plusNavGroup } …`、`plusNavGroup,` | 侧边栏菜单 |
 | `tests/{site-disabled-stays-offline,docs-claims,published-docs-truth}-pin-e2e.sh` | 枚举源文件时排除 `plus/` 目录 | 原版的三项自检统计路由数与配置写入点；Plus 的代码不计入原版对外公布的数字 |
 | `tests/{migration-analyze-async,site-transfer-visibility}-pin-e2e.sh` | 匹配 `getActiveServer()`、`setActiveServer(null)` | 跟上面标签页那一处的写法一致 |
+| `tests/unattended-host-scope-pin-e2e.sh`（J9） | 统计 WebSocket 入口时不算 `plus/term.rs` 这一个文件 | 原版这一条是“新增终端转发之前先停下来”的提醒：票据必须先把终端范围签进去，否则少带一个参数就是 root。原版 v2.75.0 起节点只认签在票据里的范围；节点终端中转只对管理员开放、票据由面板自己签且范围写死为整机、浏览器带来的参数一律不转发，这几条由 `p14_fleet` 实测。只放过这一个文件，`plus/` 里再加别的 WebSocket 入口仍会报出来 |
 
 `scripts/plus/sync-upstream.sh` 合并后会自动检查这些钩子是否都还在。
 

@@ -92,3 +92,16 @@ GET /api/plus/update
 POST /api/plus/update/check
 POST /api/plus/update/start
 POST /api/plus/servers/{id}/rejoin
+GET /api/plus/fleet/load
+GET /api/plus/terminal/ws
+GET /api/plus/terminal/sessions
+GET /api/plus/terminal/sessions/{id}/commands
+GET /api/plus/terminal/sessions/{id}/cast
+GET /api/plus/terminal/recordings
+GET /api/plus/terminal/recordings/{file}/cast
+GET /api/plus/terminal/settings
+PUT /api/plus/terminal/settings
+GET /api/plus/risk
+POST /api/plus/risk/check
+GET /api/plus/risk/{id}
+POST /api/plus/risk/{id}/ack

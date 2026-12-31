@@ -100,7 +100,7 @@ export default function BtSecurity() {
         ]}
         active={tab}
         onChange={setTab}
-        right={<Link className="bt-link" to="/security?view=orig" title={t("安全扫描、紧急锁定、审计日志、终端录像", "Scans, lockdown, audit log, recordings")}>{t("安全扫描与高级功能", "Scans & advanced")}</Link>}
+        right={<><Link className="bt-link" to="/plus/risk" title={t("所有节点的风险检查和完整扫描", "Risk checks and scans of every node")}>{t("安全扫描", "Security scan")}</Link><Link className="bt-link" to="/plus/term-audit" title={t("谁连过哪台节点的终端、敲了什么、录像回放", "Terminal sessions, commands and replay")}>{t("终端审计", "Terminal audit")}</Link><Link className="bt-link" to="/security?view=orig" title={t("紧急锁定、审计日志、诊断、审批", "Lockdown, audit log, diagnostics, approvals")}>{t("紧急锁定与高级功能", "Lockdown & advanced")}</Link></>}
       />
       <BtCard>
         {error && <div className="mb-3"><BtNotice kind="error" onClose={() => setError("")}>{error}</BtNotice></div>}

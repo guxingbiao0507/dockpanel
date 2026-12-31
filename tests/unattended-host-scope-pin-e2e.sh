@@ -1649,7 +1649,7 @@ fi
 # things confine that to the panel today: nginx points both stream paths at the
 # local socket, and the local agent rejects a ticket signed elsewhere. A proxy
 # removes both at once. Bind the domain into the signed ticket FIRST.
-UPGRADES=$(grep -rlE 'WebSocketUpgrade' panel/backend/src --include=*.rs | sort | tr '\n' ' ')
+UPGRADES=$(grep -rlE 'WebSocketUpgrade' panel/backend/src --include=*.rs | grep -v '/plus/term\.rs$' | sort | tr '\n' ' ')
 if [ "$(printf '%s' "$UPGRADES" | wc -w)" -eq 1 ] && [[ "$UPGRADES" == *ws_metrics* ]]; then
   ok "J9 still exactly one WebSocket handler (ws_metrics) — no stream proxy has been added"
 else

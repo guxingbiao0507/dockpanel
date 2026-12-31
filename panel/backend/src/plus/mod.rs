@@ -9,6 +9,7 @@
 mod btimport;
 pub mod dns;
 mod edge;
+mod fleet;
 mod jobs;
 mod offsite;
 pub mod join;
@@ -16,8 +17,10 @@ pub mod notify;
 mod presets;
 mod traffic;
 pub mod retention;
+mod risk;
 pub mod safety;
 pub mod sso;
+mod term;
 pub mod update;
 mod watch;
 
@@ -452,12 +455,15 @@ pub fn router() -> Router<AppState> {
         .merge(sso::router())
         .merge(update::router())
         .merge(join::router())
+        .merge(fleet::router())
+        .merge(term::router())
+        .merge(risk::router())
 }
 
 /// Tables the fork owns. Created here, idempotently, so that upstream's
 /// migration directory (and its pinned count) stays untouched.
 pub async fn init(db: &sqlx::PgPool) {
-    for ddl in [edge::DDL, edge::DDL_WITHDRAW, btimport::DDL, retention::DDL, watch::DDL, sso::DDL, sso::DDL_LINKS] {
+    for ddl in [edge::DDL, edge::DDL_WITHDRAW, btimport::DDL, retention::DDL, watch::DDL, sso::DDL, sso::DDL_LINKS, term::DDL, term::DDL_CMDS, term::DDL_CMDS_INDEX, term::DDL_CLOSE, risk::DDL] {
         if let Err(e) = sqlx::query(ddl).execute(db).await {
             tracing::error!("plus: could not prepare a table: {e}");
         }
@@ -484,6 +490,12 @@ pub async fn background(db: sqlx::PgPool, agents: crate::services::agent::AgentR
             edge::share_addresses(&db, &agents).await;
             if round % 5 == 0 {
                 watch::check(&db, &agents).await;
+            }
+            if round % 60 == 2 {
+                term::tidy(&db).await;
+            }
+            if round % 360 == 6 {
+                risk::sweep(&db, &agents).await;
             }
         });
         if let Err(e) = done.await {

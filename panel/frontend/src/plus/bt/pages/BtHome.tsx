@@ -7,6 +7,7 @@ import { listAll } from "../../requests";
 import { useAuth } from "../../../context/AuthContext";
 import { BtCard, BtGauge, BtNotice, BtPage, errText, useT } from "../kit";
 import { btFeatured } from "../menu";
+import { Bar, Spark, isBusy, loadPct as nodeLoadPct, rate, useFleetLoad, type NodeLoad } from "../fleet";
 
 interface SystemInfo {
   hostname: string;
@@ -30,12 +31,19 @@ interface SystemInfo {
 
 const gb = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`);
 
+/** 先看有问题的：离线的在最前，其次吃紧的，再按负载从高到低 */
+function worstFirst(a: NodeLoad, b: NodeLoad): number {
+  const rank = (n: NodeLoad) => (n.status === "offline" ? 0 : isBusy(n) ? 1 : n.status === "online" ? 2 : 3);
+  return rank(a) - rank(b) || (nodeLoadPct(b) ?? -1) - (nodeLoadPct(a) ?? -1) || a.name.localeCompare(b.name);
+}
+
 export default function BtHome() {
   const t = useT();
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
   const [sys, setSys] = useState<SystemInfo | null>(null);
   const [error, setError] = useState("");
+  const fleet = useFleetLoad(isAdmin, 15000);
   const [counts, setCounts] = useState<{ sites?: number; dbs?: number; docker?: { total: number; running: number } }>({});
 
   useEffect(() => {
@@ -107,6 +115,43 @@ export default function BtHome() {
           {isAdmin && stat("/monitoring", t("进程", "Processes"), sys?.process_count)}
         </div>
       </BtCard>
+
+      {isAdmin && fleet.list.length > 1 && (
+        <BtCard>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mb-2">
+            <span className="text-base font-semibold text-dark-50">{t("全部节点", "All nodes")}</span>
+            <span className="text-dark-300">{t(`${fleet.list.length} 台，在线 ${fleet.list.filter((n) => n.status === "online").length} 台`, `${fleet.list.length} nodes, ${fleet.list.filter((n) => n.status === "online").length} online`)}</span>
+            {fleet.list.some((n) => n.status === "offline") && <span className="text-danger-500">{t(`离线 ${fleet.list.filter((n) => n.status === "offline").length} 台`, `${fleet.list.filter((n) => n.status === "offline").length} offline`)}</span>}
+            {fleet.list.some(isBusy) && <span className="text-danger-500">{t(`吃紧 ${fleet.list.filter(isBusy).length} 台`, `${fleet.list.filter(isBusy).length} under pressure`)}</span>}
+            <span className="flex-1" />
+            <Link className="bt-link" to="/servers">{t("节点管理", "Manage nodes")}</Link>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="bt-table w-full">
+              <thead><tr><th>{t("节点", "Node")}</th><th>{t("状态", "Status")}</th><th>{t("负载", "Load")}</th><th>CPU</th><th>{t("CPU 近 1 小时", "CPU, last hour")}</th><th>{t("内存", "Memory")}</th><th>{t("磁盘", "Disk")}</th><th>{t("流量 ↓ / ↑", "Traffic ↓ / ↑")}</th></tr></thead>
+              <tbody>
+                {[...fleet.list].sort(worstFirst).map((n) => {
+                  const on = n.status === "online";
+                  const lp = nodeLoadPct(n);
+                  const pct = (v: number | null | undefined) => (on && v !== null && v !== undefined ? `${v.toFixed(0)}%` : "-");
+                  return (
+                    <tr key={n.id}>
+                      <td><Link className="bt-link font-medium" to="/servers">{n.name}</Link>{n.is_local && <span className="bt-tag ml-2">{t("本机", "Local")}</span>}</td>
+                      <td>{on ? <span className="bt-state on">● {t("在线", "Online")}</span> : n.status === "offline" ? <span className="bt-state off">● {t("离线", "Offline")}</span> : <span className="text-dark-300">● {t("等待接入", "Pending")}</span>}</td>
+                      <td>{on && lp !== null ? <Bar pct={lp} text={(n.load1 ?? 0).toFixed(2)} /> : "-"}</td>
+                      <td><Bar pct={on ? n.cpu_pct : null} text={pct(n.cpu_pct)} /></td>
+                      <td><Spark values={n.spark} label={t(`${n.name} 最近 1 小时 CPU`, `${n.name} CPU, last hour`)} /></td>
+                      <td><Bar pct={on ? n.mem_pct : null} text={pct(n.mem_pct)} /></td>
+                      <td><Bar pct={on ? n.disk_pct : null} text={pct(n.disk_pct)} /></td>
+                      <td className="whitespace-nowrap font-mono text-xs">{n.live ? `${rate(n.rx_rate)} / ${rate(n.tx_rate)}` : "-"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </BtCard>
+      )}
 
       {isAdmin && (
         <BtCard>

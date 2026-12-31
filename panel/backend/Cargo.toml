@@ -58,6 +58,10 @@ hkdf = "0.13"
 # Plus: SAML 2.0 and LDAP sign-in (src/plus/sso).
 samael = { version = "0.1.0", default-features = false, features = ["sp", "cert-builder", "sha1"] }
 ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-aws-lc-rs"] }
+# Plus: a node's terminal relayed through the panel and recorded there (src/plus/term.rs).
+# Both are in the tree already (axum, sqlx, reqwest); named here to be used directly.
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "aws_lc_rs"] }
 zeroize = { version = "1", features = ["derive"] }
 # Phase 4 W2: render runbook markdown into HTML for email payloads.
 pulldown-cmark = { version = "0.10", default-features = false, features = ["html"] }

@@ -25,6 +25,7 @@ pub mod panelpin;
 pub mod php;
 pub mod predeploy;
 pub mod realip;
+pub mod risk;
 pub mod token;
 pub mod vhost;
 pub mod waf;
@@ -382,6 +383,7 @@ pub fn router() -> Router<AppState> {
         .merge(waf::router())
         .merge(geo::router())
         .merge(monitor::router())
+        .merge(risk::router())
 }
 
 /// Background work started with the daemon.

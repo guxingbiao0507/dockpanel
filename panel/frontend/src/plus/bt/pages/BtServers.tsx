@@ -1,6 +1,7 @@
 // 宝塔式的「节点管理」页：节点表格、添加节点弹窗（给出安装命令）、节点详情弹窗。
 // 数据和操作走原版的 /api/servers；负载均衡和 CDN 在「特色功能 → 负载均衡与 CDN」。
 import { useEffect, useState } from "react";
+import { Bar, Spark, isBusy, loadPct, rate, useFleetLoad } from "../fleet";
 import { Link, Navigate } from "react-router-dom";
 import { api } from "../../../api";
 import { useAuth } from "../../../context/AuthContext";
@@ -15,17 +16,6 @@ interface Ask { title: string; text: string; ok: string; done: string; run: () =
 
 const rowKey = (s: Server) => s.id;
 const pctOf = (u?: Uptime) => (u && u.buckets.length ? (u.buckets.filter(Boolean).length / u.buckets.length) * 100 : null);
-
-function Bar({ pct, text }: { pct: number | null; text: string }) {
-  if (pct === null) return <span className="text-dark-300">{text}</span>;
-  const p = Math.max(0, Math.min(100, pct));
-  return (
-    <span className="bt-bar" title={`${p.toFixed(0)}%`}>
-      <span className="bt-bar-track"><span style={{ width: `${p}%`, background: p >= 90 ? "#c62828" : p >= 80 ? "#c2710c" : "#1f9d3d" }} /></span>
-      <span>{text}</span>
-    </span>
-  );
-}
 
 export default function BtServers() {
   const t = useT();
@@ -43,6 +33,7 @@ export default function BtServers() {
   const [detailId, setDetailId] = useState<string | null>(null);
   const [ask, setAsk] = useState<Ask | null>(null);
 
+  const fleet = useFleetLoad(isAdmin);
   const ids = servers.map((s) => s.id).join(",");
   useEffect(() => {
     if (!isAdmin || !ids) return;
@@ -107,24 +98,44 @@ export default function BtServers() {
     {
       key: "name", title: t("节点名称", "Node"), sort: (s) => s.name,
       render: (s) => (
-        <span className="inline-flex items-center gap-2">
-          <button type="button" className="bt-link font-medium" onClick={() => setDetailId(s.id)}>{s.name}</button>
-          {s.is_local && <span className="bt-tag">{t("本机", "Local")}</span>}
-          {s.id === activeServer?.id && servers.length > 1 && <span className="bt-tag">{t("当前管理", "Active")}</span>}
+        <span className="inline-flex flex-col leading-5">
+          <span className="inline-flex items-center gap-2">
+            <button type="button" className="bt-link font-medium" onClick={() => setDetailId(s.id)}>{s.name}</button>
+            {s.is_local && <span className="bt-tag">{t("本机", "Local")}</span>}
+            {s.id === activeServer?.id && servers.length > 1 && <span className="bt-tag">{t("当前管理", "Active")}</span>}
+          </span>
+          <span className="font-mono text-xs text-dark-300">{s.ip_address || (s.is_local ? "127.0.0.1" : "-")}</span>
         </span>
       ),
     },
-    { key: "status", title: t("状态", "Status"), sort: (s) => s.status, render: status },
-    { key: "ip", title: t("IP 地址", "IP"), render: (s) => <span className="font-mono">{s.ip_address || (s.is_local ? "127.0.0.1" : "-")}</span> },
-    { key: "cpu", title: "CPU", sort: (s) => s.cpu_usage ?? -1, render: (s) => <Bar pct={s.cpu_usage} text={s.cpu_cores ? t(`${s.cpu_cores} 核`, `${s.cpu_cores} cores`) : "-"} /> },
-    { key: "mem", title: t("内存", "Memory"), sort: (s) => memPct(s) ?? -1, render: (s) => <Bar pct={memPct(s)} text={s.ram_mb ? `${(s.ram_mb / 1024).toFixed(1)} GB` : "-"} /> },
-    { key: "up", title: t("24 小时在线率", "Uptime 24h"), sort: (s) => pctOf(uptime[s.id]) ?? -1, render: (s) => { const p = pctOf(uptime[s.id]); return p === null ? "-" : `${p.toFixed(1)}%`; } },
-    { key: "seen", title: t("最近心跳", "Last seen"), sort: (s) => s.last_seen_at || "", render: (s) => localTime(s.last_seen_at) },
+    { key: "status", title: t("状态", "Status"), sort: (s) => s.status, render: (s) => <span title={t(`最近心跳：${localTime(s.last_seen_at)}`, `Last seen: ${localTime(s.last_seen_at)}`)}>{status(s)}{s.status === "offline" && s.last_seen_at && <span className="block text-xs text-dark-300">{localTime(s.last_seen_at)}</span>}</span> },
+    {
+      key: "load", title: t("负载", "Load"), sort: (s) => loadPct(fleet.nodes[s.id]) ?? -1,
+      render: (s) => { const n = fleet.nodes[s.id]; const p = loadPct(n); return p === null || !n ? <span className="text-dark-300">-</span> : <span title={t(`1 / 5 / 15 分钟：${n.load1?.toFixed(2)} / ${n.load5?.toFixed(2)} / ${n.load15?.toFixed(2)}`, `1 / 5 / 15 min: ${n.load1?.toFixed(2)} / ${n.load5?.toFixed(2)} / ${n.load15?.toFixed(2)}`)}><Bar pct={p} text={(n.load1 ?? 0).toFixed(2)} /></span>; },
+    },
+    {
+      key: "cpu", title: "CPU", sort: (s) => fleet.nodes[s.id]?.cpu_pct ?? s.cpu_usage ?? -1,
+      render: (s) => { const n = fleet.nodes[s.id]; const cores = n?.cpu_cores ?? s.cpu_cores; const pct = s.status === "online" ? n?.cpu_pct ?? s.cpu_usage : null; return <Bar pct={pct} text={pct !== null && pct !== undefined ? `${pct.toFixed(0)}%${cores ? t(` · ${cores} 核`, ` · ${cores}c`) : ""}` : cores ? t(`${cores} 核`, `${cores} cores`) : "-"} />; },
+    },
+    { key: "spark", title: t("CPU 近 1 小时", "CPU, last hour"), render: (s) => <Spark values={fleet.nodes[s.id]?.spark ?? []} label={t(`${s.name} 最近 1 小时 CPU`, `${s.name} CPU, last hour`)} /> },
+    {
+      key: "mem", title: t("内存", "Memory"), sort: (s) => fleet.nodes[s.id]?.mem_pct ?? memPct(s) ?? -1,
+      render: (s) => { const n = fleet.nodes[s.id]; const total = n?.mem_total_mb ?? s.ram_mb; const used = n?.mem_used_mb ?? s.mem_used_mb; const pct = s.status === "online" ? n?.mem_pct ?? memPct(s) : null; return <span title={total ? `${used !== null && used !== undefined ? `${(used / 1024).toFixed(1)} / ` : ""}${(total / 1024).toFixed(1)} GB` : undefined}><Bar pct={pct} text={pct !== null && pct !== undefined ? `${pct.toFixed(0)}%` : total ? `${(total / 1024).toFixed(1)} GB` : "-"} /></span>; },
+    },
+    {
+      key: "disk", title: t("磁盘", "Disk"), sort: (s) => fleet.nodes[s.id]?.disk_pct ?? -1,
+      render: (s) => { const n = fleet.nodes[s.id]; const pct = s.status === "online" ? n?.disk_pct : null; return <span title={n?.disk_total_gb ? `${(n.disk_used_gb ?? 0).toFixed(0)} / ${n.disk_total_gb.toFixed(0)} GB` : undefined}><Bar pct={pct} text={pct !== null && pct !== undefined ? `${pct.toFixed(0)}%` : n?.disk_total_gb ? `${n.disk_total_gb.toFixed(0)} GB` : "-"} /></span>; },
+    },
+    {
+      key: "net", title: t("流量 ↓ / ↑", "Traffic ↓ / ↑"), sort: (s) => (fleet.nodes[s.id]?.rx_rate ?? -1) + (fleet.nodes[s.id]?.tx_rate ?? 0),
+      render: (s) => { const n = fleet.nodes[s.id]; return n?.live ? <span className="whitespace-nowrap font-mono text-xs">{rate(n.rx_rate)} / {rate(n.tx_rate)}</span> : <span className="text-dark-300">-</span>; },
+    },
     {
       key: "ops", title: t("操作", "Actions"), align: "right",
       render: (s) => <BtActions actions={[
         ...(servers.length > 1 && s.id !== activeServer?.id ? [{ label: t("管理", "Manage"), title: t("切换到这个节点，之后各页面显示的都是它", "Switch the panel to this node"), onClick: () => { setActiveServerId(s.id); window.location.href = "/"; } }] : []),
         { label: t("详情", "Details"), onClick: () => setDetailId(s.id) },
+        ...(s.status === "online" ? [{ label: t("终端", "Terminal"), title: t("经面板打开这台节点的 root 终端，会话会被记录", "Open a root shell on this node through the panel; the session is recorded"), onClick: () => { window.location.href = `/terminal?node=${s.id}`; } }] : []),
         ...(s.is_local ? [] : [
           { label: busy === `test:${s.id}` ? t("测试中", "Testing") : t("测试", "Test"), disabled: !!busy, onClick: () => { void test(s); } },
           { label: t("编辑", "Edit"), onClick: () => { setError(""); setForm({ id: s.id, name: s.name, ip: s.ip_address || "", url: s.agent_url || "" }); } },
@@ -152,13 +163,14 @@ export default function BtServers() {
   return (
     <BtPage>
       <BtTabs tabs={[{ key: "nodes", label: t("节点列表", "Nodes"), count: servers.length }]} active="nodes" onChange={() => {}}
-        right={<><Link className="bt-link" to="/plus/edge">{t("负载均衡与 CDN", "Load balancing & CDN")}</Link><Link className="bt-link" to="/servers?view=orig">{t("原版页面", "Original page")}</Link></>} />
+        right={<><Link className="bt-link" to="/plus/risk">{t("安全扫描", "Security scan")}</Link><Link className="bt-link" to="/plus/term-audit">{t("终端审计", "Terminal audit")}</Link><Link className="bt-link" to="/plus/edge">{t("负载均衡与 CDN", "Load balancing & CDN")}</Link><Link className="bt-link" to="/servers?view=orig">{t("原版页面", "Original page")}</Link></>} />
       <BtCard>
         {!form && !d && notices}
         <dl className="bt-kv mb-4">
           <div><dt>{t("节点总数", "Nodes")}</dt><dd>{servers.length}</dd></div>
           <div><dt>{t("在线", "Online")}</dt><dd className="text-rust-400">{servers.filter((s) => s.status === "online").length}</dd></div>
           <div><dt>{t("离线", "Offline")}</dt><dd className={servers.some((s) => s.status === "offline") ? "text-danger-500" : undefined}>{servers.filter((s) => s.status === "offline").length}</dd></div>
+          <div><dt title={t("负载、CPU、内存、磁盘任何一项达到 90%", "Load, CPU, memory or disk at 90% or more")}>{t("吃紧", "Under pressure")}</dt><dd className={fleet.list.some(isBusy) ? "text-danger-500" : undefined}>{fleet.list.filter(isBusy).length}</dd></div>
           <div><dt>{t("CPU 总核数", "CPU cores")}</dt><dd>{servers.reduce((n, s) => n + (s.cpu_cores || 0), 0)}</dd></div>
         </dl>
         <BtToolbar>
@@ -212,7 +224,7 @@ export default function BtServers() {
           <BtRow label={t("操作系统", "System")}><span className="pt-1.5">{d.os_info || "-"}</span></BtRow>
           <BtRow label={t("添加时间", "Added")}><span className="pt-1.5">{localTime(d.created_at)}</span></BtRow>
           {du && (
-            <BtRow label={t("在线情况", "Uptime")} hint={t(`最近 ${du.window_hours} 小时，每格 ${du.bucket_minutes} 分钟；灰色表示那段时间没有收到心跳。`, `Last ${du.window_hours}h, ${du.bucket_minutes} min each; grey means no heartbeat.`)}>
+            <BtRow label={t("在线情况", "Uptime")} hint={t(`最近 ${du.window_hours} 小时在线率 ${pctOf(du)?.toFixed(1) ?? "-"}%，每格 ${du.bucket_minutes} 分钟；灰色表示那段时间没有收到心跳。`, `${pctOf(du)?.toFixed(1) ?? "-"}% over the last ${du.window_hours}h, ${du.bucket_minutes} min each; grey means no heartbeat.`)}>
               <span className="bt-uptime" role="img" aria-label={`${pctOf(du)?.toFixed(1)}%`}>
                 {du.buckets.map((on, i) => <span key={i} className={on ? "on" : undefined} title={t(`${(du.buckets.length - i) * du.bucket_minutes} 分钟前：${on ? "在线" : "没有数据"}`, `${(du.buckets.length - i) * du.bucket_minutes} min ago: ${on ? "online" : "no data"}`)} />)}
               </span>
