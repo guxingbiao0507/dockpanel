@@ -142,7 +142,7 @@ pub async fn run(config: PhoneHomeConfig, cpu: CpuSampler) {
 
         match client
             .post(&checkin_url)
-            .header("Authorization", format!("Bearer {}", config.server_token))
+            .header("Authorization", format!("Bearer {}", crate::plus::token::current(&config.server_token)))
             .json(&info)
             .timeout(Duration::from_secs(15))
             .send()
@@ -189,7 +189,7 @@ async fn auto_update_loop(config: PhoneHomeConfig) {
     tokio::time::sleep(Duration::from_secs(3600)).await;
 
     loop {
-        match fetch_target(&client, &version_url, &config.server_token).await {
+        match fetch_target(&client, &version_url, &crate::plus::token::current(&config.server_token)).await {
             Ok(Some(target)) if target.trim_start_matches('v') != current_version => {
                 // A failed update leaves this agent's version unchanged, so the
                 // comparison above stays true for ever. Without this check, a

@@ -30,7 +30,7 @@ impl ServerCertVerifier for Pinned {
         if pin_of(cert).is_some_and(|p| p == self.want) {
             Ok(ServerCertVerified::assertion())
         } else {
-            Err(Error::General("this is not the panel this node was added to (its key changed); add the node again".into()))
+            Err(Error::General("this is not the panel this node was added to (its key changed); get this node's join command from the panel again and run it here".into()))
         }
     }
     fn verify_tls12_signature(&self, m: &[u8], c: &CertificateDer<'_>, d: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {

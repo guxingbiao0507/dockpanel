@@ -25,6 +25,7 @@ pub mod panelpin;
 pub mod php;
 pub mod predeploy;
 pub mod realip;
+pub mod token;
 pub mod vhost;
 pub mod waf;
 pub mod workers;

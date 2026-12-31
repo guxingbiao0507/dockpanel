@@ -23,6 +23,8 @@ jobs:
   # rather than falling back to the generated notes: a silent fallback is exactly
   # the behaviour being fixed here.
   changelog:
+    # Plus: a tag pushed to the fork must not publish upstream's build under the fork's name.
+    if: github.repository == 'ovexro/dockpanel'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -99,6 +101,7 @@ jobs:
   # them the gate.
   regression-pins:
     name: Every Regression Pin
+    if: github.repository == 'ovexro/dockpanel'
     uses: ./.github/workflows/regression-pins.yml
 
   build:
@@ -196,6 +199,7 @@ jobs:
           path: release/
 
   frontend:
+    if: github.repository == 'ovexro/dockpanel'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

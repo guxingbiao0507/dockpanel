@@ -91,3 +91,4 @@ DELETE /api/plus/sso-link/{id}
 GET /api/plus/update
 POST /api/plus/update/check
 POST /api/plus/update/start
+POST /api/plus/servers/{id}/rejoin

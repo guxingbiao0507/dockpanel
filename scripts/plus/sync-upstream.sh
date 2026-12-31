@@ -82,6 +82,13 @@ hooks() {
   check panel/backend/src/routes/servers.rs 'crate::plus::join::address(&headers)'
   check panel/backend/src/routes/servers.rs 'crate::plus::join::finish(install_script, panel_url.as_deref())'
   count panel/agent/src/services/phone_home.rs 'crate::plus::panelpin::client()' 2
+  count panel/agent/src/services/phone_home.rs 'crate::plus::token::current(&config.server_token)' 2
+  check panel/agent/src/routes/mod.rs 'crate::plus::token::keep(&new_token)'
+  check panel/backend/src/routes/agent_checkin.rs 'state.agents.invalidate(server_id).await;'
+  check scripts/install-agent.sh 'systemctl restart dockpanel-agent || true'
+  check panel/frontend/src/pages/Servers.tsx '<Rejoin id={s.id} />'
+  count .github/workflows/release.yml "if: github.repository == 'ovexro/dockpanel'" 3
+  check .github/workflows/live-surfaces.yml "if: github.repository == 'ovexro/dockpanel'"
   count scripts/install-agent.sh 'refusing to install."; exit 1' 2
   check scripts/update.sh 'git fetch --depth=1 origin "$SYNC_BRANCH"'
   check panel/frontend/src/pages/Telemetry.tsx '<UpdateNote />'

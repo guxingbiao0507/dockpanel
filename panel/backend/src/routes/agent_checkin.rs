@@ -118,6 +118,8 @@ pub async fn checkin(
                     .execute(&state.db)
                     .await
                     .map_err(|e| internal_error("checkin cert capture", e))?;
+                // Plus: a client made while there was no fingerprint refuses this node for ever.
+                state.agents.invalidate(server_id).await;
                 tracing::info!("Captured cert fingerprint for server {server_id}: {fp}");
             }
             Some(existing) if existing.as_bytes().ct_eq(fp.as_bytes()).into() => {

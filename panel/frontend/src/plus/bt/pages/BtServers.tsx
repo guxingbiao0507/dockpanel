@@ -75,6 +75,13 @@ export default function BtServers() {
     const r = await api.post<{ version: string }>(`/servers/${s.id}/test`);
     return t(`${s.name} 连接正常，节点代理版本 ${r.version}`, `${s.name} is online, agent ${r.version}`);
   });
+  const rejoin = (s: Server) => act(`rejoin:${s.id}`, async () => {
+    const r = await api.post<{ install_script: string }>(`/plus/servers/${s.id}/rejoin`, {});
+    setCopied(false);
+    setDetailId(null);
+    setScript({ name: s.name, text: r.install_script });
+    return t(`已生成 ${s.name} 的接入命令`, `Join command for ${s.name} is ready`);
+  });
   const save = async () => {
     if (!form) return;
     const f = form;
@@ -123,7 +130,7 @@ export default function BtServers() {
           { label: t("编辑", "Edit"), onClick: () => { setError(""); setForm({ id: s.id, name: s.name, ip: s.ip_address || "", url: s.agent_url || "" }); } },
           { label: t("删除", "Delete"), danger: true, onClick: () => setAsk({
             title: t("删除节点", "Delete node"), ok: t("删除", "Delete"), done: t(`节点 ${s.name} 已删除`, `${s.name} deleted`),
-            text: t(`确定删除节点「${s.name}」吗？面板里属于它的网站、数据库、应用、备份等记录会一起删除，不能恢复。那台服务器上的文件和正在运行的服务不会被动到，节点代理也要你自己去卸载。`, `Delete ${s.name}? The panel's records of its sites, databases, apps and backups are removed for good. Files and services on that server are left alone.`),
+            text: t(`确定删除节点「${s.name}」吗？面板里属于它的网站、数据库、应用、备份等记录会一起删除，不能恢复。如果只是节点连不上、想重新接入，请不要删除，到「详情」里获取接入命令。那台服务器上的文件和正在运行的服务不会被动到，节点代理也要你自己去卸载。`, `Delete ${s.name}? The panel's records of its sites, databases, apps and backups are removed for good. To reconnect a node, do not delete it: get its join command under Details. Files and services on that server are left alone.`),
             run: () => api.delete(`/servers/${s.id}`),
           }) },
         ]),
@@ -188,7 +195,8 @@ export default function BtServers() {
           {error && <div className="mb-3"><BtNotice kind="error" onClose={() => setError("")}>{error}</BtNotice></div>}
           <p className="mb-3">{t("在那台服务器上用 root 执行下面的命令，装好后回来点「测试」：", "Run this as root on that server, then come back and press Test:")}</p>
           <pre className="bt-pre" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{script.text}</pre>
-          <ul className="bt-tips mt-3"><li>{t("命令里带着这个节点的接入令牌，只在这里显示一次，不要发到公开的地方。", "The command carries this node's token and is shown only once; keep it private.")}</li></ul>
+          {script.text.includes("PANEL-ADDRESS") && <div className="mt-3"><BtNotice kind="info">{t("你现在用的地址节点访问不到。请把命令里两处 PANEL-ADDRESS 换成节点能访问的面板地址（带端口），或者用那个地址打开面板再获取一次。", "Nodes cannot reach the address you are using. Replace both PANEL-ADDRESS with one they can reach (with its port), or open the panel by that address and get the command again.")}</BtNotice></div>}
+          <ul className="bt-tips mt-3"><li>{t("命令里带着这个节点的接入令牌，不要发到公开的地方。以后需要时，可以在节点详情里重新获取。", "The command carries this node's token; keep it private. You can get it again under the node's details.")}</li></ul>
         </BtDialog>
       )}
 
@@ -218,6 +226,11 @@ export default function BtServers() {
                 text: t(`确定清除「${d.name}」的证书指纹吗？下一次心跳时面板会信任它看到的证书。如果你没有给节点换过证书，指纹却对不上，那可能是有人在中间冒充，不要清除。`, `Clear the pin of ${d.name}? The next certificate seen will be trusted. If you did not change it, a mismatch may mean interception.`),
                 run: () => api.post(`/servers/${d.id}/rotate-cert-pin`),
               })}>{t("重新登记", "Reset pin")}</BtBtn></span>
+            </BtRow>
+          )}
+          {!d.is_local && (
+            <BtRow label={t("接入命令", "Join command")} hint={t("节点一直连不上、服务器重装过、面板换了地址或证书时，到节点上重新执行一次。网站等记录都保留。", "Run it again on the node when it cannot connect, was reinstalled, or the panel's address or certificate changed. All records are kept.")}>
+              <span><BtBtn disabled={!!busy} onClick={() => { void rejoin(d); }}>{busy === `rejoin:${d.id}` ? t("获取中…", "Loading…") : t("获取命令", "Get command")}</BtBtn></span>
             </BtRow>
           )}
           <BtRow label={t("接入令牌", "Agent token")} hint={t("面板和节点代理之间的凭据，怀疑泄露时更换。", "The credential between panel and agent; rotate it if it may have leaked.")}>

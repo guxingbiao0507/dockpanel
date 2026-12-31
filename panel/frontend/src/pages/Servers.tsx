@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import { api, ApiError } from "../api";
 import { useServer, type Server } from "../context/ServerContext";
 import ConfirmDialog from "../components/ConfirmDialog";
+import Rejoin from "../plus/Rejoin";
 
 interface CreateForm {
   name: string;
@@ -359,6 +360,8 @@ export default function Servers() {
                 </button>
               </div>
             )}
+
+            {!s.is_local && <Rejoin id={s.id} />}
 
             {/* Agent token — every server has one, local included, so this row is not
                 gated on !is_local the way the TLS pin above is. */}

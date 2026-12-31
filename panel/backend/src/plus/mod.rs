@@ -451,6 +451,7 @@ pub fn router() -> Router<AppState> {
         .merge(traffic::router())
         .merge(sso::router())
         .merge(update::router())
+        .merge(join::router())
 }
 
 /// Tables the fork owns. Created here, idempotently, so that upstream's

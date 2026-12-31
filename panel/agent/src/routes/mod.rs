@@ -249,6 +249,12 @@ pub async fn rotate_token(
         std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600)).ok();
     }
 
+    // Plus: agent.env overrules agent.token at the next start, so it has to change too.
+    if let Err(e) = crate::plus::token::keep(&new_token) {
+        tracing::error!("Failed to write the new token to agent.env: {e}");
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
     // Update in-memory token
     {
         let mut current = state.token.write().await;

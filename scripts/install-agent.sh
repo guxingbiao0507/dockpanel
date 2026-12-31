@@ -64,8 +64,8 @@ fi
 PIN_RC=0; curl -fsS --max-time 20 "${PIN_ARGS[@]}" -o /dev/null "${PANEL_URL%/}/api/auth/setup-status" || PIN_RC=$?
 case $PIN_RC in
     0) ;;
-    90) echo "Error: $PANEL_URL 的证书不是添加命令里写的那一张，已停止。面板换过证书的话，请删除这个节点重新添加；没换过，说明连到的不是你的面板。"; exit 1 ;;
-    60) echo "Error: $PANEL_URL 的证书不受信任，节点不会向它报到，已停止。请给面板换上正式证书，或者用 IP 打开面板重新添加节点，那样命令里会带上证书指纹。"; exit 1 ;;
+    90) echo "Error: $PANEL_URL 的证书不是添加命令里写的那一张，已停止。面板换过证书的话，请在面板的「节点管理」里打开这个节点的详情，重新获取接入命令（不要删除节点，它的网站记录会一起删掉）；没换过，说明连到的不是你的面板。"; exit 1 ;;
+    60) echo "Error: $PANEL_URL 的证书不受信任，节点不会向它报到，已停止。请给面板换上正式证书，或者用 IP 打开面板，在节点详情里重新获取接入命令，那样命令里会带上证书指纹。"; exit 1 ;;
     *) echo "Error: 这台服务器连不上面板 $PANEL_URL（curl 退出码 $PIN_RC），装了也报到不了，已停止。请检查地址、面板服务器的防火墙和安全组。"; exit 1 ;;
 esac
 
@@ -444,7 +444,9 @@ configure_selinux
 # with Restart=always can be caught mid-cycle by a single probe.
 systemctl daemon-reload
 systemctl enable dockpanel-agent >/dev/null 2>&1 || true
-systemctl start dockpanel-agent || true
+# Plus: restart, not start. Run again on a node that is already up, `start` does
+# nothing: the old process stays, with the old token and the old panel.
+systemctl restart dockpanel-agent || true
 
 AGENT_OK=0
 for _ in $(seq 1 15); do

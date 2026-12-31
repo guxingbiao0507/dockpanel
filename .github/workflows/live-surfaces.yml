@@ -57,6 +57,8 @@ concurrency:
 
 jobs:
   live-surfaces:
+    # Plus: it checks upstream's own website and panel; a fork can only fail it.
+    if: github.repository == 'ovexro/dockpanel'
     name: Class B + C — the published surfaces still match this commit
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -5,12 +5,29 @@
 //! stayed "pending". The command that adds the node now names the panel's public
 //! key: the download of the installer and every report after it are accepted from
 //! that key and from no other. Nothing is told to skip the check.
+//!
+//! The same command can be had again for a node that already exists ([`rejoin`]):
+//! deleting it to add it anew would take its sites, databases and backups off the
+//! panel's records with it.
 
 use std::net::IpAddr;
 
-use axum::http::HeaderMap;
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    routing::post,
+    Json, Router,
+};
 use base64::Engine;
+use serde_json::json;
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::{audit, R};
+use crate::auth::AdminUser;
+use crate::error::{err, internal_error};
+use crate::services::secrets_crypto::decrypt_credential_or_legacy;
+use crate::AppState;
 
 const CERT: &str = "/etc/dockpanel/ssl/panel.crt";
 
@@ -71,6 +88,41 @@ pub async fn finish(script: String, panel_url: Option<&str>) -> String {
         Some(pin) => with_pin(&script, &pin),
         None => script,
     }
+}
+
+/// The command for a node that is already on record. It carries the token the node
+/// has now, so asking for it disturbs nothing until it is run.
+async fn rejoin(State(state): State<AppState>, AdminUser(claims): AdminUser, headers: HeaderMap, Path(id): Path<Uuid>) -> R {
+    let (name, token, local): (String, String, bool) =
+        sqlx::query_as("SELECT name, agent_token, is_local FROM servers WHERE id = $1 AND user_id = $2")
+            .bind(id).bind(claims.sub).fetch_optional(&state.db).await
+            .map_err(|e| internal_error("rejoin", e))?
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "没有这个节点"))?;
+    if local {
+        return Err(err(StatusCode::BAD_REQUEST, "本机不需要接入命令"));
+    }
+    let token = decrypt_credential_or_legacy(&token, &state.config.jwt_secret);
+    // It goes into a shell command. One that cannot be decrypted comes back as it is stored.
+    if token.len() > 64 || token.is_empty() || !token.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return Err(err(StatusCode::CONFLICT, "这个节点的接入令牌读不出来，可能是面板的密钥换过"));
+    }
+    // A server that was reinstalled has a new certificate, which would be refused.
+    // One that is reporting keeps its own: without it the panel could not reach it.
+    let cleared = sqlx::query("UPDATE servers SET cert_fingerprint = NULL WHERE id = $1 AND status <> 'online' AND cert_fingerprint IS NOT NULL")
+        .bind(id).execute(&state.db).await.map_err(|e| internal_error("rejoin", e))?;
+    if cleared.rows_affected() > 0 {
+        state.agents.invalidate(id).await;
+    }
+    let base = state.config.base_url.trim().trim_end_matches('/');
+    let url = if base.is_empty() { address(&headers) } else { Some(base.to_string()) };
+    let to = url.as_deref().unwrap_or("https://PANEL-ADDRESS");
+    let script = format!("curl -sSL {to}/install-agent.sh | sudo bash -s -- \\\n  --panel-url {to} \\\n  --token {token} \\\n  --server-id {id}");
+    audit(&state, &claims, Some(id), "plus.server.rejoin", "server", &name).await;
+    Ok(Json(json!({ "name": name, "install_script": finish(script, url.as_deref()).await, "placeholder": url.is_none() })))
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new().route("/api/plus/servers/{id}/rejoin", post(rejoin))
 }
 
 #[cfg(test)]
