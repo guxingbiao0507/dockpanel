@@ -119,8 +119,10 @@ async fn check_monitor(monitor: &MonitorRow, client: &reqwest::Client, pool: &Pg
     let (status_code, error, new_status, response_time) = match monitor.monitor_type.as_str() {
         "tcp" => check_tcp(monitor).await,
         "ping" => check_ping(monitor).await,
+        t if crate::plus::monitor_type_ok(t) => crate::plus::uptime_check(t, &monitor.url, pool, monitor.id).await, // Plus: types the fork adds
         _ => check_http(monitor, client).await,
     };
+    let (status_code, error, new_status, response_time) = crate::plus::uptime_refine(pool, monitor.id, &monitor.monitor_type, &monitor.url, &monitor.status, (status_code, error, new_status, response_time)).await; // Plus: JSON rule, failures in a row
 
     // Insert check record
     if let Err(e) = sqlx::query(

@@ -561,7 +561,7 @@ async fn handle_terminal(mut socket: WebSocket, domain: String, user_email: Stri
 
     // Feature: Terminal session timeout (30 minutes default)
     let session_timeout = Duration::from_secs(30 * 60);
-    let session_deadline = tokio::time::Instant::now() + session_timeout;
+    let (mut session_deadline, mut plus_last_key) = (tokio::time::Instant::now() + session_timeout, std::time::Instant::now()); // Plus: moved on by activity, see below
 
     // Main loop: multiplex PTY output and WebSocket input
     loop {
@@ -569,13 +569,14 @@ async fn handle_terminal(mut socket: WebSocket, domain: String, user_email: Stri
             // Timeout branch — fires even on idle sessions
             _ = tokio::time::sleep_until(session_deadline) => {
                 let _ = socket.send(Message::Text(
-                    "\r\n\x1b[1;33mSession timed out (30 minutes). Reconnect to continue.\x1b[0m\r\n".into()
+                    crate::plus::TERM_ENDED.into() // Plus: says the rule that really applies
                 )).await;
                 tracing::info!(target: "terminal_audit", user = %user_email, domain = %domain_str, "Terminal session timed out");
                 break;
             }
             // PTY output → WebSocket
             Some(data) = rx.recv() => {
+                crate::plus::term_alive(&mut session_deadline, recording_start, &mut plus_last_key, false); // Plus: the limit counts idle time
                 let text = String::from_utf8_lossy(&data).to_string();
 
                 // Feature 5: Record output to asciicast file
@@ -593,6 +594,7 @@ async fn handle_terminal(mut socket: WebSocket, domain: String, user_email: Stri
             }
             // WebSocket input → PTY
             msg = socket.recv() => {
+                crate::plus::term_alive(&mut session_deadline, recording_start, &mut plus_last_key, true); // Plus: the limit counts idle time
                 match msg {
                     Some(Ok(Message::Text(text))) => {
                         // Try to parse as JSON command

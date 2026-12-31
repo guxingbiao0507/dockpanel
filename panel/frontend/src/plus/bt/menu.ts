@@ -37,6 +37,8 @@ export const btFeatured: BtEntry[] = [
   { to: "/plus/edge", zh: "负载均衡与 CDN", en: "Load Balancing & CDN" },
   { to: "/plus/offsite", zh: "异地备份", en: "Off-site Backup" },
   { to: "/plus/sso", zh: "单点登录", en: "Single Sign-On" },
+  { to: "/plus/push", zh: "推送服务", en: "Push Service" },
   { to: "/plus/bt-import", zh: "从宝塔导入", en: "Import from BaoTa" },
   { to: "/plus/plugins", zh: "插件对照", en: "Plugin Map" },
+  { to: "/plus/manual", zh: "使用手册", en: "User Manual" },
 ];

@@ -977,11 +977,17 @@ textarea.bt-input.bt-code {
 .bt-bar {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   white-space: nowrap;
 }
+/* 列多的表格（节点列表）：格子左右留白收窄，1366 宽的屏幕上不用横向滚动 */
+.bt-dense .bt-table th,
+.bt-dense .bt-table td {
+  padding-left: 8px;
+  padding-right: 8px;
+}
 .bt-bar-track {
-  width: 56px;
+  width: 44px;
   height: 6px;
   border-radius: 3px;
   background: #e6e9ee;

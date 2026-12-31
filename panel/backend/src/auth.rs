@@ -338,7 +338,7 @@ impl FromRequestParts<AppState> for ServerScope {
                 })?;
 
                 let owns: Option<(Uuid,)> = sqlx::query_as(
-                    "SELECT id FROM servers WHERE id = $1 AND user_id = $2",
+                    "SELECT id FROM servers WHERE id = $1 AND (user_id = $2 OR (SELECT role = 'admin' FROM users WHERE id = $2))", // Plus: an administrator works on every node, whoever added it
                 )
                 .bind(sid)
                 .bind(uid)

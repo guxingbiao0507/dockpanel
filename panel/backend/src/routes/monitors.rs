@@ -123,7 +123,7 @@ pub async fn create(
     Json(body): Json<CreateMonitor>,
 ) -> Result<(StatusCode, Json<Monitor>), ApiError> {
     let monitor_type = body.monitor_type.as_deref().unwrap_or("http");
-    if !matches!(monitor_type, "http" | "tcp" | "ping" | "heartbeat") {
+    if !matches!(monitor_type, "http" | "tcp" | "ping" | "heartbeat") && !crate::plus::monitor_type_ok(monitor_type) { // Plus
         return Err(err(StatusCode::BAD_REQUEST, "monitor_type must be 'http', 'tcp', 'ping', or 'heartbeat'"));
     }
 
@@ -295,7 +295,7 @@ pub async fn update(
     // A type change must be to a known type — create checks this, update did not, so a
     // monitor could be moved to an arbitrary string and fall through the check dispatcher.
     if let Some(ref mt) = body.monitor_type {
-        if !matches!(mt.as_str(), "http" | "tcp" | "ping" | "heartbeat") {
+        if !matches!(mt.as_str(), "http" | "tcp" | "ping" | "heartbeat") && !crate::plus::monitor_type_ok(mt) { // Plus
             return Err(err(StatusCode::BAD_REQUEST, "monitor_type must be 'http', 'tcp', 'ping', or 'heartbeat'"));
         }
     }

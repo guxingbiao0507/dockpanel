@@ -93,6 +93,8 @@ POST /api/plus/update/check
 POST /api/plus/update/start
 POST /api/plus/servers/{id}/rejoin
 GET /api/plus/fleet/load
+GET /api/plus/fleet/settings
+PUT /api/plus/fleet/settings
 GET /api/plus/terminal/ws
 GET /api/plus/terminal/sessions
 GET /api/plus/terminal/sessions/{id}/commands
@@ -105,3 +107,11 @@ GET /api/plus/risk
 POST /api/plus/risk/check
 GET /api/plus/risk/{id}
 POST /api/plus/risk/{id}/ack
+GET /api/plus/uptime/overview
+POST /api/plus/uptime/{id}/cert
+PUT /api/plus/uptime/{id}/opts
+GET /api/plus/push/keys
+POST /api/plus/push/keys
+PUT /api/plus/push/keys/{id}
+DELETE /api/plus/push/keys/{id}
+GET /api/plus/push/log

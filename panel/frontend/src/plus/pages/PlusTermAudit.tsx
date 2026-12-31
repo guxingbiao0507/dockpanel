@@ -26,7 +26,7 @@ function lasted(s: Session): string {
   return secs >= 3600 ? `${Math.floor(secs / 3600)} 小时 ${Math.floor((secs % 3600) / 60)} 分` : secs >= 60 ? `${Math.floor(secs / 60)} 分 ${secs % 60} 秒` : `${secs} 秒`;
 }
 
-const ENDED: Record<string, string> = { user: "用户关闭", node: "节点结束（exit 或断开）", timeout: "满 30 分钟", lockdown: "管理员停用了终端", panel_restart: "面板重启" };
+const ENDED: Record<string, string> = { user: "用户关闭", node: "节点结束（exit 或断开）", timeout: "空闲 30 分钟或满 8 小时", recording: "录像写满或写不进去", direct: "原版界面直连", lockdown: "管理员停用了终端", panel_restart: "面板重启" };
 
 export default function PlusTermAudit() {
   const { servers } = useServer();
@@ -50,7 +50,13 @@ export default function PlusTermAudit() {
   const save = async () => {
     if (!form) return;
     setBusy(true); setError(""); setMsg("");
-    try { await api.put("/plus/terminal/settings", form); setMsg("已保存。"); setForm(null); await settings.reload(); } catch (e) { setError(errText(e)); } finally { setBusy(false); }
+    try {
+      // 调小容量会删录像：先问清楚要删多少，说给人听，确认了才保存
+      if (st && form.max_mb < st.max_mb) {
+        const p = await api.get<{ would_drop: number; protect_days: number }>(`/plus/terminal/settings?max_mb=${form.max_mb}`);
+        if (p.would_drop > 0 && !window.confirm(`把容量上限调到 ${form.max_mb} MB 后，最旧的 ${p.would_drop} 段录像会在一小时内被删除（会话记录和命令保留，最近 ${p.protect_days} 天的录像不会因为容量被删）。确定吗？`)) { setBusy(false); return; }
+      }
+      await api.put("/plus/terminal/settings", form); setMsg("已保存。"); setForm(null); await settings.reload(); } catch (e) { setError(errText(e)); } finally { setBusy(false); }
   };
   const pages = Math.max(1, Math.ceil((list.data?.total ?? 0) / PAGE));
   const st = settings.data;
@@ -58,7 +64,7 @@ export default function PlusTermAudit() {
 
   return (
     <Page title="终端审计" subtitle="节点终端经面板中转，每次会话的时间、账号、来源 IP、命令和屏幕录像都留在面板上。命令是按键还原出来的近似结果（Tab 补全、历史命令会注明），以录像为准；没有回显的输入（例如密码）不保存。"
-      actions={<>{tabBtn("sessions", "节点终端")}{tabBtn("sites", "网站终端录像")}{tabBtn("settings", "保留设置")}</>}>
+      actions={<>{tabBtn("sessions", "节点终端")}{tabBtn("sites", "直连终端录像")}{tabBtn("settings", "保留设置")}</>}>
       {(error || list.error || settings.error) && <Notice kind="error">{error || list.error || settings.error}</Notice>}
       {msg && <Notice kind="ok">{msg}</Notice>}
       {st && !st.recording && <Notice kind="info">会话录像目前是关闭的（「安全」页的会话录像开关）：只记录谁在什么时候连过、敲了哪些命令，屏幕内容不保存，无法回放。</Notice>}
@@ -86,8 +92,8 @@ export default function PlusTermAudit() {
                   <td data-no-i18n>{s.email}</td>
                   <td data-no-i18n>{s.server_name}</td>
                   <td className="font-mono text-xs" data-no-i18n>{s.client_ip || "-"}</td>
-                  <td className="whitespace-nowrap">{s.ended_at ? lasted(s) : <Badge tone="ok">进行中</Badge>}</td>
-                  <td>{s.commands}</td>
+                  <td className="whitespace-nowrap">{s.ended_by === "direct" ? <span title="从原版界面或接口直接连到面板本机的终端，不经面板中转：这里只知道谁在什么时候拿到了入口，时长和命令不在面板上；屏幕录像在「直连终端录像」里。">-</span> : s.ended_at ? lasted(s) : <Badge tone="ok">进行中</Badge>}</td>
+                  <td>{s.ended_by === "direct" ? "-" : s.commands}</td>
                   <td className="text-dark-200">{s.ended_at ? ENDED[s.ended_by] || s.ended_by || "-" : "-"}</td>
                   <td className="text-right whitespace-nowrap space-x-3">
                     <button type="button" className="text-rust-400 hover:underline disabled:opacity-40 disabled:no-underline" disabled={s.commands === 0} onClick={() => { void showCommands(s); }}>命令</button>
@@ -109,7 +115,7 @@ export default function PlusTermAudit() {
       )}
 
       {tab === "sites" && (
-        <Card hint="网站终端（以网站用户身份进入网站目录）由浏览器直接连本机的节点代理，录像由节点代理保存在本机。这里列出最近 500 个，文件名里没有账号信息，标题是「账号@网站」。">
+        <Card hint="不经面板中转的终端：网站终端（以网站用户身份进入网站目录），以及从原版界面打开的本机 root 终端。它们由浏览器直接连本机的节点代理，录像由节点代理保存在本机。这里列出最近 500 个，文件名里没有账号信息，标题是「账号@网站」。">
           {sites.error && <Notice kind="error">{sites.error}</Notice>}
           <table className={table}>
             <thead><tr className="text-left text-dark-300 border-b border-dark-600"><th className="py-2">开始时间</th><th>账号 @ 对象</th><th>大小</th><th className="text-right">操作</th></tr></thead>
@@ -135,7 +141,7 @@ export default function PlusTermAudit() {
             <Field label="记录保留天数" hint="过期的会话记录和录像一起删除。0 表示一直保留。">
               <input type="number" min={0} max={3650} className={inputCls} disabled={!form} value={(form ?? st).keep_days} onChange={(e) => form && setForm({ ...form, keep_days: Math.max(0, +e.target.value || 0) })} />
             </Field>
-            <Field label="录像总容量上限（MB）" hint="超过后从最旧的录像开始删，会话记录和命令保留。">
+            <Field label="录像总容量上限（MB）" hint="超过后从最旧的录像开始删，会话记录和命令保留。最近 7 天的录像不会因为容量被删。">
               <input type="number" min={100} className={inputCls} disabled={!form} value={(form ?? st).max_mb} onChange={(e) => form && setForm({ ...form, max_mb: Math.max(0, +e.target.value || 0) })} />
             </Field>
           </div>

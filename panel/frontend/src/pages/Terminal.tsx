@@ -7,6 +7,7 @@ import "@xterm/xterm/css/xterm.css";
 import { api, ApiError } from "../api";
 import { UPLOAD_MAX_FILE_BYTES, uploadTooLargeMessage } from "../constants";
 import { useAuth } from "../context/AuthContext";
+import { plusTerminalRelay, type PlusTerminalTicket } from "../plus/terminalTicket";
 
 interface Site {
   id: string;
@@ -366,7 +367,8 @@ export default function Terminal() {
       // Get token from backend
       try {
         const qs = siteIdParam ? `?site_id=${siteIdParam}` : "";
-        const data = await api.get<{ token: string; domain: string | null }>(
+        // Plus: the root shell goes through the panel's relay, where it is recorded
+        const data: PlusTerminalTicket = (await plusTerminalRelay(qs)) ?? await api.get<{ token: string; domain: string | null }>(
           `/terminal/token${qs}`
         );
         if (superseded()) return;
@@ -376,7 +378,7 @@ export default function Terminal() {
         const domain = data.domain || "";
         const cols = term.cols;
         const rows = term.rows;
-        const wsUrl = `${proto}//${window.location.host}/agent/terminal/ws?token=${data.token}&domain=${encodeURIComponent(domain)}&cols=${cols}&rows=${rows}`;
+        const wsUrl = data.relay ? data.relay(cols, rows) : `${proto}//${window.location.host}/agent/terminal/ws?token=${data.token}&domain=${encodeURIComponent(domain)}&cols=${cols}&rows=${rows}`;
 
         const ws = new WebSocket(wsUrl);
         wsRef.current = ws;

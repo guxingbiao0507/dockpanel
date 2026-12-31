@@ -1,0 +1,18 @@
+/* 使用手册页的正文排版：两种界面都用，颜色跟随各自的文字色 */
+.plus-manual { max-width: 860px; font-size: 14px; line-height: 1.8; color: inherit; }
+.plus-manual h1 { font-size: 22px; font-weight: 600; margin: 0 0 12px; }
+.plus-manual h2 { font-size: 18px; font-weight: 600; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 1px solid rgba(128, 128, 128, 0.25); scroll-margin-top: 72px; }
+.plus-manual h3 { font-size: 15px; font-weight: 600; margin: 18px 0 8px; scroll-margin-top: 72px; }
+.plus-manual p { margin: 8px 0; }
+.plus-manual ul, .plus-manual ol { margin: 8px 0; padding-left: 22px; }
+.plus-manual ul { list-style: disc; }
+.plus-manual ol { list-style: decimal; }
+.plus-manual li { margin: 3px 0; }
+.plus-manual a { color: #20a53a; text-decoration: none; }
+.plus-manual a:hover { text-decoration: underline; }
+.plus-manual code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; padding: 1px 5px; border-radius: 3px; background: rgba(128, 128, 128, 0.16); }
+.plus-manual pre { margin: 10px 0; padding: 10px 12px; border-radius: 4px; background: rgba(128, 128, 128, 0.16); overflow-x: auto; }
+.plus-manual pre code { padding: 0; background: none; }
+.plus-manual table { margin: 10px 0; border-collapse: collapse; display: block; overflow-x: auto; }
+.plus-manual th, .plus-manual td { padding: 6px 12px; border: 1px solid rgba(128, 128, 128, 0.3); text-align: left; vertical-align: top; }
+.plus-manual th { font-weight: 600; background: rgba(128, 128, 128, 0.1); }

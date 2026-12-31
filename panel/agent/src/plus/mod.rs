@@ -14,6 +14,7 @@ pub mod edge;
 pub mod geo;
 pub mod guard;
 pub mod dbconf;
+pub mod disks;
 pub mod offsite;
 pub mod own;
 pub mod monitor;
@@ -38,6 +39,30 @@ use std::os::unix::fs::OpenOptionsExt;
 use axum::{http::StatusCode, routing::get, Json, Router};
 
 use crate::routes::AppState;
+
+/// A terminal nobody types in and nothing is printed in ends after this long.
+const TERM_IDLE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// Output alone keeps a terminal open this long after the last key: long enough
+/// for an import or an upgrade that was started and left to run, not for a
+/// `top` somebody walked away from to hold a root shell open all day.
+const TERM_UNATTENDED: std::time::Duration = std::time::Duration::from_secs(4 * 3600);
+/// However busy, no terminal outlives this.
+const TERM_MAX: std::time::Duration = std::time::Duration::from_secs(8 * 3600);
+/// What the terminal says when one of the three ran out.
+pub const TERM_ENDED: &str = "\r\n\x1b[1;33m● 终端已断开：30 分钟没有输入和输出，或 4 小时没有按键，或已连接满 8 小时。重新连接即可继续。\x1b[0m\r\n\x1b[33m  Session ended: idle for 30 minutes, no key for 4 hours, or open for 8 hours. Reconnect to continue.\x1b[0m\r\n";
+
+/// Upstream ends every terminal thirty minutes after it was opened, in the
+/// middle of whatever runs in it: an upgrade or a database import started
+/// there dies with the shell. Here the thirty minutes count from the last key
+/// or the last output; output without a key counts for [`TERM_UNATTENDED`]; and
+/// [`TERM_MAX`] is the end in any case.
+pub fn term_alive(deadline: &mut tokio::time::Instant, started: std::time::Instant, last_key: &mut std::time::Instant, key: bool) {
+    if key {
+        *last_key = std::time::Instant::now();
+    }
+    let left = TERM_IDLE.min(TERM_MAX.saturating_sub(started.elapsed())).min(TERM_UNATTENDED.saturating_sub(last_key.elapsed()));
+    *deadline = tokio::time::Instant::now() + left;
+}
 
 pub const VERSION: &str = "0.1.0";
 pub const ETC: &str = "/etc/dockpanel/plus";
@@ -384,6 +409,7 @@ pub fn router() -> Router<AppState> {
         .merge(geo::router())
         .merge(monitor::router())
         .merge(risk::router())
+        .merge(disks::router())
 }
 
 /// Background work started with the daemon.
@@ -443,6 +469,31 @@ pub async fn startup() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_terminal_in_use_is_not_cut_off_and_none_lives_for_ever() {
+        let secs = std::time::Duration::from_secs;
+        let left = |d: tokio::time::Instant| d - tokio::time::Instant::now();
+        let (mut deadline, mut key) = (tokio::time::Instant::now(), std::time::Instant::now());
+        // Just opened and something happened: thirty minutes from now.
+        term_alive(&mut deadline, std::time::Instant::now(), &mut key, true);
+        assert!(left(deadline) > secs(29 * 60) && left(deadline) <= TERM_IDLE + secs(1));
+        let ago = |d: std::time::Duration| std::time::Instant::now().checked_sub(d);
+        // Open for almost eight hours: only what is left of the eight.
+        if let Some(long_ago) = ago(TERM_MAX - secs(120)) {
+            term_alive(&mut deadline, long_ago, &mut key, true);
+            assert!(left(deadline) <= secs(120));
+        }
+        // Output keeps coming but nobody touched a key for almost four hours:
+        // what is left of the four, and a key gives the thirty minutes back.
+        if let (Some(opened), Some(typed)) = (ago(secs(5 * 3600)), ago(TERM_UNATTENDED - secs(60))) {
+            let mut key = typed;
+            term_alive(&mut deadline, opened, &mut key, false);
+            assert!(left(deadline) <= secs(60));
+            term_alive(&mut deadline, opened, &mut key, true);
+            assert!(left(deadline) > secs(29 * 60));
+        }
+    }
 
     #[test]
     fn this_agent_only_moves_to_this_forks_releases_from_an_encrypted_address() {

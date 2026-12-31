@@ -7,7 +7,7 @@ import { listAll } from "../../requests";
 import { useAuth } from "../../../context/AuthContext";
 import { BtCard, BtGauge, BtNotice, BtPage, errText, useT } from "../kit";
 import { btFeatured } from "../menu";
-import { Bar, Spark, isBusy, loadPct as nodeLoadPct, rate, useFleetLoad, type NodeLoad } from "../fleet";
+import { Bar, Spark, isBusy, loadPct as nodeLoadPct, rate, useFleetLoad, type NodeLoad, diskOf } from "../fleet";
 
 interface SystemInfo {
   hostname: string;
@@ -142,7 +142,7 @@ export default function BtHome() {
                       <td><Bar pct={on ? n.cpu_pct : null} text={pct(n.cpu_pct)} /></td>
                       <td><Spark values={n.spark} label={t(`${n.name} 最近 1 小时 CPU`, `${n.name} CPU, last hour`)} /></td>
                       <td><Bar pct={on ? n.mem_pct : null} text={pct(n.mem_pct)} /></td>
-                      <td><Bar pct={on ? n.disk_pct : null} text={pct(n.disk_pct)} /></td>
+                      <td title={diskOf(n).title}><Bar pct={on ? diskOf(n).pct : null} text={`${pct(diskOf(n).pct)}${diskOf(n).mount !== "/" ? ` ${diskOf(n).mount}` : ""}`} /></td>
                       <td className="whitespace-nowrap font-mono text-xs">{n.live ? `${rate(n.rx_rate)} / ${rate(n.tx_rate)}` : "-"}</td>
                     </tr>
                   );

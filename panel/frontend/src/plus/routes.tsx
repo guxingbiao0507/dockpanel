@@ -17,6 +17,8 @@ const PlusWaf = lazy(() => import("./pages/PlusWaf"));
 const PlusReport = lazy(() => import("./pages/PlusReport"));
 const PlusSso = lazy(() => import("./pages/PlusSso"));
 const PlusPlugins = lazy(() => import("./pages/PlusPlugins"));
+const PlusManual = lazy(() => import("./pages/PlusManual"));
+const PlusPush = lazy(() => import("./pages/PlusPush"));
 const PlusRisk = lazy(() => import("./pages/PlusRisk"));
 const PlusTermAudit = lazy(() => import("./pages/PlusTermAudit"));
 
@@ -39,6 +41,8 @@ export const plusRoutes = (
     <Route path="/plus/report" element={<PlusReport />} />
     <Route path="/plus/sso" element={<PlusSso />} />
     <Route path="/plus/plugins" element={<PlusPlugins />} />
+    <Route path="/plus/manual" element={<PlusManual />} />
+    <Route path="/plus/push" element={<PlusPush />} />
     <Route path="/plus/risk" element={<PlusRisk />} />
     <Route path="/plus/term-audit" element={<PlusTermAudit />} />
   </>

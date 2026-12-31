@@ -1,7 +1,7 @@
 // 宝塔式的「节点管理」页：节点表格、添加节点弹窗（给出安装命令）、节点详情弹窗。
 // 数据和操作走原版的 /api/servers；负载均衡和 CDN 在「特色功能 → 负载均衡与 CDN」。
 import { useEffect, useState } from "react";
-import { Bar, Spark, isBusy, loadPct, rate, useFleetLoad } from "../fleet";
+import { Bar, Spark, isBusy, loadPct, rate, useFleetLoad, diskOf, DiskLine } from "../fleet";
 import { Link, Navigate } from "react-router-dom";
 import { api } from "../../../api";
 import { useAuth } from "../../../context/AuthContext";
@@ -21,6 +21,8 @@ export default function BtServers() {
   const t = useT();
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
+  // 节点本身的编辑、删除、测试、换令牌只有添加它的那个管理员能做（原版的规则）；别的管理员能管节点上的东西，这几个按钮不给他看
+  const mine = (s: Server) => { const owner = (s as Server & { user_id?: string }).user_id; return !owner || owner === user?.id; };
   const { servers, activeServer, setActiveServerId, refreshServers, loading } = useServer();
   const [uptime, setUptime] = useState<Record<string, Uptime>>({});
   const [search, setSearch] = useState("");
@@ -115,20 +117,20 @@ export default function BtServers() {
     },
     {
       key: "cpu", title: "CPU", sort: (s) => fleet.nodes[s.id]?.cpu_pct ?? s.cpu_usage ?? -1,
-      render: (s) => { const n = fleet.nodes[s.id]; const cores = n?.cpu_cores ?? s.cpu_cores; const pct = s.status === "online" ? n?.cpu_pct ?? s.cpu_usage : null; return <Bar pct={pct} text={pct !== null && pct !== undefined ? `${pct.toFixed(0)}%${cores ? t(` · ${cores} 核`, ` · ${cores}c`) : ""}` : cores ? t(`${cores} 核`, `${cores} cores`) : "-"} />; },
+      render: (s) => { const n = fleet.nodes[s.id]; const cores = n?.cpu_cores ?? s.cpu_cores; const pct = s.status === "online" ? n?.cpu_pct ?? s.cpu_usage : null; return <span title={cores ? t(`${cores} 核`, `${cores} cores`) : undefined}><Bar pct={pct} text={pct !== null && pct !== undefined ? `${pct.toFixed(0)}%` : cores ? t(`${cores} 核`, `${cores} cores`) : "-"} /></span>; },
     },
-    { key: "spark", title: t("CPU 近 1 小时", "CPU, last hour"), render: (s) => <Spark values={fleet.nodes[s.id]?.spark ?? []} label={t(`${s.name} 最近 1 小时 CPU`, `${s.name} CPU, last hour`)} /> },
+    { key: "spark", title: t("近 1 小时", "Last hour"), render: (s) => <Spark values={fleet.nodes[s.id]?.spark ?? []} label={t(`${s.name} 最近 1 小时 CPU`, `${s.name} CPU, last hour`)} /> },
     {
       key: "mem", title: t("内存", "Memory"), sort: (s) => fleet.nodes[s.id]?.mem_pct ?? memPct(s) ?? -1,
       render: (s) => { const n = fleet.nodes[s.id]; const total = n?.mem_total_mb ?? s.ram_mb; const used = n?.mem_used_mb ?? s.mem_used_mb; const pct = s.status === "online" ? n?.mem_pct ?? memPct(s) : null; return <span title={total ? `${used !== null && used !== undefined ? `${(used / 1024).toFixed(1)} / ` : ""}${(total / 1024).toFixed(1)} GB` : undefined}><Bar pct={pct} text={pct !== null && pct !== undefined ? `${pct.toFixed(0)}%` : total ? `${(total / 1024).toFixed(1)} GB` : "-"} /></span>; },
     },
     {
-      key: "disk", title: t("磁盘", "Disk"), sort: (s) => fleet.nodes[s.id]?.disk_pct ?? -1,
-      render: (s) => { const n = fleet.nodes[s.id]; const pct = s.status === "online" ? n?.disk_pct : null; return <span title={n?.disk_total_gb ? `${(n.disk_used_gb ?? 0).toFixed(0)} / ${n.disk_total_gb.toFixed(0)} GB` : undefined}><Bar pct={pct} text={pct !== null && pct !== undefined ? `${pct.toFixed(0)}%` : n?.disk_total_gb ? `${n.disk_total_gb.toFixed(0)} GB` : "-"} /></span>; },
+      key: "disk", title: t("磁盘", "Disk"), sort: (s) => diskOf(fleet.nodes[s.id]).pct ?? -1,
+      render: (s) => { const d = diskOf(fleet.nodes[s.id]); const pct = s.status === "online" ? d.pct : null; return <span title={d.title}><Bar pct={pct} text={pct !== null && pct !== undefined ? `${pct.toFixed(0)}%${d.mount !== "/" ? ` ${d.mount}` : ""}` : "-"} /></span>; },
     },
     {
-      key: "net", title: t("流量 ↓ / ↑", "Traffic ↓ / ↑"), sort: (s) => (fleet.nodes[s.id]?.rx_rate ?? -1) + (fleet.nodes[s.id]?.tx_rate ?? 0),
-      render: (s) => { const n = fleet.nodes[s.id]; return n?.live ? <span className="whitespace-nowrap font-mono text-xs">{rate(n.rx_rate)} / {rate(n.tx_rate)}</span> : <span className="text-dark-300">-</span>; },
+      key: "net", title: t("流量", "Traffic"), sort: (s) => (fleet.nodes[s.id]?.rx_rate ?? -1) + (fleet.nodes[s.id]?.tx_rate ?? 0),
+      render: (s) => { const n = fleet.nodes[s.id]; return n?.live ? <span className="inline-flex flex-col font-mono text-xs leading-4"><span>↓ {rate(n.rx_rate)}</span><span>↑ {rate(n.tx_rate)}</span></span> : <span className="text-dark-300">-</span>; },
     },
     {
       key: "ops", title: t("操作", "Actions"), align: "right",
@@ -136,7 +138,7 @@ export default function BtServers() {
         ...(servers.length > 1 && s.id !== activeServer?.id ? [{ label: t("管理", "Manage"), title: t("切换到这个节点，之后各页面显示的都是它", "Switch the panel to this node"), onClick: () => { setActiveServerId(s.id); window.location.href = "/"; } }] : []),
         { label: t("详情", "Details"), onClick: () => setDetailId(s.id) },
         ...(s.status === "online" ? [{ label: t("终端", "Terminal"), title: t("经面板打开这台节点的 root 终端，会话会被记录", "Open a root shell on this node through the panel; the session is recorded"), onClick: () => { window.location.href = `/terminal?node=${s.id}`; } }] : []),
-        ...(s.is_local ? [] : [
+        ...(s.is_local || !mine(s) ? [] : [
           { label: busy === `test:${s.id}` ? t("测试中", "Testing") : t("测试", "Test"), disabled: !!busy, onClick: () => { void test(s); } },
           { label: t("编辑", "Edit"), onClick: () => { setError(""); setForm({ id: s.id, name: s.name, ip: s.ip_address || "", url: s.agent_url || "" }); } },
           { label: t("删除", "Delete"), danger: true, onClick: () => setAsk({
@@ -179,7 +181,8 @@ export default function BtServers() {
           <BtSearch value={search} onChange={setSearch} placeholder={t("请输入节点名称或 IP", "Search nodes")} />
           <BtBtn disabled={busy === "refresh"} onClick={() => { void act("refresh", async () => {}); }}>{t("刷新", "Refresh")}</BtBtn>
         </BtToolbar>
-        <BtTable rows={rows} columns={columns} rowKey={rowKey} loading={loading} empty={t("没有节点", "No nodes")} />
+        <div className="bt-dense"><BtTable rows={rows} columns={columns} rowKey={rowKey} loading={loading} empty={t("没有节点", "No nodes")} /></div>
+        {isAdmin && <DiskLine />}
         <ul className="bt-tips mt-3">
           <li>{t("添加节点后会给出一条安装命令，到那台服务器上以 root 执行，装好后节点会自动上线。", "Adding a node gives you an install command to run as root on that server; it then comes online by itself.")}</li>
           <li>{t("节点代理默认用 9443 端口，防火墙和云厂商的安全组要放行面板到节点的访问。", "The agent listens on port 9443 by default; allow the panel through firewalls and security groups.")}</li>
@@ -230,7 +233,8 @@ export default function BtServers() {
               </span>
             </BtRow>
           )}
-          {!d.is_local && (
+          {!mine(d) && <div className="mb-2"><BtNotice kind="info">{t("这个节点是另一位管理员添加的：你可以管理它上面的网站、数据库和终端，节点本身的编辑、删除、重新接入和更换令牌由添加它的管理员操作。", "Another administrator added this node: you can manage what runs on it; editing, deleting, re-joining and rotating its token are for the administrator who added it.")}</BtNotice></div>}
+          {!d.is_local && mine(d) && (
             <BtRow label={t("TLS 证书指纹", "TLS pin")} hint={t("节点第一次接入时记下，之后证书对不上就拒绝连接。只有节点正常更换了证书才需要重新登记。", "Recorded on first contact; later mismatches are refused. Reset only after a legitimate certificate change.")}>
               <span className="font-mono break-all pt-1.5">{d.cert_fingerprint || t("还没有登记", "Not recorded yet")}</span>
               <span><BtBtn onClick={() => setAsk({
@@ -240,18 +244,18 @@ export default function BtServers() {
               })}>{t("重新登记", "Reset pin")}</BtBtn></span>
             </BtRow>
           )}
-          {!d.is_local && (
+          {!d.is_local && mine(d) && (
             <BtRow label={t("接入命令", "Join command")} hint={t("节点一直连不上、服务器重装过、面板换了地址或证书时，到节点上重新执行一次。网站等记录都保留。", "Run it again on the node when it cannot connect, was reinstalled, or the panel's address or certificate changed. All records are kept.")}>
               <span><BtBtn disabled={!!busy} onClick={() => { void rejoin(d); }}>{busy === `rejoin:${d.id}` ? t("获取中…", "Loading…") : t("获取命令", "Get command")}</BtBtn></span>
             </BtRow>
           )}
-          <BtRow label={t("接入令牌", "Agent token")} hint={t("面板和节点代理之间的凭据，怀疑泄露时更换。", "The credential between panel and agent; rotate it if it may have leaked.")}>
+          {mine(d) && <BtRow label={t("接入令牌", "Agent token")} hint={t("面板和节点代理之间的凭据，怀疑泄露时更换。", "The credential between panel and agent; rotate it if it may have leaked.")}>
             <span><BtBtn onClick={() => setAsk({
               title: t("更换接入令牌", "Rotate agent token"), ok: t("更换", "Rotate"), done: t("令牌已更换，面板已经在用新的", "Token rotated; the panel already uses the new one"),
               text: t(`确定更换「${d.name}」的接入令牌吗？旧令牌立即失效。节点连不上时更换会失败，什么都不会变。`, `Rotate the token of ${d.name}? The old one stops working at once. If the node is unreachable nothing changes.`),
               run: () => api.post(`/servers/${d.id}/rotate-token`),
             })}>{t("更换令牌", "Rotate token")}</BtBtn></span>
-          </BtRow>
+          </BtRow>}
         </BtDialog>
       )}
 

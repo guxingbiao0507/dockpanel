@@ -18,6 +18,10 @@ export interface NodeLoad {
   disk_pct: number | null;
   disk_used_gb: number | null;
   disk_total_gb: number | null;
+  /** 节点上每一块磁盘（不只是根分区）；节点代理太旧时没有 */
+  disks?: { mount: string; fs: string; total_gb: number; used_gb: number; pct: number }[];
+  /** 其中最满的一块 */
+  disk_worst?: { mount: string; pct: number };
   uptime_secs: number | null;
   load1?: number;
   load5?: number;
@@ -51,9 +55,18 @@ export function useFleetLoad(enabled: boolean, everyMs = 10000): { nodes: Record
 export const loadPct = (n: NodeLoad | undefined): number | null =>
   n && n.load1 !== undefined ? Math.min(100, (n.load1 / Math.max(1, n.cpu_cores || 1)) * 100) : null;
 
-/** 节点是不是吃紧：负载、CPU、内存、磁盘任何一项到 90% */
+/** 列表上显示的磁盘：最满的那一块。数据盘往往比根分区先满，只看根分区会漏掉。 */
+export function diskOf(n: NodeLoad | undefined): { pct: number | null; mount: string; title: string | undefined } {
+  if (!n) return { pct: null, mount: "/", title: undefined };
+  const title = n.disks?.length
+    ? n.disks.map((d) => `${d.mount}  ${d.pct.toFixed(0)}%  ${d.used_gb.toFixed(0)} / ${d.total_gb.toFixed(0)} GB`).join("\n")
+    : n.disk_total_gb ? `/  ${(n.disk_used_gb ?? 0).toFixed(0)} / ${n.disk_total_gb.toFixed(0)} GB` : undefined;
+  return n.disk_worst ? { pct: n.disk_worst.pct, mount: n.disk_worst.mount, title } : { pct: n.disk_pct, mount: "/", title };
+}
+
+/** 节点是不是吃紧：负载、CPU、内存、任何一块磁盘到 90% */
 export const isBusy = (n: NodeLoad): boolean =>
-  n.status === "online" && [loadPct(n), n.cpu_pct, n.mem_pct, n.disk_pct].some((v) => v !== null && v !== undefined && v >= 90);
+  n.status === "online" && [loadPct(n), n.cpu_pct, n.mem_pct, diskOf(n).pct].some((v) => v !== null && v !== undefined && v >= 90);
 
 export function rate(bytesPerSec: number | undefined): string {
   if (bytesPerSec === undefined) return "-";
@@ -101,5 +114,26 @@ export function Spark({ values, label }: { values: (number | null)[]; label: str
       {runs.map((points, i) => <polyline key={i} points={points} fill="none" stroke="#4b6584" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" />)}
       <circle cx={x(last)} cy={y(lastV)} r="2.2" fill={barColor(lastV)} stroke="#fff" strokeWidth="1" />
     </svg>
+  );
+}
+
+/** 数据盘告警线：根分区以外的磁盘用到这个百分比就发告警，降到它以下 5 个点自动结束。 */
+export function DiskLine() {
+  const [line, setLine] = useState<number | null>(null);
+  const [draft, setDraft] = useState("");
+  const [note, setNote] = useState("");
+  useEffect(() => { api.get<{ disk_full_pct: number }>("/plus/fleet/settings").then((d) => { setLine(d.disk_full_pct); setDraft(String(d.disk_full_pct)); }).catch(() => {}); }, []);
+  if (line === null) return null;
+  const save = () => api.put<{ disk_full_pct: number }>("/plus/fleet/settings", { disk_full_pct: Number(draft) })
+    .then((d) => { setLine(d.disk_full_pct); setDraft(String(d.disk_full_pct)); setNote("已保存"); })
+    .catch((e) => setNote(e instanceof Error ? e.message : String(e)));
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-dark-200">
+      <span>数据盘告警线：根分区以外的磁盘用到</span>
+      <input type="number" min={50} max={99} value={draft} onChange={(e) => { setDraft(e.target.value); setNote(""); }} className="bt-input" style={{ width: 72 }} aria-label="数据盘告警线（百分比）" />
+      <span>% 发告警，降到 {Math.max(1, (Number(draft) || line) - 5)}% 以下自动结束。</span>
+      {Number(draft) !== line && <button type="button" className="bt-link" onClick={() => { void save(); }}>保存</button>}
+      {note && <span className="text-dark-300">{note}</span>}
+    </div>
   );
 }

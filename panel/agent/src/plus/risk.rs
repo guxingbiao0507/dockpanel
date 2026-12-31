@@ -214,7 +214,12 @@ fn parse_keys(out: &str) -> Vec<String> {
 /// Home directories are out of the agent's reach (`ProtectHome`), so the files
 /// are read by a command outside its sandbox. The text is fixed: nothing from a
 /// request ends up in it.
-const KEYS_SCRIPT: &str = r#"for f in /root/.ssh/authorized_keys /root/.ssh/authorized_keys2 /home/*/.ssh/authorized_keys /home/*/.ssh/authorized_keys2; do if [ -f "$f" ]; then echo "@@ $f"; head -c 200000 "$f"; echo; fi; done"#;
+///
+/// The homes are the ones the accounts really have (`/etc/passwd`), not only
+/// `/root` and `/home/*`: a service account that can log in keeps its keys
+/// under `/var/lib/…` or `/opt/…`. `/home/*` stays in for accounts that come
+/// from a directory service and are not in the file.
+const KEYS_SCRIPT: &str = r#"{ cut -d: -f6 /etc/passwd; ls -d /root /home/* 2>/dev/null; } | sort -u | while IFS= read -r h; do case "$h" in /|/dev*|/proc*|/sys*|/nonexistent|"") continue;; esac; for f in "$h/.ssh/authorized_keys" "$h/.ssh/authorized_keys2"; do if [ -f "$f" ]; then echo "@@ $f"; head -c 200000 "$f"; echo; fi; done; done"#;
 
 async fn login_keys() -> Result<Vec<String>, String> {
     let work = async { safe_command_unsandboxed("sh", &[]).args(["-c", KEYS_SCRIPT]).output().await };
@@ -296,6 +301,13 @@ async fn present() -> (State, Vec<Item>) {
     (state, notes)
 }
 
+/// Names the state that was looked at, whenever that was: accepting says which
+/// state is meant, and a state that moved on in between is not accepted unseen.
+fn state_id(state: &State) -> String {
+    let what = State { at: String::new(), ..state.clone() };
+    hex::encode(&Sha256::digest(serde_json::to_vec(&what).unwrap_or_default())[..16])
+}
+
 fn load_baseline() -> Option<State> {
     serde_json::from_str(&std::fs::read_to_string(baseline_path()).ok()?).ok()
 }
@@ -303,6 +315,26 @@ fn load_baseline() -> Option<State> {
 fn save_baseline(state: &State) -> Result<(), String> {
     std::fs::create_dir_all(VAR).map_err(|e| format!("无法创建 {VAR}：{e}"))?;
     write_atomic(&baseline_path(), serde_json::to_string_pretty(state).unwrap_or_default().as_bytes(), 0o600)
+}
+
+/// Package names out of `dnf updateinfo list security`: lines of
+/// `ADVISORY  severity/Sec.  name-version-release.arch`.
+fn rpm_security(list: &str) -> Vec<String> {
+    let mut names: Vec<String> = list
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f.len() == 3 && f[1].to_ascii_lowercase().contains("sec")).then(|| {
+                // name-version-release.arch: the name is what is left of the last two dashes.
+                let nvr = f[2];
+                let cut = nvr.rmatch_indices('-').nth(1).map(|(i, _)| i).unwrap_or(nvr.len());
+                nvr[..cut].to_string()
+            })
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 async fn update_items() -> Vec<Item> {
@@ -315,6 +347,17 @@ async fn update_items() -> Vec<Item> {
                 let shown = security.iter().take(12).copied().collect::<Vec<_>>().join("、");
                 let more = if security.len() > 12 { format!(" 等 {} 个", security.len()) } else { String::new() };
                 out.push(item("security_updates", "warning", &format!("有 {} 个安全更新没有安装", security.len()), format!("{shown}{more}"), "在「系统 → 更新」里安装，或执行 apt upgrade。"));
+            }
+        }
+    }
+    // dnf / yum: what the metadata already downloaded says (`-C`), nothing is fetched.
+    else if let Some(tool) = ["/usr/bin/dnf", "/usr/bin/yum"].iter().find(|t| std::path::Path::new(t).exists()) {
+        if let Ok(list) = run(tool, &["-C", "-q", "updateinfo", "list", "security"], 60).await {
+            let security = rpm_security(&list);
+            if !security.is_empty() {
+                let shown = security.iter().take(12).cloned().collect::<Vec<_>>().join("、");
+                let more = if security.len() > 12 { format!(" 等 {} 个", security.len()) } else { String::new() };
+                out.push(item("security_updates", "warning", &format!("有 {} 个安全更新没有安装", security.len()), format!("{shown}{more}"), "在「系统 → 更新」里安装，或执行 dnf upgrade --security。"));
             }
         }
     }
@@ -387,17 +430,34 @@ async fn check() -> Result<Json<serde_json::Value>, ApiErr> {
         "warning": count("warning"),
         "info": count("info"),
         "baseline_at": baseline_at,
+        "state_id": state_id(&now),
         "keys": now.keys.len(),
         "logins": now.logins,
         "items": items,
     })))
 }
 
-/// Accept the present state: what is there now is what should be there.
-async fn ack() -> Result<Json<serde_json::Value>, ApiErr> {
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct AckBody {
+    /// The `state_id` of the check whose findings were read.
+    state_id: String,
+}
+
+/// Accept the state that was looked at: what was there is what should be
+/// there. Anything that changed since that look has not been seen by anybody,
+/// so it is not accepted along with the rest: check again first.
+async fn ack(body: Option<Json<AckBody>>) -> Result<Json<serde_json::Value>, ApiErr> {
+    let seen = body.map(|Json(b)| b.state_id).unwrap_or_default();
     let (now, notes) = present().await;
     if let Some(n) = notes.first() {
         return Err(err(StatusCode::BAD_GATEWAY, &format!("{}：{}。没有更新基线", n.title, n.detail)));
+    }
+    if seen.is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "没有说明确认的是哪一次检查的结果（面板版本太旧）。没有更新基线"));
+    }
+    if seen != state_id(&now) {
+        return Err(err(StatusCode::CONFLICT, "这台机器的登录公钥、账号、计划任务或 sudo 授权在上次检查之后又变了。请重新检查，看过新的变动再确认。没有更新基线"));
     }
     save_baseline(&now).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
     Ok(Json(serde_json::json!({ "ok": true, "at": now.at, "keys": now.keys.len(), "logins": now.logins.len() })))
@@ -410,6 +470,23 @@ pub fn router() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn security_updates_of_an_rpm_system_are_named_once() {
+        let list = "ALSA-2026:1234 Important/Sec. openssl-libs-1:3.2.2-6.el9_5.1.x86_64\nALSA-2026:1234 Important/Sec. openssl-1:3.2.2-6.el9_5.1.x86_64\nALSA-2026:2000 Moderate/Sec.  kernel-core-5.14.0-503.el9.x86_64\nALSA-2026:2001 Moderate/Sec.  kernel-core-5.14.0-570.el9.x86_64\nALBA-2026:9 bugfix tzdata-2026a-1.el9.noarch\nLast metadata expiration check: 0:10:00 ago\n";
+        assert_eq!(rpm_security(list), ["kernel-core", "openssl", "openssl-libs"]);
+        assert!(rpm_security("").is_empty());
+    }
+
+    #[test]
+    fn the_state_looked_at_has_a_name_that_changes_with_it() {
+        let a = State { at: "2026-01-01 10:00".into(), keys: vec!["/root/.ssh/authorized_keys ssh-ed25519 ab me".into()], ..State::default() };
+        // The time of the look is not part of what was looked at.
+        assert_eq!(state_id(&a), state_id(&State { at: "later".into(), ..a.clone() }));
+        let mut b = a.clone();
+        b.keys.push("/var/lib/postgresql/.ssh/authorized_keys ssh-rsa cd x".into());
+        assert_ne!(state_id(&a), state_id(&b));
+    }
 
     fn keys_of(items: &[Item]) -> Vec<&str> {
         items.iter().map(|i| i.key.as_str()).collect()

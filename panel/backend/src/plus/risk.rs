@@ -38,6 +38,8 @@ pub const DDL: &str = "CREATE TABLE IF NOT EXISTS plus_risk (
     items TEXT NOT NULL DEFAULT '[]',
     error TEXT NOT NULL DEFAULT ''
 )";
+/// The state a check looked at, by name: accepting it says which one is meant.
+pub const DDL_STATE: &str = "ALTER TABLE plus_risk ADD COLUMN IF NOT EXISTS state_id TEXT NOT NULL DEFAULT ''";
 
 const ALERT: &str = "security_risk";
 const CHECK_SECS: u64 = 120;
@@ -60,14 +62,15 @@ async fn check_one(db: &PgPool, m: &FleetMember) {
     let done = match &answer {
         Ok(v) => {
             sqlx::query(
-                "INSERT INTO plus_risk (server_id, checked_at, critical, warning, info, items, error) VALUES ($1, NOW(), $2, $3, $4, $5, '') \
-                 ON CONFLICT (server_id) DO UPDATE SET checked_at = NOW(), critical = EXCLUDED.critical, warning = EXCLUDED.warning, info = EXCLUDED.info, items = EXCLUDED.items, error = ''",
+                "INSERT INTO plus_risk (server_id, checked_at, critical, warning, info, items, error, state_id) VALUES ($1, NOW(), $2, $3, $4, $5, '', $6) \
+                 ON CONFLICT (server_id) DO UPDATE SET checked_at = NOW(), critical = EXCLUDED.critical, warning = EXCLUDED.warning, info = EXCLUDED.info, items = EXCLUDED.items, error = '', state_id = EXCLUDED.state_id",
             )
             .bind(m.id)
             .bind(v["critical"].as_i64().unwrap_or(0) as i32)
             .bind(v["warning"].as_i64().unwrap_or(0) as i32)
             .bind(v["info"].as_i64().unwrap_or(0) as i32)
             .bind(v["items"].to_string())
+            .bind(v["state_id"].as_str().unwrap_or(""))
             .execute(db)
             .await
         }
@@ -199,6 +202,18 @@ async fn check(State(state): State<AppState>, AdminUser(claims): AdminUser, body
     .await
 }
 
+/// The changes of a stored check, in one line for the log.
+fn accepted_changes(items: &str) -> String {
+    let items: Vec<Value> = serde_json::from_str(items).unwrap_or_default();
+    let line = items
+        .iter()
+        .filter(|i| i["change"] == true)
+        .map(|i| format!("{}〔{}〕", i["title"].as_str().unwrap_or(""), i["detail"].as_str().unwrap_or("").lines().filter(|l| l.starts_with('·')).map(|l| l.trim_start_matches('·').trim()).collect::<Vec<_>>().join("；")))
+        .collect::<Vec<_>>()
+        .join("　");
+    line.chars().take(1500).collect()
+}
+
 async fn detail_of(db: &PgPool, id: Uuid) -> Result<Value, sqlx::Error> {
     let risk: Option<(chrono::DateTime<chrono::Utc>, String, String)> = sqlx::query_as("SELECT checked_at, items, error FROM plus_risk WHERE server_id = $1").bind(id).fetch_optional(db).await?;
     let scan: Option<(Uuid, String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as("SELECT id, status, COALESCE(completed_at, started_at) FROM security_scans WHERE server_id = $1 ORDER BY created_at DESC LIMIT 1").bind(id).fetch_optional(db).await?;
@@ -225,14 +240,25 @@ async fn detail(State(state): State<AppState>, AdminUser(_claims): AdminUser, Pa
     Ok(Json(detail_of(&state.db, id).await.map_err(|e| internal_error("risk detail", e))?))
 }
 
-/// "What is on this node now is what should be there": the node takes its
-/// present login keys, accounts, crontabs and sudoers as the state to compare with.
+/// "What the last check showed is what should be there": the node takes the
+/// login keys, accounts, crontabs and sudoers of THAT check as the state to
+/// compare with. The check on the page can be hours old; a node that changed
+/// again since refuses, so that nothing is accepted that nobody has seen. The
+/// log says what was accepted.
 async fn ack(State(state): State<AppState>, AdminUser(claims): AdminUser, Path(id): Path<Uuid>) -> R {
     let Some(m) = state.agents.online_fleet().await.into_iter().find(|m| m.id == id) else {
         return Err(err(StatusCode::CONFLICT, "这个节点不在线"));
     };
-    m.agent.post("/plus/risk/ack", None::<Value>).await.map_err(|e| pass("risk ack", e))?;
-    audit(&state, &claims, Some(id), "plus.risk.ack", "security", &m.name).await;
+    let seen: Option<(String, String)> = sqlx::query_as("SELECT state_id, items FROM plus_risk WHERE server_id = $1").bind(id).fetch_optional(&state.db).await.map_err(|e| internal_error("risk ack", e))?;
+    let Some((state_id, items)) = seen.filter(|(s, _)| !s.is_empty()) else {
+        return Err(err(StatusCode::CONFLICT, "这个节点还没有可以确认的检查结果：先点「检查」（节点代理太旧的话先升级它）"));
+    };
+    let accepted = accepted_changes(&items);
+    if accepted.is_empty() {
+        return Err(err(StatusCode::CONFLICT, "上次检查没有发现变动，没有需要确认的"));
+    }
+    m.agent.post("/plus/risk/ack", Some(json!({ "state_id": state_id }))).await.map_err(|e| pass("risk ack", e))?;
+    audit(&state, &claims, Some(id), "plus.risk.ack", "security", &format!("{}：{}", m.name, accepted)).await;
     check_one(&state.db, &m).await;
     Ok(Json(detail_of(&state.db, id).await.map_err(|e| internal_error("risk detail", e))?))
 }
@@ -244,6 +270,17 @@ pub fn router() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_says_which_changes_were_accepted() {
+        let items = json!([
+            { "key": "new_keys", "change": true, "title": "新增了 1 个 SSH 登录公钥", "detail": "· /root/.ssh/authorized_keys ssh-ed25519 ab12 me\n（对比 2026-01-01 确认过的状态）" },
+            { "key": "firewall_off", "change": false, "title": "系统防火墙没有开启", "detail": "x" },
+        ])
+        .to_string();
+        assert_eq!(accepted_changes(&items), "新增了 1 个 SSH 登录公钥〔/root/.ssh/authorized_keys ssh-ed25519 ab12 me〕");
+        assert_eq!(accepted_changes("[]"), "");
+    }
 
     #[test]
     fn the_score_follows_upstreams_scale_and_stops_at_zero() {

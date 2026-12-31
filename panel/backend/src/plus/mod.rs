@@ -10,6 +10,8 @@ mod btimport;
 pub mod dns;
 mod edge;
 mod fleet;
+mod push;
+mod uptime;
 mod jobs;
 mod offsite;
 pub mod join;
@@ -23,6 +25,9 @@ pub mod sso;
 mod term;
 pub mod update;
 mod watch;
+
+pub use term::direct as term_direct;
+pub use uptime::{check as uptime_check, refine as uptime_refine, type_ok as monitor_type_ok};
 
 use axum::{
     extract::{Path, Query, State},
@@ -458,12 +463,14 @@ pub fn router() -> Router<AppState> {
         .merge(fleet::router())
         .merge(term::router())
         .merge(risk::router())
+        .merge(uptime::router())
+        .merge(push::router())
 }
 
 /// Tables the fork owns. Created here, idempotently, so that upstream's
 /// migration directory (and its pinned count) stays untouched.
 pub async fn init(db: &sqlx::PgPool) {
-    for ddl in [edge::DDL, edge::DDL_WITHDRAW, btimport::DDL, retention::DDL, watch::DDL, sso::DDL, sso::DDL_LINKS, term::DDL, term::DDL_CMDS, term::DDL_CMDS_INDEX, term::DDL_CLOSE, risk::DDL] {
+    for ddl in [edge::DDL, edge::DDL_WITHDRAW, btimport::DDL, retention::DDL, watch::DDL, sso::DDL, sso::DDL_LINKS, term::DDL, term::DDL_CMDS, term::DDL_CMDS_INDEX, term::DDL_CLOSE, risk::DDL, risk::DDL_STATE, uptime::DDL, uptime::DDL_OPTS, push::DDL, push::DDL_LOG] {
         if let Err(e) = sqlx::query(ddl).execute(db).await {
             tracing::error!("plus: could not prepare a table: {e}");
         }
@@ -493,6 +500,12 @@ pub async fn background(db: sqlx::PgPool, agents: crate::services::agent::AgentR
             }
             if round % 60 == 2 {
                 term::tidy(&db).await;
+            }
+            if round % 10 == 4 {
+                fleet::watch_disks(&db, &agents).await;
+            }
+            if round % 5 == 3 {
+                uptime::sweep_certs(&db).await;
             }
             if round % 360 == 6 {
                 risk::sweep(&db, &agents).await;

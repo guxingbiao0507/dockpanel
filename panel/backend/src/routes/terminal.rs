@@ -219,6 +219,7 @@ pub async fn ws_token(
         record,
         scope,
     };
+    crate::plus::term_direct(&state.db, claims.sub, &ticket.sub, &ticket.scope, server_id).await; // Plus: the audit knows of every root shell
 
     let token = encode(
         &Header::default(),

@@ -106,6 +106,13 @@ hooks() {
   check panel/backend/Cargo.toml 'tokio-rustls ='
   check panel/backend/src/services/credential_reencrypt.rs '("plus_sso_providers", "id", "secret")'
   check panel/backend/src/routes/auth.rs 'crate::plus::sso::forget_added('
+  check panel/backend/src/routes/terminal.rs 'crate::plus::term_direct('
+  check panel/backend/src/auth.rs "(SELECT role = 'admin' FROM users WHERE id = \$2)"
+  check panel/agent/src/routes/terminal.rs 'let (mut session_deadline, mut plus_last_key)'
+  check panel/agent/src/routes/terminal.rs 'crate::plus::TERM_ENDED'
+  check panel/frontend/src/pages/Terminal.tsx 'plusTerminalRelay(qs)'
+  check panel/frontend/src/pages/Terminal.tsx 'data.relay ? data.relay(cols, rows)'
+  check panel/agent/src/routes/terminal.rs 'crate::plus::term_alive('
   check panel/backend/src/routes/oauth.rs 'crate::plus::sso::panel_url('
   check panel/backend/src/routes/oauth.rs 'crate::plus::sso::reauth('
   check panel/frontend/src/pages/Login.tsx '<SsoLogin '
@@ -120,6 +127,12 @@ hooks() {
   check tests/site-transfer-visibility-pin-e2e.sh 'setActiveServer(null)'
   check tests/unattended-host-scope-pin-e2e.sh "grep -v '/plus/term"
   check panel/frontend/src/data/navItems.ts 'plusNavGroup,'
+  check panel/backend/src/services/uptime.rs 'crate::plus::uptime_check('
+  check panel/backend/src/services/uptime.rs 'crate::plus::uptime_refine('
+  check panel/backend/src/routes/monitors.rs 'crate::plus::monitor_type_ok(monitor_type)'
+  check panel/backend/src/routes/monitors.rs 'crate::plus::monitor_type_ok(mt)'
+  # 面板里的「使用手册」页用的是 docs/plus/manual.md 的一份拷贝，两份必须一样
+  cmp -s docs/plus/manual.md panel/frontend/src/plus/manual.md || { echo "使用手册两份不一致：改 docs/plus/manual.md 后执行 cp docs/plus/manual.md panel/frontend/src/plus/manual.md" >&2; missing=1; }
   [ "$missing" = 0 ] || { echo "请按 docs/plus/UPSTREAM-SYNC.md 把钩子补回去。" >&2; exit 1; }
 }
 

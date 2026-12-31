@@ -1,18 +1,20 @@
 // 宝塔式的「监控」页：资源监控（最近 24 小时的 CPU、内存、磁盘曲线）、网站监控、告警。
 // 数据走原版的 /api/dashboard/metrics-history、/api/monitors、/api/alerts；
-// 证书到期、维护窗口、状态页、值班和升级策略留在原版页面。
+// 状态条、可用率、证书到期和详情见 ../uptime.tsx；维护窗口、状态页、值班和升级策略留在原版页面。
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
 import { useAuth } from "../../../context/AuthContext";
+import { listAll } from "../../requests";
 import {
   BtActions, BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtPage, BtRow, BtSearch, BtState, BtTable, BtTabs, BtToolbar,
   errText, localTime as when, useT, type BtColumn,
 } from "../kit";
+import { CertDays, MonitorDetail, Pct, StatusBar, type Overview } from "../uptime";
 
 interface Point { cpu: number; mem: number; disk: number; time: string }
 interface SystemInfo { cpu_usage: number; cpu_count: number; load_avg_1: number; mem_used_mb: number; mem_total_mb: number; disk_used_gb: number; disk_total_gb: number }
-interface Monitor { id: string; url: string; name: string; check_interval: number; status: string; last_checked_at: string | null; last_response_time: number | null; last_status_code: number | null; enabled: boolean; monitor_type: string }
+interface Monitor { id: string; url: string; name: string; check_interval: number; status: string; last_checked_at: string | null; last_response_time: number | null; last_status_code: number | null; enabled: boolean; monitor_type: string; port: number | null; keyword: string | null; keyword_must_contain: boolean; heartbeat_token: string | null }
 interface Alert { id: string; alert_type: string; severity: string; title: string; message: string; status: string; created_at: string; resolved_at: string | null; acknowledged_by_email: string | null }
 
 
@@ -97,14 +99,20 @@ export default function BtMonitor() {
   const [ok, setOk] = useState("");
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
-  const [form, setForm] = useState({ name: "", url: "", interval: "60", type: "http", port: "", keyword: "" });
+  const BLANK = { id: "", name: "", url: "", interval: "60", type: "http", port: "", keyword: "", must: true, retries: "0", jsonPath: "", jsonExpect: "", dnsExpect: "" };
+  const [form, setForm] = useState(BLANK);
+  const [overview, setOverview] = useState<Overview>({});
+  const [certWarn, setCertWarn] = useState(14);
+  const [detail, setDetail] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Monitor[] | null>(null);
 
   const loadResource = useCallback(() => {
     api.get<{ points: Point[] }>("/dashboard/metrics-history").then((d) => setPoints((d.points || []).map((x) => ({ ...x, time: localClock(x.time) })))).catch(() => setPoints([]));
     if (isAdmin) api.get<SystemInfo>("/system/info").then(setInfo).catch(() => {});
   }, [isAdmin]);
-  const loadMonitors = useCallback(() => api.get<Monitor[]>("/monitors").then(setMonitors).catch((e) => { setMonitors([]); setError(errText(e)); }), []);
+  // 状态条、可用率和证书天数只有管理员的汇总接口给；拿不到时列表照常显示，这几列为空
+  const loadOverview = useCallback(() => api.get<{ monitors: Overview; cert_warn_days: number }>("/plus/uptime/overview").then((d) => { setOverview(d.monitors || {}); setCertWarn(d.cert_warn_days || 14); }).catch(() => {}), []);
+  const loadMonitors = useCallback(() => { void loadOverview(); return api.get<Monitor[]>("/monitors").then(setMonitors).catch((e) => { setMonitors([]); setError(errText(e)); }); }, [loadOverview]);
   const loadAlerts = useCallback(() => api.get<Alert[]>(`/alerts?limit=100${status ? `&status=${status}` : ""}`).then(setAlerts).catch((e) => { setAlerts([]); setError(errText(e)); }), [status]);
   useEffect(() => {
     if (tab === "resource") {
@@ -112,7 +120,11 @@ export default function BtMonitor() {
       const timer = setInterval(loadResource, 60000);
       return () => clearInterval(timer);
     }
-    if (tab === "monitors") void loadMonitors();
+    if (tab === "monitors") {
+      void loadMonitors();
+      const timer = setInterval(() => { void loadMonitors(); }, 60000);
+      return () => clearInterval(timer);
+    }
     if (tab === "alerts") void loadAlerts();
   }, [tab, loadResource, loadMonitors, loadAlerts]);
 
@@ -144,6 +156,21 @@ export default function BtMonitor() {
     if (failed.length) throw new Error(t(`${rows.length - failed.length} 个成功，${failed.length} 个失败 — ${failed.join("；")}`, `${rows.length - failed.length} ok, ${failed.length} failed — ${failed.join("; ")}`));
   };
 
+  // 给还没有监控的网站各加一个：有证书的用 https，没有的用 http
+  const addSites = () => act(async () => {
+    const list = await listAll<{ id: string; domain: string; ssl_enabled?: boolean }>("/sites");
+    const have = new Set((monitors || []).map((m) => m.url.replace(/^https?:\/\//, "").replace(/\/.*$/, "").toLowerCase()));
+    const todo = list.filter((x) => x.domain && !have.has(x.domain.toLowerCase()));
+    if (todo.length === 0) throw new Error(t("这台服务器上的网站都已经有监控了", "Every site already has a monitor"));
+    const failed: string[] = [];
+    for (const x of todo) {
+      try {
+        await api.post("/monitors", { name: x.domain, url: `${x.ssl_enabled ? "https" : "http"}://${x.domain}`, check_interval: 60, monitor_type: "http", port: null, keyword: null, keyword_must_contain: true, alert_slack_url: null, alert_discord_url: null, custom_headers: null });
+      } catch (e) { failed.push(`${x.domain}：${errText(e)}`); }
+    }
+    if (failed.length) throw new Error(t(`${todo.length - failed.length} 个已添加，${failed.length} 个失败 — ${failed.join("；")}`, `${todo.length - failed.length} added, ${failed.length} failed — ${failed.join("; ")}`));
+  }, t("已为没有监控的网站添加监控", "Monitors added for unmonitored sites"), loadMonitors);
+
   const q = search.trim().toLowerCase();
   const stateOf = (m: Monitor) =>
     !m.enabled ? <span className="text-dark-400">{t("已暂停", "Paused")}</span>
@@ -152,15 +179,17 @@ export default function BtMonitor() {
           : <span className="text-dark-300">{t("等待检查", "Pending")}</span>;
   const monitorColumns: BtColumn<Monitor>[] = [
     { key: "name", title: t("名称", "Name"), sort: (m) => m.name, render: (m) => <span className="font-medium text-dark-50">{m.name}</span> },
-    { key: "url", title: t("监控地址", "Target"), render: (m) => <span className="font-mono">{m.url}</span> },
-    { key: "type", title: t("类型", "Type"), render: (m) => m.monitor_type.toUpperCase() },
+    { key: "url", title: t("监控地址", "Target"), render: (m) => <span title={m.last_response_time !== null ? t(`上次响应 ${m.last_response_time} ms${m.last_status_code ? `，状态码 ${m.last_status_code}` : ""}`, `Last response ${m.last_response_time} ms`) : undefined}><span className="bt-tag mr-1">{m.monitor_type === "heartbeat" ? t("心跳", "Beat") : m.monitor_type.toUpperCase()}</span>{overview[m.id]?.opts?.json_path ? <span className="bt-tag mr-1">JSON</span> : null}<span className="font-mono">{m.monitor_type === "tcp" && m.port ? `${m.url}:${m.port}` : m.url}</span></span> },
     { key: "status", title: t("状态", "Status"), sort: (m) => m.status, render: stateOf },
-    { key: "rt", title: t("响应", "Response"), sort: (m) => m.last_response_time ?? -1, render: (m) => (m.last_response_time !== null ? `${m.last_response_time} ms${m.last_status_code ? ` / ${m.last_status_code}` : ""}` : "-") },
-    { key: "interval", title: t("频率", "Every"), render: (m) => t(`${m.check_interval} 秒`, `${m.check_interval}s`) },
-    { key: "last", title: t("上次检查", "Last check"), render: (m) => when(m.last_checked_at) },
+    { key: "bar", title: t("最近检查", "Recent"), render: (m) => <StatusBar bar={overview[m.id]?.bar ?? []} paused={!m.enabled} /> },
+    { key: "day", title: t("24 小时", "24h"), sort: (m) => overview[m.id]?.uptime_24h ?? -1, render: (m) => <Pct value={overview[m.id]?.uptime_24h} /> },
+    { key: "month", title: t("30 天", "30d"), sort: (m) => overview[m.id]?.uptime_30d ?? -1, render: (m) => <Pct value={overview[m.id]?.uptime_30d} /> },
+    { key: "cert", title: t("证书", "Cert"), sort: (m) => overview[m.id]?.cert?.days ?? 99999, render: (m) => <CertDays info={overview[m.id]} warn={certWarn} /> },
     {
       key: "ops", title: t("操作", "Actions"), align: "right",
       render: (m) => <BtActions actions={[
+        { label: t("详情", "Details"), onClick: () => setDetail(m.id) },
+        { label: t("编辑", "Edit"), onClick: () => { setError(""); setForm({ id: m.id, name: m.name, url: m.url, interval: String(m.check_interval), type: m.monitor_type, port: m.port ? String(m.port) : "", keyword: m.keyword || "", must: m.keyword_must_contain, retries: String(overview[m.id]?.opts?.retries ?? 0), jsonPath: overview[m.id]?.opts?.json_path ?? "", jsonExpect: overview[m.id]?.opts?.json_expect ?? "", dnsExpect: overview[m.id]?.opts?.dns_expect ?? "" }); setAdding(true); } },
         { label: t("检查", "Check"), disabled: busy, title: t("立即检查一次", "Check now"), onClick: () => act(() => api.post(`/monitors/${m.id}/check`, {}), t(`已检查 ${m.name}`, `Checked ${m.name}`), loadMonitors) },
         { label: m.enabled ? t("暂停", "Pause") : t("启用", "Resume"), disabled: busy, onClick: () => act(() => api.put(`/monitors/${m.id}`, { enabled: !m.enabled }), m.enabled ? t(`${m.name} 已暂停`, `${m.name} paused`) : t(`${m.name} 已启用`, `${m.name} resumed`), loadMonitors) },
         { label: t("删除", "Delete"), danger: true, onClick: () => setRemoving([m]) },
@@ -230,11 +259,15 @@ export default function BtMonitor() {
         {tab === "monitors" && (
           <>
             <BtToolbar>
-              <BtBtn kind="primary" onClick={() => { setForm({ name: "", url: "", interval: "60", type: "http", port: "", keyword: "" }); setAdding(true); }}>{t("添加监控", "Add monitor")}</BtBtn>
+              <BtBtn kind="primary" onClick={() => { setError(""); setForm(BLANK); setAdding(true); }}>{t("添加监控", "Add monitor")}</BtBtn>
+              {isAdmin && <BtBtn disabled={busy} title={t("给这台服务器上还没有监控的网站各加一个", "Add a monitor for every site that has none")} onClick={() => { void addSites(); }}>{t("监控全部网站", "Monitor all sites")}</BtBtn>}
+              <Link className="bt-btn bt-btn-default" to="/monitoring?tab=statuspage" title={t("对外公开的状态页，在原版页面里设置", "The public status page, set up on the original page")}>{t("状态页", "Status page")}</Link>
+              <Link className="bt-btn bt-btn-default" to="/monitoring?tab=maintenance" title={t("维护期间不发告警，在原版页面里设置", "No alerts during maintenance; set up on the original page")}>{t("维护窗口", "Maintenance")}</Link>
               <span className="flex-1" />
               <BtSearch value={search} onChange={setSearch} placeholder={t("请输入名称或地址", "Search monitors")} />
               <BtBtn onClick={() => { setMonitors(null); void loadMonitors(); }}>{t("刷新", "Refresh")}</BtBtn>
             </BtToolbar>
+            <div className="bt-dense">
             <BtTable
               rows={(monitors || []).filter((m) => !q || m.name.toLowerCase().includes(q) || m.url.toLowerCase().includes(q))}
               columns={monitorColumns}
@@ -247,6 +280,7 @@ export default function BtMonitor() {
                 { key: "delete", label: t("删除监控", "Delete"), run: (list) => setRemoving(list) },
               ]}
             />
+            </div>
           </>
         )}
 
@@ -269,16 +303,25 @@ export default function BtMonitor() {
       </BtCard>
 
       {adding && (
-        <BtDialog title={t("添加监控", "Add monitor")} onClose={() => setAdding(false)} width={600}
+        <BtDialog title={form.id ? t("编辑监控", "Edit monitor") : t("添加监控", "Add monitor")} onClose={() => setAdding(false)} width={600}
           footer={
             <>
               <BtBtn onClick={() => setAdding(false)}>{t("取消", "Cancel")}</BtBtn>
-              <BtBtn kind="primary" disabled={busy || !form.name.trim() || !form.url.trim() || (form.type === "tcp" && !form.port)} onClick={async () => {
-                if (await act(() => api.post("/monitors", {
-                  name: form.name.trim(), url: form.url.trim(), check_interval: parseInt(form.interval, 10), monitor_type: form.type,
-                  port: form.type === "tcp" ? parseInt(form.port, 10) : null, keyword: form.type === "http" && form.keyword.trim() ? form.keyword.trim() : null,
-                  keyword_must_contain: true, alert_slack_url: null, alert_discord_url: null, custom_headers: null,
-                }), t(`监控 ${form.name.trim()} 已添加`, `Monitor ${form.name.trim()} added`), loadMonitors)) setAdding(false);
+              <BtBtn kind="primary" disabled={busy || !form.name.trim() || (form.type !== "heartbeat" && !form.url.trim()) || (form.type === "tcp" && !form.port)} onClick={async () => {
+                const body = {
+                  name: form.name.trim(), url: form.type === "heartbeat" ? (form.url.trim() || form.name.trim()) : form.url.trim(), check_interval: parseInt(form.interval, 10), monitor_type: form.type,
+                  port: form.type === "tcp" ? parseInt(form.port, 10) : null, keyword: form.type === "http" ? form.keyword.trim() : null,
+                  keyword_must_contain: form.keyword.trim() ? form.must : true,
+                };
+                // 原版的监控保存后，再存这里加的几项（连续失败次数、JSON 规则、期望的解析地址）
+                const extra = { retries: parseInt(form.retries, 10) || 0, json_path: form.type === "http" ? form.jsonPath.trim() : "", json_expect: form.type === "http" ? form.jsonExpect.trim() : "", dns_expect: form.type === "dns" ? form.dnsExpect.trim() : "" };
+                const save = async () => {
+                  const saved = form.id ? { id: form.id } : await api.post<{ id: string }>("/monitors", { ...body, keyword: body.keyword || null, alert_slack_url: null, alert_discord_url: null, custom_headers: null });
+                  if (form.id) await api.put(`/monitors/${form.id}`, body);
+                  if (isAdmin) await api.put(`/plus/uptime/${saved.id}/opts`, extra);
+                };
+                if (await act(save,
+                  form.id ? t(`监控 ${body.name} 已保存`, `Monitor ${body.name} saved`) : t(`监控 ${body.name} 已添加`, `Monitor ${body.name} added`), loadMonitors)) setAdding(false);
               }}>{busy ? t("提交中…", "Submitting…") : t("确定", "OK")}</BtBtn>
             </>
           }>
@@ -289,20 +332,39 @@ export default function BtMonitor() {
               <option value="http">{t("网址（HTTP/HTTPS）", "URL (HTTP/HTTPS)")}</option>
               <option value="tcp">{t("端口（TCP）", "Port (TCP)")}</option>
               <option value="ping">Ping</option>
+              {isAdmin && <option value="dns">{t("域名解析（DNS）", "DNS resolution")}</option>}
+              <option value="heartbeat">{t("心跳（定时任务跑完来上报）", "Heartbeat (a job reports in)")}</option>
             </select>
           </BtRow>
-          <BtRow label={form.type === "http" ? t("网址", "URL") : t("主机", "Host")} required>
+          {form.type !== "heartbeat" && <BtRow label={form.type === "http" ? t("网址", "URL") : t("主机", "Host")} required hint={t("可以是这台服务器上的网站，也可以是任何外部地址；内网地址不能监控。", "A site on this server or any external address; internal addresses are refused.")}>
             <input className="bt-input font-mono" value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} placeholder={form.type === "http" ? "https://www.example.com" : "example.com"} />
-          </BtRow>
+          </BtRow>}
+          {form.type === "heartbeat" && <div className="mb-3"><BtNotice kind="info">{t("心跳监控不主动检查：保存后在「详情」里拿到一个上报地址，加到定时任务或脚本的最后。超过下面的间隔没有上报，就算异常并发告警。", "A heartbeat monitor checks nothing itself: after saving, Details shows an address for your job to call. No call within the interval below means down.")}</BtNotice></div>}
+          {form.type === "dns" && <BtRow label={t("期望地址", "Expected IP")} hint={t("可以不填：不填时域名能解析出地址就算正常；填了以后解析结果里必须有这个 IP。只查 A 和 AAAA 记录。", "Optional. Empty: any address is fine. Set: the answers must include this IP. A and AAAA only.")}><input className="bt-input font-mono" style={{ width: 260 }} value={form.dnsExpect} onChange={(e) => setForm({ ...form, dnsExpect: e.target.value })} placeholder="203.0.113.10" /></BtRow>}
           {form.type === "tcp" && <BtRow label={t("端口", "Port")} required><input className="bt-input" style={{ width: 160 }} value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value.replace(/\D/g, "") })} placeholder="3306" /></BtRow>}
           {form.type === "http" && <BtRow label={t("关键词", "Keyword")} hint={t("可以不填；填了以后页面里没有这个词就算异常。", "Optional; the page must contain it.")}><input className="bt-input" value={form.keyword} onChange={(e) => setForm({ ...form, keyword: e.target.value })} /></BtRow>}
-          <BtRow label={t("检查频率", "Interval")}>
+          {form.type === "http" && form.keyword.trim() && <BtRow label={t("判断方式", "Rule")}>
+            <select className="bt-select" style={{ width: 220 }} value={form.must ? "1" : "0"} onChange={(e) => setForm({ ...form, must: e.target.value === "1" })}>
+              <option value="1">{t("页面里要有这个词", "Page must contain it")}</option>
+              <option value="0">{t("页面里不能出现这个词", "Page must not contain it")}</option>
+            </select>
+          </BtRow>}
+          {form.type === "http" && isAdmin && <BtRow label={t("JSON 检查", "JSON rule")} hint={t("给接口用，可以不填。左边填字段路径（如 data.status 或 items.0.name），右边填期望的值；右边不填时这个字段有值就算正常。", "For APIs; optional. A field path (data.status, items.0.name) and the value it must have; with no value, the field just has to be set.")}>
+            <span className="flex gap-2"><input className="bt-input font-mono" style={{ width: 220 }} value={form.jsonPath} onChange={(e) => setForm({ ...form, jsonPath: e.target.value })} placeholder="data.status" aria-label={t("字段路径", "Field path")} /><input className="bt-input font-mono" style={{ width: 160 }} value={form.jsonExpect} onChange={(e) => setForm({ ...form, jsonExpect: e.target.value })} placeholder="ok" aria-label={t("期望的值", "Expected value")} /></span>
+          </BtRow>}
+          {form.type !== "heartbeat" && isAdmin && <BtRow label={t("告警时机", "Alert after")} hint={t("偶尔一次超时不想被打扰时调大。失败的那几次仍然会记在状态条里。", "Raise it to ignore a single blip. The failed checks still show in the status bar.")}>
+            <select className="bt-select" style={{ width: 220 }} value={form.retries} onChange={(e) => setForm({ ...form, retries: e.target.value })}>
+              {[0, 1, 2, 3, 5].map((n) => <option key={n} value={n}>{n === 0 ? t("失败 1 次就告警", "The first failure") : t(`连续失败 ${n + 1} 次才告警`, `${n + 1} failures in a row`)}</option>)}
+            </select>
+          </BtRow>}
+          <BtRow label={form.type === "heartbeat" ? t("最长间隔", "Max gap") : t("检查频率", "Interval")}>
             <select className="bt-select" style={{ width: 220 }} value={form.interval} onChange={(e) => setForm({ ...form, interval: e.target.value })}>
               {[["30", t("30 秒", "30 seconds")], ["60", t("1 分钟", "1 minute")], ["300", t("5 分钟", "5 minutes")], ["600", t("10 分钟", "10 minutes")], ["1800", t("30 分钟", "30 minutes")]].map(([v, label]) => <option key={v} value={v}>{label}</option>)}
             </select>
           </BtRow>
         </BtDialog>
       )}
+      {detail && (monitors || []).filter((m) => m.id === detail).map((m) => <MonitorDetail key={m.id} monitor={m} info={overview[m.id]} warn={certWarn} onClose={() => setDetail(null)} onChanged={() => { void loadOverview(); }} />)}
       {removing && (
         <BtConfirm title={t("删除监控", "Delete monitor")} danger busy={busy} okText={t("删除", "Delete")} onCancel={() => setRemoving(null)}
           onOk={async () => {

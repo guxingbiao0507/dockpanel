@@ -94,16 +94,25 @@ pub const DDL_CLOSE: &str = "UPDATE plus_term_sessions SET ended_at = NOW(), end
 const DIR: &str = "/var/lib/dockpanel/plus-term";
 /// Where a node's own agent records the sessions dialled directly (site shells).
 const NODE_DIR: &str = "/var/lib/dockpanel/recordings";
-/// One recording stops growing here; the session itself goes on.
+/// One recording stops growing here, and the session ends with it: nothing
+/// happens on a node that is not on the recording.
 const CAST_MAX: u64 = 50 * 1024 * 1024;
 const MAX_SESSIONS: u32 = 24;
 const MAX_COMMANDS: i32 = 5000;
-/// A little more than the agent's own limit, so that the agent's goodbye arrives.
-const SESSION_MAX: Duration = Duration::from_secs(31 * 60);
+/// A session nobody types in and nothing is printed in ends after this long: a
+/// little more than the agent's own limit, so that the agent's goodbye arrives.
+const IDLE_MAX: Duration = Duration::from_secs(31 * 60);
+/// Output without a single key for this long ends it too (the agent's limit, and a minute).
+const UNATTENDED_MAX: Duration = Duration::from_secs(4 * 3600 + 60);
+/// However busy, no session outlives this (the agent's limit, and a minute).
+const SESSION_MAX: Duration = Duration::from_secs(8 * 3600 + 60);
 const KEEP_DAYS_KEY: &str = "plus_term_keep_days";
 const KEEP_DAYS: i64 = 180;
 const MAX_MB_KEY: &str = "plus_term_max_mb";
 const MAX_MB: i64 = 2048;
+/// A recording this young is never dropped for size: turning the size limit
+/// down is not a way to make last night's session disappear.
+const PROTECT_DAYS: i64 = 7;
 
 static OPEN: AtomicU32 = AtomicU32::new(0);
 
@@ -347,7 +356,7 @@ impl Cast {
         let mut event = json!([at.as_secs_f64(), kind, data]).to_string();
         if self.written + event.len() as u64 > CAST_MAX {
             self.full = true;
-            event = json!([at.as_secs_f64(), "o", "\r\n\u{1b}[33m● 录像达到单次上限，后面的内容没有保存。\u{1b}[0m\r\n"]).to_string();
+            event = json!([at.as_secs_f64(), "o", "\r\n\u{1b}[33m● 录像达到单次上限，会话到此结束。\u{1b}[0m\r\n"]).to_string();
         }
         if let Err(e) = self.line(&event) {
             tracing::warn!("plus term: recording stopped: {e}");
@@ -357,7 +366,10 @@ impl Cast {
 
     fn flush_if_due(&mut self) {
         if self.flushed.elapsed() >= Duration::from_secs(1) {
-            let _ = self.file.flush();
+            if let Err(e) = self.file.flush() {
+                tracing::warn!("plus term: recording stopped: {e}");
+                self.full = true;
+            }
             self.flushed = Instant::now();
         }
     }
@@ -523,7 +535,8 @@ async fn dial(state: &AppState, id: Uuid, t: &Target, email: &str, cols: u16, ro
 
 #[derive(Deserialize)]
 struct Open {
-    server: Uuid,
+    /// A node's id, or `local` for the panel's own machine.
+    server: String,
     cols: Option<u16>,
     rows: Option<u16>,
 }
@@ -603,11 +616,18 @@ async fn session(state: AppState, claims: Claims, q: Open, ip: String, socket: W
         return refuse(socket, "同时打开的节点终端太多了，先关掉几个再试。").await;
     };
     let (cols, rows) = (q.cols.unwrap_or(80).clamp(20, 500), q.rows.unwrap_or(24).clamp(5, 200));
-    let t = match target(&state, q.server).await {
+    let found: Option<(Uuid,)> = match q.server.as_str() {
+        "local" => sqlx::query_as("SELECT id FROM servers WHERE is_local LIMIT 1").fetch_optional(&state.db).await.unwrap_or(None),
+        other => Uuid::parse_str(other).ok().map(|id| (id,)),
+    };
+    let Some((server,)) = found else {
+        return refuse(socket, "没有这个节点").await;
+    };
+    let t = match target(&state, server).await {
         Ok(t) => t,
         Err(why) => return refuse(socket, &why).await,
     };
-    let wire = match dial(&state, q.server, &t, &claims.email, cols, rows).await {
+    let wire = match dial(&state, server, &t, &claims.email, cols, rows).await {
         Ok(w) => w,
         Err(why) => return refuse(socket, &why).await,
     };
@@ -630,7 +650,7 @@ async fn session(state: AppState, claims: Claims, q: Open, ip: String, socket: W
         .bind(id)
         .bind(claims.sub)
         .bind(&claims.email)
-        .bind(q.server)
+        .bind(server)
         .bind(&t.name)
         .bind(&ip)
         .bind(cols as i32)
@@ -645,7 +665,7 @@ async fn session(state: AppState, claims: Claims, q: Open, ip: String, socket: W
         }
         return refuse(socket, "面板写不了终端的审计记录，没有打开终端。").await;
     }
-    audit(&state, &claims, Some(q.server), "plus.terminal.open", "server", &t.name).await;
+    audit(&state, &claims, Some(server), "plus.terminal.open", "server", &t.name).await;
 
     let (ended_by, bytes_out, commands, cast_bytes) = pump(&state, id, socket, wire, cast).await;
     let _ = sqlx::query("UPDATE plus_term_sessions SET ended_at = NOW(), ended_by = $2, bytes_out = $3, commands = $4, cast_bytes = $5 WHERE id = $1")
@@ -666,12 +686,15 @@ async fn pump(state: &AppState, id: Uuid, mut browser: WebSocket, mut agent: Wir
     let (mut bytes_out, mut commands) = (0u64, 0i32);
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut beats = 0u32;
+    let (mut alive, mut typed) = (Instant::now(), Instant::now());
 
     let ended_by = loop {
         let mut lines = Vec::new();
         let ended: Option<&'static str> = tokio::select! {
             from_browser = browser.recv() => match from_browser {
                 Some(Ok(Message::Text(text))) => {
+                    alive = Instant::now();
+                    typed = alive;
                     let v: Value = serde_json::from_str(text.as_str()).unwrap_or(Value::Null);
                     match v["type"].as_str() {
                         Some("input") => keys.feed(v["data"].as_str().unwrap_or(""), echo.at(), started.elapsed(), &mut sent),
@@ -697,6 +720,7 @@ async fn pump(state: &AppState, id: Uuid, mut browser: WebSocket, mut agent: Wir
                         tungstenite::Message::Binary(b) => String::from_utf8_lossy(b).into_owned(),
                         _ => String::new(),
                     };
+                    alive = Instant::now();
                     bytes_out += text.len() as u64;
                     echo.feed(&text);
                     if let Some(cast) = cast.as_mut() {
@@ -719,7 +743,7 @@ async fn pump(state: &AppState, id: Uuid, mut browser: WebSocket, mut agent: Wir
                 if let Some(cast) = cast.as_mut() {
                     cast.flush_if_due();
                 }
-                if started.elapsed() > SESSION_MAX {
+                if started.elapsed() > SESSION_MAX || alive.elapsed() > IDLE_MAX || typed.elapsed() > UNATTENDED_MAX {
                     Some("timeout")
                 } else if beats % 20 == 0 && closed(state).await.is_some() {
                     let _ = browser.send(Message::Text("\r\n\x1b[33m● 管理员停用了终端，会话已结束。\x1b[0m\r\n".into())).await;
@@ -735,6 +759,12 @@ async fn pump(state: &AppState, id: Uuid, mut browser: WebSocket, mut agent: Wir
         commands = keep(state, id, lines, commands).await;
         if let Some(why) = ended {
             break why;
+        }
+        // The recording is full or cannot be written any more: what follows would
+        // be a session nobody can replay, so there is none.
+        if cast.as_ref().is_some_and(|c| c.full) {
+            let _ = browser.send(Message::Text(format!("\r\n\x1b[33m● 录像达到单次上限（{} MB）或写不进去了，为了不留下没有录像的操作，会话已结束。重新连接会开始一段新的录像。\x1b[0m\r\n", CAST_MAX / 1024 / 1024).into())).await;
+            break "recording";
         }
     };
 
@@ -761,6 +791,28 @@ async fn keep(state: &AppState, id: Uuid, lines: Vec<(Duration, String)>, mut co
 }
 
 // ── The audit ───────────────────────────────────────────────────────────
+
+/// Upstream's own way to a root shell (its Terminal page, or the API) hands the
+/// browser a ticket for the panel machine's agent and is not relayed here. The
+/// audit knows of it all the same: who was given the ticket, and when. What the
+/// screen showed is what the agent recorded on that machine.
+pub async fn direct(db: &sqlx::PgPool, user: Uuid, email: &str, scope: &str, server: Uuid) {
+    if scope != "@server" {
+        return;
+    }
+    let name: Option<(String,)> = sqlx::query_as("SELECT name FROM servers WHERE id = $1").bind(server).fetch_optional(db).await.unwrap_or(None);
+    if let Err(e) = sqlx::query("INSERT INTO plus_term_sessions (id, user_id, email, server_id, server_name, ended_at, ended_by) VALUES ($1, $2, $3, $4, $5, NOW(), 'direct')")
+        .bind(Uuid::new_v4())
+        .bind(user)
+        .bind(email)
+        .bind(server)
+        .bind(name.map(|n| n.0).unwrap_or_default())
+        .execute(db)
+        .await
+    {
+        tracing::error!("plus term: cannot write the direct session: {e}");
+    }
+}
 
 #[derive(Deserialize)]
 struct ListQuery {
@@ -863,7 +915,16 @@ async fn number(db: &sqlx::PgPool, key: &str, default: i64) -> i64 {
     row.and_then(|r| r.0.parse().ok()).unwrap_or(default)
 }
 
-async fn settings_get(State(state): State<AppState>, AdminUser(_claims): AdminUser) -> R {
+#[derive(Deserialize)]
+struct Preview {
+    /// "What if the limit were this many MB": how many recordings would go.
+    max_mb: Option<i64>,
+}
+
+async fn settings_get(State(state): State<AppState>, AdminUser(_claims): AdminUser, Query(p): Query<Preview>) -> R {
+    if let Some(mb) = p.max_mb {
+        return Ok(Json(json!({ "would_drop": over_size(&state.db, mb.clamp(100, 1_000_000) * 1024 * 1024).await.len(), "protect_days": PROTECT_DAYS })));
+    }
     let used: (Option<i64>, i64) = sqlx::query_as("SELECT SUM(cast_bytes) FILTER (WHERE recorded)::int8, COUNT(*) FROM plus_term_sessions").fetch_one(&state.db).await.map_err(|e| internal_error("term settings", e))?;
     Ok(Json(json!({
         "keep_days": number(&state.db, KEEP_DAYS_KEY, KEEP_DAYS).await,
@@ -872,6 +933,7 @@ async fn settings_get(State(state): State<AppState>, AdminUser(_claims): AdminUs
         "used_bytes": used.0.unwrap_or(0),
         "sessions": used.1,
         "dir": DIR,
+        "protect_days": PROTECT_DAYS,
     })))
 }
 
@@ -912,15 +974,28 @@ pub async fn tidy(db: &sqlx::PgPool) {
         }
     }
     let max = number(db, MAX_MB_KEY, MAX_MB).await.max(100) * 1024 * 1024;
-    let kept: Vec<(Uuid, i64)> = sqlx::query_as("SELECT id, cast_bytes FROM plus_term_sessions WHERE recorded AND ended_at IS NOT NULL ORDER BY started_at DESC").fetch_all(db).await.unwrap_or_default();
-    let mut sum = 0i64;
-    for (id, bytes) in kept {
-        sum += bytes;
-        if sum > max {
-            let _ = tokio::fs::remove_file(format!("{DIR}/{id}.cast")).await;
-            let _ = sqlx::query("UPDATE plus_term_sessions SET recorded = FALSE, cast_bytes = 0 WHERE id = $1").bind(id).execute(db).await;
-        }
+    for id in over_size(db, max).await {
+        let _ = tokio::fs::remove_file(format!("{DIR}/{id}.cast")).await;
+        let _ = sqlx::query("UPDATE plus_term_sessions SET recorded = FALSE, cast_bytes = 0 WHERE id = $1").bind(id).execute(db).await;
     }
+}
+
+/// The recordings that go when all of them together may take `max` bytes: the
+/// oldest ones beyond that size, except those of the last [`PROTECT_DAYS`] days.
+async fn over_size(db: &sqlx::PgPool, max: i64) -> Vec<Uuid> {
+    let kept: Vec<(Uuid, i64, bool)> = sqlx::query_as("SELECT id, cast_bytes, started_at > NOW() - make_interval(days => $1) FROM plus_term_sessions WHERE recorded AND ended_at IS NOT NULL ORDER BY started_at DESC").bind(PROTECT_DAYS as i32).fetch_all(db).await.unwrap_or_default();
+    drop_for_size(&kept, max)
+}
+
+/// `(id, bytes, young)` newest first → the ids to drop.
+fn drop_for_size(kept: &[(Uuid, i64, bool)], max: i64) -> Vec<Uuid> {
+    let mut sum = 0i64;
+    kept.iter()
+        .filter_map(|(id, bytes, young)| {
+            sum += bytes;
+            (sum > max && !young).then_some(*id)
+        })
+        .collect()
 }
 
 pub fn router() -> Router<AppState> {
@@ -937,6 +1012,17 @@ pub fn router() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_smaller_size_limit_drops_old_recordings_and_never_last_weeks() {
+        let id = |n: u128| Uuid::from_u128(n);
+        // Newest first: two of this week, then two older ones, 10 bytes each.
+        let kept = [(id(1), 10, true), (id(2), 10, true), (id(3), 10, false), (id(4), 10, false)];
+        assert_eq!(drop_for_size(&kept, 100), Vec::<Uuid>::new());
+        assert_eq!(drop_for_size(&kept, 25), [id(3), id(4)]);
+        // Even a limit of nothing leaves this week's alone.
+        assert_eq!(drop_for_size(&kept, 0), [id(3), id(4)]);
+    }
 
     fn typed(script: &[(&str, &str)]) -> Vec<String> {
         // Each step: what was typed, then what the terminal printed back.
