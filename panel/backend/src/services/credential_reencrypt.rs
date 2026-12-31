@@ -56,6 +56,7 @@ const SIMPLE_SUBJECTS: &[(&str, &str, &str)] = &[
     ("deploy_configs", "id", "webhook_secret"),
     ("git_deploys", "id", "webhook_secret"),
     ("plus_sso_providers", "id", "secret"),
+    ("plus_monitor_opts", "monitor_id", "notify_url"), // Plus: a monitor's own notify address
 ];
 
 /// Subjects the sweep visits through a hand-written arm rather than
@@ -109,6 +110,7 @@ pub const COVERED_MODULES: &[(&str, &str)] = &[
     ("extensions", "extensions.webhook_secret"),
     ("whmcs", "whmcs_config.webhook_secret"),
     ("deploy", "deploy_configs.webhook_secret"),
+    ("uptime", "plus_monitor_opts.notify_url"), // Plus: written by plus/uptime.rs
     ("git_deploys", "git_deploys.webhook_secret"),
 ];
 

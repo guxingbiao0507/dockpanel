@@ -1,5 +1,5 @@
 # Plus 里不要求管理员身份的接口。每加一条都要想清楚为什么。
-# push：推送地址，凭地址里的密钥发消息，脚本调用，不登录（p15_notify 测）
+# push：凭地址里的密钥调用、不登录的地址：推送服务（p15_notify 测）、应用的自动发布地址（p16_batch 测）
 # open：登录之前就要用到（单点登录本身）    self：任何登录的人，只能动自己的东西
 open GET /api/plus/sso
 open GET /api/plus/sso/{slug}/start
@@ -13,3 +13,4 @@ self DELETE /api/plus/sso/{slug}/link
 self GET /api/plus/sso-mine
 push POST /api/plus/push/send/{token}
 push GET /api/plus/push/send/{token}
+push POST /api/plus/release/hook/{token}

@@ -15,6 +15,8 @@ pub mod geo;
 pub mod guard;
 pub mod dbconf;
 pub mod disks;
+pub mod probe;
+pub mod exec;
 pub mod offsite;
 pub mod own;
 pub mod monitor;
@@ -410,6 +412,8 @@ pub fn router() -> Router<AppState> {
         .merge(monitor::router())
         .merge(risk::router())
         .merge(disks::router())
+        .merge(probe::router())
+        .merge(exec::router())
 }
 
 /// Background work started with the daemon.

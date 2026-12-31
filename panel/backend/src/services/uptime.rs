@@ -260,11 +260,12 @@ async fn check_monitor(monitor: &MonitorRow, client: &reqwest::Client, pool: &Pg
     if new_status == "down" && monitor.status != "down" {
         // Just went down — create incident and send alerts
         let cause = error.as_deref().unwrap_or("Unknown error");
+        let public_cause = crate::plus::uptime_public_cause(&monitor.monitor_type, cause); // Plus: what the public status page may say
         if let Err(e) = sqlx::query(
             "INSERT INTO incidents (monitor_id, cause, alerted) VALUES ($1, $2, TRUE)",
         )
         .bind(monitor.id)
-        .bind(cause)
+        .bind(public_cause)
         .execute(pool)
         .await {
             tracing::error!("Failed to create incident for {}: {e}", monitor.name);
@@ -281,10 +282,10 @@ async fn check_monitor(monitor: &MonitorRow, client: &reqwest::Client, pool: &Pg
         send_alerts(pool, monitor, &format!("{} is down: {cause}", monitor.name), "critical", false).await;
 
         // GAP 3: Auto-create managed incident for status page
-        let _ = create_auto_incident(pool, monitor, cause).await;
+        let _ = create_auto_incident(pool, monitor, public_cause).await;
 
         // GAP 19: Notify status page subscribers
-        notify_status_subscribers(&monitor.name, "investigating", &format!("{} is experiencing issues: {cause}", monitor.name), monitor.user_id);
+        notify_status_subscribers(&monitor.name, "investigating", &format!("{} is experiencing issues: {public_cause}", monitor.name), monitor.user_id);
     } else if new_status == "up" && monitor.status == "down" {
         // Just recovered — resolve incident
         if let Err(e) = sqlx::query(
@@ -430,6 +431,7 @@ async fn check_heartbeat(monitor: &MonitorRow, pool: &PgPool) {
                 Some("No heartbeat received within expected interval"),
             ).await;
             send_alerts(pool, monitor, &format!("{} heartbeat missed — no ping received", monitor.name), "critical", false).await;
+            crate::plus::uptime_beat(pool, monitor.id, true).await; // Plus: own address, task on outage
         }
     }
 }
@@ -453,6 +455,7 @@ pub async fn heartbeat_recovered(pool: &PgPool, monitor_id: uuid::Uuid) {
     .ok()
     .flatten();
     let Some(monitor) = monitor else { return };
+    crate::plus::uptime_beat(pool, monitor.id, false).await; // Plus: own address
     tracing::info!("Monitor {} ({}) heartbeat received, back UP", monitor.name, monitor.url);
     send_alerts(
         pool,

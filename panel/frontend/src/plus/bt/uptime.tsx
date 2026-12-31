@@ -9,9 +9,19 @@ export interface UptimeInfo {
   uptime_24h?: number | null;
   uptime_30d?: number | null;
   cert?: { not_after: string | null; days: number | null; error: string; checked_at: string };
-  opts?: { retries: number; json_path: string; json_expect: string; dns_expect: string };
+  opts?: { retries: number; json_path: string; json_expect: string; dns_expect: string; server_id?: string | null; script?: string; slow_ms?: number; remind_mins?: number; notify_set?: boolean; task_cron?: string };
 }
 export type Overview = Record<string, UptimeInfo>;
+
+/** 某个节点上的计划任务（监控异常时可以启动其中一个）。server 为空表示面板本机。 */
+export async function cronJobs(server: string): Promise<{ id: string; name: string }[]> {
+  const headers: Record<string, string> = { "X-Requested-With": "DockPanel" };
+  if (server) headers["X-Server-Id"] = server;
+  const res = await fetch("/api/plus/cron", { credentials: "same-origin", headers });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { jobs?: { job: { id: string; name: string } }[] };
+  return (data.jobs || []).map((r) => ({ id: r.job.id, name: r.job.name || r.job.id }));
+}
 
 const UP = "#20a53a", DOWN = "#d9363e", NONE = "rgba(128,128,128,0.25)";
 const BAR = 30;
@@ -131,6 +141,10 @@ export function MonitorDetail({ monitor, info, warn, onClose, onChanged }: { mon
         {info?.opts?.json_path && <span className="text-dark-300"> · JSON {info.opts.json_path}{info.opts.json_expect ? ` = ${info.opts.json_expect}` : t(" 要有值", " must be set")}</span>}
         {info?.opts?.dns_expect && <span className="text-dark-300"> · {t("要解析到", "must resolve to")} {info.opts.dns_expect}</span>}
         {!!info?.opts?.retries && <span className="text-dark-300"> · {t(`连续失败 ${info.opts.retries + 1} 次才算异常`, `down after ${info.opts.retries + 1} failures in a row`)}</span>}
+        {!!info?.opts?.slow_ms && <span className="text-dark-300"> · {t(`超过 ${info.opts.slow_ms} 毫秒算异常`, `slow above ${info.opts.slow_ms} ms`)}</span>}
+        {!!info?.opts?.remind_mins && <span className="text-dark-300"> · {t(`持续异常每 ${info.opts.remind_mins} 分钟再提醒`, `reminds every ${info.opts.remind_mins} min`)}</span>}
+        {info?.opts?.notify_set && <span className="text-dark-300"> · {t("另有单独的通知地址", "has its own notify address")}</span>}
+        {info?.opts?.task_cron && <span className="text-dark-300"> · {t(`异常时执行计划任务 ${info.opts.task_cron}`, `runs task ${info.opts.task_cron} when down`)}</span>}
         {monitor.keyword && <span className="text-dark-300"> · {monitor.keyword_must_contain === false ? t("页面里不能出现", "must not contain") : t("页面里要有", "must contain")}「{monitor.keyword}」</span>}
       </div>
       <div className="flex flex-wrap gap-2 mb-4">

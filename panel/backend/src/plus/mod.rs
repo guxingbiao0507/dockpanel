@@ -10,7 +10,9 @@ mod btimport;
 pub mod dns;
 mod edge;
 mod fleet;
+mod batch;
 mod push;
+mod release;
 mod uptime;
 mod jobs;
 mod offsite;
@@ -27,7 +29,7 @@ pub mod update;
 mod watch;
 
 pub use term::direct as term_direct;
-pub use uptime::{check as uptime_check, refine as uptime_refine, type_ok as monitor_type_ok};
+pub use uptime::{beat as uptime_beat, check as uptime_check, public_cause as uptime_public_cause, refine as uptime_refine, type_ok as monitor_type_ok};
 
 use axum::{
     extract::{Path, Query, State},
@@ -465,12 +467,14 @@ pub fn router() -> Router<AppState> {
         .merge(risk::router())
         .merge(uptime::router())
         .merge(push::router())
+        .merge(batch::router())
+        .merge(release::router())
 }
 
 /// Tables the fork owns. Created here, idempotently, so that upstream's
 /// migration directory (and its pinned count) stays untouched.
 pub async fn init(db: &sqlx::PgPool) {
-    for ddl in [edge::DDL, edge::DDL_WITHDRAW, btimport::DDL, retention::DDL, watch::DDL, sso::DDL, sso::DDL_LINKS, term::DDL, term::DDL_CMDS, term::DDL_CMDS_INDEX, term::DDL_CLOSE, risk::DDL, risk::DDL_STATE, uptime::DDL, uptime::DDL_OPTS, push::DDL, push::DDL_LOG] {
+    for ddl in [edge::DDL, edge::DDL_WITHDRAW, btimport::DDL, retention::DDL, watch::DDL, sso::DDL, sso::DDL_LINKS, term::DDL, term::DDL_CMDS, term::DDL_CMDS_INDEX, term::DDL_CLOSE, risk::DDL, risk::DDL_STATE, uptime::DDL, uptime::DDL_OPTS, uptime::DDL_OPTS_MORE, batch::DDL, batch::DDL_RESULTS, batch::DDL_TEMPLATES, batch::DDL_STALE_RESULTS, batch::DDL_STALE_RUNS, release::DDL_APPS, release::DDL_RELEASES, release::DDL_STALE, release::DDL_ONE, push::DDL, push::DDL_LOG] {
         if let Err(e) = sqlx::query(ddl).execute(db).await {
             tracing::error!("plus: could not prepare a table: {e}");
         }
@@ -484,6 +488,7 @@ pub async fn init(db: &sqlx::PgPool) {
 /// Work the panel does on its own: bring nodes that missed an update up to date,
 /// and report what failed on them.
 pub async fn background(db: sqlx::PgPool, agents: crate::services::agent::AgentRegistry, mut stop: tokio::sync::broadcast::Receiver<()>) {
+    uptime::set_agents(agents.clone());
     let mut round = 0u32;
     loop {
         tokio::select! {
@@ -504,6 +509,8 @@ pub async fn background(db: sqlx::PgPool, agents: crate::services::agent::AgentR
             if round % 10 == 4 {
                 fleet::watch_disks(&db, &agents).await;
             }
+            uptime::sweep_reminders(&db).await;
+            release::sweep_queued(&db, &agents).await;
             if round % 5 == 3 {
                 uptime::sweep_certs(&db).await;
             }

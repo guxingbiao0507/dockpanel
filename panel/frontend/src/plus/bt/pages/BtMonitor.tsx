@@ -10,7 +10,7 @@ import {
   BtActions, BtBtn, BtCard, BtConfirm, BtDialog, BtNotice, BtPage, BtRow, BtSearch, BtState, BtTable, BtTabs, BtToolbar,
   errText, localTime as when, useT, type BtColumn,
 } from "../kit";
-import { CertDays, MonitorDetail, Pct, StatusBar, type Overview } from "../uptime";
+import { CertDays, MonitorDetail, Pct, StatusBar, cronJobs, type Overview } from "../uptime";
 
 interface Point { cpu: number; mem: number; disk: number; time: string }
 interface SystemInfo { cpu_usage: number; cpu_count: number; load_avg_1: number; mem_used_mb: number; mem_total_mb: number; disk_used_gb: number; disk_total_gb: number }
@@ -99,8 +99,10 @@ export default function BtMonitor() {
   const [ok, setOk] = useState("");
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
-  const BLANK = { id: "", name: "", url: "", interval: "60", type: "http", port: "", keyword: "", must: true, retries: "0", jsonPath: "", jsonExpect: "", dnsExpect: "" };
+  const BLANK = { id: "", name: "", url: "", interval: "60", type: "http", port: "", keyword: "", must: true, retries: "0", jsonPath: "", jsonExpect: "", dnsExpect: "", server: "", script: "", slowMs: "", remind: "0", notify: "", notifySet: false, notifyDrop: false, task: "", more: false };
   const [form, setForm] = useState(BLANK);
+  const [nodes, setNodes] = useState<{ id: string; name: string; is_local?: boolean }[]>([]);
+  const [tasks, setTasks] = useState<{ id: string; name: string }[]>([]);
   const [overview, setOverview] = useState<Overview>({});
   const [certWarn, setCertWarn] = useState(14);
   const [detail, setDetail] = useState<string | null>(null);
@@ -109,7 +111,15 @@ export default function BtMonitor() {
   const loadResource = useCallback(() => {
     api.get<{ points: Point[] }>("/dashboard/metrics-history").then((d) => setPoints((d.points || []).map((x) => ({ ...x, time: localClock(x.time) })))).catch(() => setPoints([]));
     if (isAdmin) api.get<SystemInfo>("/system/info").then(setInfo).catch(() => {});
+    if (isAdmin) listAll<{ id: string; name: string; is_local?: boolean }>("/servers").then(setNodes).catch(() => {});
   }, [isAdmin]);
+  // 对话框打开时读所选节点上的计划任务，供「异常时执行」挑选
+  useEffect(() => {
+    if (!adding || !isAdmin) return;
+    let live = true;
+    cronJobs(form.server).then((list) => { if (live) setTasks(list); }).catch(() => { if (live) setTasks([]); });
+    return () => { live = false; };
+  }, [adding, isAdmin, form.server]);
   // 状态条、可用率和证书天数只有管理员的汇总接口给；拿不到时列表照常显示，这几列为空
   const loadOverview = useCallback(() => api.get<{ monitors: Overview; cert_warn_days: number }>("/plus/uptime/overview").then((d) => { setOverview(d.monitors || {}); setCertWarn(d.cert_warn_days || 14); }).catch(() => {}), []);
   const loadMonitors = useCallback(() => { void loadOverview(); return api.get<Monitor[]>("/monitors").then(setMonitors).catch((e) => { setMonitors([]); setError(errText(e)); }); }, [loadOverview]);
@@ -189,7 +199,7 @@ export default function BtMonitor() {
       key: "ops", title: t("操作", "Actions"), align: "right",
       render: (m) => <BtActions actions={[
         { label: t("详情", "Details"), onClick: () => setDetail(m.id) },
-        { label: t("编辑", "Edit"), onClick: () => { setError(""); setForm({ id: m.id, name: m.name, url: m.url, interval: String(m.check_interval), type: m.monitor_type, port: m.port ? String(m.port) : "", keyword: m.keyword || "", must: m.keyword_must_contain, retries: String(overview[m.id]?.opts?.retries ?? 0), jsonPath: overview[m.id]?.opts?.json_path ?? "", jsonExpect: overview[m.id]?.opts?.json_expect ?? "", dnsExpect: overview[m.id]?.opts?.dns_expect ?? "" }); setAdding(true); } },
+        { label: t("编辑", "Edit"), onClick: () => { setError(""); setForm({ id: m.id, name: m.name, url: m.url, interval: String(m.check_interval), type: m.monitor_type, port: m.port ? String(m.port) : "", keyword: m.keyword || "", must: m.keyword_must_contain, retries: String(overview[m.id]?.opts?.retries ?? 0), jsonPath: overview[m.id]?.opts?.json_path ?? "", jsonExpect: overview[m.id]?.opts?.json_expect ?? "", dnsExpect: overview[m.id]?.opts?.dns_expect ?? "", server: overview[m.id]?.opts?.server_id ?? "", script: overview[m.id]?.opts?.script ?? "", slowMs: overview[m.id]?.opts?.slow_ms ? String(overview[m.id]?.opts?.slow_ms) : "", remind: String(overview[m.id]?.opts?.remind_mins ?? 0), notify: "", notifySet: !!overview[m.id]?.opts?.notify_set, notifyDrop: false, task: overview[m.id]?.opts?.task_cron ?? "", more: !!(overview[m.id]?.opts?.slow_ms || overview[m.id]?.opts?.remind_mins || overview[m.id]?.opts?.notify_set || overview[m.id]?.opts?.task_cron) }); setAdding(true); } },
         { label: t("检查", "Check"), disabled: busy, title: t("立即检查一次", "Check now"), onClick: () => act(() => api.post(`/monitors/${m.id}/check`, {}), t(`已检查 ${m.name}`, `Checked ${m.name}`), loadMonitors) },
         { label: m.enabled ? t("暂停", "Pause") : t("启用", "Resume"), disabled: busy, onClick: () => act(() => api.put(`/monitors/${m.id}`, { enabled: !m.enabled }), m.enabled ? t(`${m.name} 已暂停`, `${m.name} paused`) : t(`${m.name} 已启用`, `${m.name} resumed`), loadMonitors) },
         { label: t("删除", "Delete"), danger: true, onClick: () => setRemoving([m]) },
@@ -307,14 +317,17 @@ export default function BtMonitor() {
           footer={
             <>
               <BtBtn onClick={() => setAdding(false)}>{t("取消", "Cancel")}</BtBtn>
-              <BtBtn kind="primary" disabled={busy || !form.name.trim() || (form.type !== "heartbeat" && !form.url.trim()) || (form.type === "tcp" && !form.port)} onClick={async () => {
+              <BtBtn kind="primary" disabled={busy || !form.name.trim() || (form.type !== "heartbeat" && form.type !== "script" && !form.url.trim()) || (form.type === "tcp" && !form.port) || (form.type === "script" && !form.script.trim())} onClick={async () => {
                 const body = {
-                  name: form.name.trim(), url: form.type === "heartbeat" ? (form.url.trim() || form.name.trim()) : form.url.trim(), check_interval: parseInt(form.interval, 10), monitor_type: form.type,
+                  name: form.name.trim(), url: form.type === "heartbeat" || form.type === "script" ? (form.url.trim() || form.name.trim()) : form.url.trim(), check_interval: parseInt(form.interval, 10), monitor_type: form.type,
                   port: form.type === "tcp" ? parseInt(form.port, 10) : null, keyword: form.type === "http" ? form.keyword.trim() : null,
                   keyword_must_contain: form.keyword.trim() ? form.must : true,
                 };
                 // 原版的监控保存后，再存这里加的几项（连续失败次数、JSON 规则、期望的解析地址）
-                const extra = { retries: parseInt(form.retries, 10) || 0, json_path: form.type === "http" ? form.jsonPath.trim() : "", json_expect: form.type === "http" ? form.jsonExpect.trim() : "", dns_expect: form.type === "dns" ? form.dnsExpect.trim() : "" };
+                const extra = { retries: parseInt(form.retries, 10) || 0, json_path: form.type === "http" ? form.jsonPath.trim() : "", json_expect: form.type === "http" ? form.jsonExpect.trim() : "", dns_expect: form.type === "dns" ? form.dnsExpect.trim() : "",
+                  server_id: form.server || null, script: form.type === "script" ? form.script : "", slow_ms: form.type === "heartbeat" ? 0 : parseInt(form.slowMs, 10) || 0, remind_mins: parseInt(form.remind, 10) || 0, task_cron: form.task,
+                  // 通知地址存在面板里不回显：不填就保持原来的，勾了「去掉」才清空
+                  ...(form.notify.trim() ? { notify_url: form.notify.trim() } : form.notifyDrop ? { notify_url: "" } : {}) };
                 const save = async () => {
                   const saved = form.id ? { id: form.id } : await api.post<{ id: string }>("/monitors", { ...body, keyword: body.keyword || null, alert_slack_url: null, alert_discord_url: null, custom_headers: null });
                   if (form.id) await api.put(`/monitors/${form.id}`, body);
@@ -333,10 +346,22 @@ export default function BtMonitor() {
               <option value="tcp">{t("端口（TCP）", "Port (TCP)")}</option>
               <option value="ping">Ping</option>
               {isAdmin && <option value="dns">{t("域名解析（DNS）", "DNS resolution")}</option>}
+              {isAdmin && <option value="process">{t("进程（节点上有没有在运行）", "Process (running on a node)")}</option>}
+              {isAdmin && <option value="script">{t("脚本（在节点上跑一段检查）", "Script (a check run on a node)")}</option>}
               <option value="heartbeat">{t("心跳（定时任务跑完来上报）", "Heartbeat (a job reports in)")}</option>
             </select>
           </BtRow>
-          {form.type !== "heartbeat" && <BtRow label={form.type === "http" ? t("网址", "URL") : t("主机", "Host")} required hint={t("可以是这台服务器上的网站，也可以是任何外部地址；内网地址不能监控。", "A site on this server or any external address; internal addresses are refused.")}>
+          {(form.type === "process" || form.type === "script") && <BtRow label={t("节点", "Node")} hint={t("在哪台服务器上检查。节点代理要升级到带这个功能的版本。", "Which server runs the check. Its agent must be recent enough.")}>
+            <select className="bt-select" style={{ width: 260 }} value={form.server} onChange={(e) => setForm({ ...form, server: e.target.value, task: "" })}>
+              <option value="">{t("面板本机", "This panel's machine")}</option>
+              {nodes.filter((n) => !n.is_local).map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}
+            </select>
+          </BtRow>}
+          {form.type === "process" && <BtRow label={t("进程", "Process")} required hint={t("命令行里包含这段文字的进程有一个在运行就算正常，和 ps -ef | grep 的找法一样。写得具体一些，比如 order-service.jar。", "Normal while a process whose command line contains this text is running, as ps -ef | grep would find it.")}><input className="bt-input font-mono" value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} placeholder="order-service.jar" /></BtRow>}
+          {form.type === "script" && <BtRow label={t("检查脚本", "Script")} required hint={t("以 root 身份用 bash 运行，最长 30 秒。退出码是 0 算正常，不是 0 算异常，脚本输出的内容会写进告警。", "Run by bash as root, 30 seconds at most. Exit code 0 is normal; anything else is down, and the output goes into the alert.")}>
+            <textarea className="bt-input bt-code" rows={5} value={form.script} onChange={(e) => setForm({ ...form, script: e.target.value })} placeholder={'# 例：备份文件要是今天的\ntest -n "$(find /data/backup -name \'*.sql.gz\' -mtime -1)" || { echo 今天没有新的备份; exit 1; }'} />
+          </BtRow>}
+          {form.type !== "heartbeat" && form.type !== "process" && form.type !== "script" && <BtRow label={form.type === "http" ? t("网址", "URL") : t("主机", "Host")} required hint={t("可以是这台服务器上的网站，也可以是任何外部地址；内网地址不能监控。", "A site on this server or any external address; internal addresses are refused.")}>
             <input className="bt-input font-mono" value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} placeholder={form.type === "http" ? "https://www.example.com" : "example.com"} />
           </BtRow>}
           {form.type === "heartbeat" && <div className="mb-3"><BtNotice kind="info">{t("心跳监控不主动检查：保存后在「详情」里拿到一个上报地址，加到定时任务或脚本的最后。超过下面的间隔没有上报，就算异常并发告警。", "A heartbeat monitor checks nothing itself: after saving, Details shows an address for your job to call. No call within the interval below means down.")}</BtNotice></div>}
@@ -362,6 +387,36 @@ export default function BtMonitor() {
               {[["30", t("30 秒", "30 seconds")], ["60", t("1 分钟", "1 minute")], ["300", t("5 分钟", "5 minutes")], ["600", t("10 分钟", "10 minutes")], ["1800", t("30 分钟", "30 minutes")]].map(([v, label]) => <option key={v} value={v}>{label}</option>)}
             </select>
           </BtRow>
+          {isAdmin && <BtRow label={t("更多设置", "More")}>
+            <button type="button" className="bt-link" onClick={() => setForm({ ...form, more: !form.more })}>{form.more ? t("收起", "Hide") : t("响应时间线、重复提醒、单独通知、异常时执行任务", "Slow line, reminders, own address, task on outage")}</button>
+          </BtRow>}
+          {isAdmin && form.more && <>
+            {form.type !== "heartbeat" && <BtRow label={t("响应时间线", "Slow line")} hint={t("可以不填。填了以后，检查通过但用时超过这个毫秒数也算异常。", "Optional. A check that passes but takes longer than this counts as down.")}>
+              <span className="flex items-center gap-2"><input className="bt-input" style={{ width: 120 }} value={form.slowMs} onChange={(e) => setForm({ ...form, slowMs: e.target.value.replace(/\D/g, "") })} placeholder="3000" /><span className="text-dark-300">{t("毫秒", "ms")}</span></span>
+            </BtRow>}
+            <BtRow label={t("重复提醒", "Remind")} hint={t("默认只在出问题和恢复时各通知一次。", "By default one notice when it breaks and one when it recovers.")}>
+              <select className="bt-select" style={{ width: 260 }} value={form.remind} onChange={(e) => setForm({ ...form, remind: e.target.value })}>
+                {([[0, t("不重复提醒", "No reminders")], [10, t("持续异常每 10 分钟提醒一次", "Every 10 minutes while down")], [30, t("每 30 分钟", "Every 30 minutes")], [60, t("每 1 小时", "Every hour")], [180, t("每 3 小时", "Every 3 hours")], [720, t("每 12 小时", "Every 12 hours")], [1440, t("每 24 小时", "Every 24 hours")]] as [number, string][]).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+            </BtRow>
+            <BtRow label={t("单独通知", "Own address")} hint={form.notifySet ? t("已经设置了一个地址（不回显）。填新的会替换它。", "One is set (not shown). A new one replaces it.") : t("可以不填。除了账号统一的通知渠道，这个监控异常和恢复时再发到这个地址：飞书、钉钉、企业微信的群机器人地址，或任何 https 接口。", "Optional. Besides the account's channels, this monitor also tells this address: a Feishu, DingTalk or WeCom robot, or any https endpoint.")}>
+              <input className="bt-input font-mono" value={form.notify} onChange={(e) => setForm({ ...form, notify: e.target.value, notifyDrop: false })} placeholder="https://" />
+              {form.notifySet && <label className="flex items-center gap-1 mt-1 text-dark-300"><input type="checkbox" checked={form.notifyDrop} onChange={(e) => setForm({ ...form, notifyDrop: e.target.checked, notify: "" })} />{t("去掉已设置的地址", "Remove the stored address")}</label>}
+            </BtRow>
+            {form.type !== "process" && form.type !== "script" && nodes.filter((n) => !n.is_local).length > 0 && <BtRow label={t("任务所在节点", "Task node")}>
+              <select className="bt-select" style={{ width: 260 }} value={form.server} onChange={(e) => setForm({ ...form, server: e.target.value, task: "" })}>
+                <option value="">{t("面板本机", "This panel's machine")}</option>
+                {nodes.filter((n) => !n.is_local).map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}
+              </select>
+            </BtRow>}
+            <BtRow label={t("异常时执行", "On outage")} hint={t("监控变成异常时启动一次这个计划任务，比如重启服务的脚本。任务在「计划任务」里建，可以把它设成停用，只在这里触发。", "Starts this scheduled task once when the monitor goes down, e.g. a restart script. Create it under Cron; it may stay disabled and only be started from here.")}>
+              <select className="bt-select" style={{ width: 260 }} value={form.task} onChange={(e) => setForm({ ...form, task: e.target.value })}>
+                <option value="">{t("不执行", "Nothing")}</option>
+                {form.task && !tasks.some((j) => j.id === form.task) && <option value={form.task}>{form.task}</option>}
+                {tasks.map((j) => <option key={j.id} value={j.id}>{j.name}</option>)}
+              </select>
+            </BtRow>
+          </>}
         </BtDialog>
       )}
       {detail && (monitors || []).filter((m) => m.id === detail).map((m) => <MonitorDetail key={m.id} monitor={m} info={overview[m.id]} warn={certWarn} onClose={() => setDetail(null)} onChanged={() => { void loadOverview(); }} />)}

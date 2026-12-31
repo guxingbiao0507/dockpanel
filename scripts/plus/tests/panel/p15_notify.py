@@ -23,6 +23,10 @@ def push(token, body=None, query=None):
 
 def clean():
     db(f"DELETE FROM monitors WHERE name LIKE '{NAME}%'")
+    lib.delete_cron(f'{NAME}-heal')
+    db(f"DELETE FROM maintenance_windows WHERE name = '{NAME}'")
+    db(f"DELETE FROM managed_incidents WHERE title LIKE '%{NAME}%'")
+    db(f"DELETE FROM system_logs WHERE source = 'uptime' AND message LIKE '%{NAME}%'")
     db(f"DELETE FROM plus_push_keys WHERE name LIKE '{NAME}%'")
     db(f"DELETE FROM panel_notifications WHERE title LIKE '%{NAME}%'")
     db(f"DELETE FROM alerts WHERE alert_type = 'monitor_cert' AND title LIKE '%{NAME}%'")
@@ -58,7 +62,7 @@ try:
     print('[2b] 附加设置：连续失败次数、JSON 规则、期望的解析地址')
     s, j = call('PUT', f'/api/plus/uptime/{mid}/opts', {'retries': 2, 'json_path': ' data.status ', 'json_expect': 'ok'})
     o = call('GET', '/api/plus/uptime/overview')[1]['monitors'][mid].get('opts', {})
-    ck('保存后在汇总里读得到，首尾空格去掉', s == 200 and o == {'retries': 2, 'json_path': 'data.status', 'json_expect': 'ok', 'dns_expect': ''}, (s, o))
+    ck('保存后在汇总里读得到，首尾空格去掉', s == 200 and (o.get('retries'), o.get('json_path'), o.get('json_expect'), o.get('dns_expect')) == (2, 'data.status', 'ok', ''), (s, o))
     ck('次数超出范围、期望地址不是 IP：拒绝', call('PUT', f'/api/plus/uptime/{mid}/opts', {'retries': 11})[0] == 400 and call('PUT', f'/api/plus/uptime/{mid}/opts', {'dns_expect': 'not-an-ip'})[0] == 400, '')
     ck('没有的监控：404', call('PUT', '/api/plus/uptime/00000000-0000-0000-0000-000000000001/opts', {'retries': 1})[0] == 404, '')
     ck('不认识的监控类型原版照样拒绝', call('POST', '/api/monitors', {'name': f'{NAME}-x', 'url': 'localhost', 'monitor_type': 'smtp'})[0] == 400, '')
@@ -82,6 +86,73 @@ try:
         ok = wait_checks(3); st = state()
         ck('连续第二次失败：算异常', ok and st.startswith('down|'), st)
         ck('异常时开了故障记录', db(f"SELECT count(*) FROM incidents WHERE monitor_id = '{did}' AND resolved_at IS NULL") == '1', '')
+
+    print('[2d] 更多设置：响应时间线、重复提醒、单独通知地址')
+    ck('提醒间隔太短、时间线超范围、任务编号不合法：拒绝', call('PUT', f'/api/plus/uptime/{mid}/opts', {'remind_mins': 3})[0] == 400 and call('PUT', f'/api/plus/uptime/{mid}/opts', {'slow_ms': -1})[0] == 400 and call('PUT', f'/api/plus/uptime/{mid}/opts', {'task_cron': '../x'})[0] == 400, '')
+    ck('通知地址：内网地址和 http 的拒绝', call('PUT', f'/api/plus/uptime/{mid}/opts', {'notify_url': 'https://127.0.0.1/hook'})[0] == 400 and call('PUT', f'/api/plus/uptime/{mid}/opts', {'notify_url': 'http://203.0.113.10/hook'})[0] == 400, '')
+    ck('不存在的节点：拒绝', call('PUT', f'/api/plus/uptime/{mid}/opts', {'server_id': '00000000-0000-0000-0000-000000000001'})[0] == 400, '')
+    s, j = call('PUT', f'/api/plus/uptime/{mid}/opts', {'slow_ms': 800, 'remind_mins': 10, 'notify_url': 'https://203.0.113.10/hook'})
+    o = call('GET', '/api/plus/uptime/overview')[1]['monitors'][mid].get('opts', {})
+    ck('保存后读得到；通知地址只说有没有，不回显', s == 200 and (o.get('slow_ms'), o.get('remind_mins'), o.get('notify_set')) == (800, 10, True) and '203.0.113' not in json.dumps(o), o)
+    ck('通知地址在库里是加密的', db(f"SELECT notify_url LIKE '%203.0.113%' OR notify_url = '' FROM plus_monitor_opts WHERE monitor_id = '{mid}'") == 'f', '')
+    call('PUT', f'/api/plus/uptime/{mid}/opts', {'slow_ms': 800, 'remind_mins': 10})
+    ck('再保存时不带地址：原来的地址还在', db(f"SELECT notify_url <> '' FROM plus_monitor_opts WHERE monitor_id = '{mid}'") == 't', '')
+    call('PUT', f'/api/plus/uptime/{mid}/opts', {'remind_mins': 10, 'notify_url': ''})
+    ck('地址给空：去掉', db(f"SELECT notify_url = '' FROM plus_monitor_opts WHERE monitor_id = '{mid}'") == 't', '')
+    # 持续异常的提醒：造一个已经异常 25 分钟的监控，等后台循环走一轮（一分钟一轮）
+    db(f"UPDATE monitors SET status = 'down', enabled = true, last_checked_at = NOW(), check_interval = 3600 WHERE id = '{mid}'")
+    db(f"INSERT INTO incidents (monitor_id, started_at, cause) VALUES ('{mid}', NOW() - INTERVAL '25 minutes', 'test')")
+    end = time.time() + 100
+    while time.time() < end and db(f"SELECT count(*) FROM panel_notifications WHERE title = '[仍然异常] {NAME}-a'") == '0': time.sleep(4)
+    ck('异常持续超过提醒间隔：再提醒一次，说明已经多久', db(f"SELECT count(*) FROM panel_notifications WHERE title = '[仍然异常] {NAME}-a' AND message LIKE '%2_ 分钟%'") == '1', db(f"SELECT message FROM panel_notifications WHERE title LIKE '%{NAME}-a'"))
+    time.sleep(65)
+    ck('间隔没到不重复发', db(f"SELECT count(*) FROM panel_notifications WHERE title = '[仍然异常] {NAME}-a'") == '1', '')
+    # 维护窗口里不提醒：把上次提醒改成很久以前，开一个维护窗口，等一轮
+    win = db(f"INSERT INTO maintenance_windows (user_id, name, starts_at, ends_at) VALUES ('{me}', '{NAME}', NOW() - INTERVAL '1 minute', NOW() + INTERVAL '10 minutes') RETURNING id")
+    db(f"UPDATE plus_monitor_opts SET reminded_at = NOW() - INTERVAL '20 minutes' WHERE monitor_id = '{mid}'"); time.sleep(70)
+    ck('维护窗口期间不发重复提醒', bool(win) and db(f"SELECT count(*) FROM panel_notifications WHERE title = '[仍然异常] {NAME}-a'") == '1', win)
+    db(f"DELETE FROM maintenance_windows WHERE name = '{NAME}'")
+    db(f"UPDATE monitors SET enabled = false WHERE id = '{mid}'")
+
+    print('[2e] 进程和脚本检测、异常时执行计划任务（等检查引擎跑一轮）')
+    s, j = call('POST', '/api/plus/cron', {'name': f'{NAME}-heal', 'schedule': '0 5 1 1 *', 'script': 'echo healed', 'enabled': False}); heal = j.get('job', {}).get('id', '') if isinstance(j, dict) else ''
+    ck('建一个只用来触发的计划任务', s == 200 and heal, (s, j))
+    made = {}
+    for key, kind, target, opt in [('ok', 'script', 'ok', {'script': 'echo fine'}), ('bad', 'script', 'bad', {'script': 'echo 队列里积压了 900 条; exit 3', 'task_cron': heal}),
+                                   ('proc', 'process', 'p15_notify', {}), ('gone', 'process', 'dpplus-no-such-process', {})]:
+        # 先停用着建好、存好设置，再一起启用：不让检查引擎在设置存进去之前先查一次
+        made[key] = db(f"INSERT INTO monitors (user_id, url, name, check_interval, monitor_type, enabled) VALUES ('{me}', '{target}', '{NAME}-{key}', 30, '{kind}', false) RETURNING id").split()[0]
+        if opt: call('PUT', f"/api/plus/uptime/{made[key]}/opts", opt)
+    ids = "', '".join(made.values())
+    db(f"UPDATE monitors SET enabled = true WHERE id IN ('{ids}')")
+    end = time.time() + 120
+    while time.time() < end and db(f"SELECT count(DISTINCT monitor_id) FROM monitor_checks WHERE monitor_id IN ('{ids}')") != '4': time.sleep(3)
+    def got(key): return db(f"SELECT m.status || '|' || COALESCE((SELECT c.error FROM monitor_checks c WHERE c.monitor_id = m.id ORDER BY c.checked_at DESC LIMIT 1), '') FROM monitors m WHERE m.id = '{made[key]}'")
+    ck('脚本退出码是 0：正常', got('ok') == 'up|', got('ok'))
+    ck('脚本退出码不是 0：异常，输出写进原因', got('bad').startswith('down|') and '以 3 结束' in got('bad') and '积压了 900 条' in got('bad'), got('bad'))
+    cause = db(f"SELECT cause FROM incidents WHERE monitor_id = '{made['bad']}' AND resolved_at IS NULL")
+    ck('公开状态页会用到的故障原因里没有脚本输出', cause == '检查没有通过', cause)
+    ck('自动建的公开事件里也没有', db(f"SELECT count(*) FROM managed_incidents WHERE description LIKE '%积压了 900%'") == '0', '')
+    ck('进程在运行：正常', got('proc') == 'up|', got('proc'))
+    ck('进程不在：异常并说明', got('gone').startswith('down|') and 'dpplus-no-such-process' in got('gone'), got('gone'))
+    time.sleep(5)
+    hist = call('GET', f'/api/plus/cron/{heal}/history')[1] if heal else {}
+    ck('异常时启动了指定的计划任务，并记进系统日志', len(hist.get('runs', [])) == 1 and db(f"SELECT count(*) FROM system_logs WHERE source = 'uptime' AND message LIKE '%{NAME}-bad%已启动%'") == '1', hist)
+    ck('写脚本和指定任务都记进操作记录', db(f"SELECT count(*) FROM activity_logs WHERE action IN ('plus.uptime.script', 'plus.uptime.task') AND target_name LIKE '{NAME}-%'") not in ('0', '1', '2'), '')
+    # 心跳监控走的是原版另一条路：没按时上报时也要启动任务
+    beat = db(f"INSERT INTO monitors (user_id, url, name, check_interval, monitor_type, enabled, status, last_checked_at, heartbeat_token) VALUES ('{me}', 'beat', '{NAME}-beat', 60, 'heartbeat', false, 'up', NOW() - INTERVAL '1 hour', 'dpplus-p15-beat') RETURNING id").split()[0]
+    call('PUT', f'/api/plus/uptime/{beat}/opts', {'task_cron': heal}); db(f"UPDATE monitors SET enabled = true WHERE id = '{beat}'")
+    end = time.time() + 100
+    while time.time() < end and db(f"SELECT count(*) FROM system_logs WHERE source = 'uptime' AND message LIKE '%{NAME}-beat%已启动%'") == '0': time.sleep(3)
+    ck('心跳没有按时上报：异常，也启动了计划任务', db(f"SELECT status FROM monitors WHERE id = '{beat}'") == 'down' and db(f"SELECT count(*) FROM system_logs WHERE source = 'uptime' AND message LIKE '%{NAME}-beat%已启动%'") == '1', '')
+    # 普通账号的监控不能看机器内部
+    other = db("SELECT id FROM users WHERE role <> 'admin' LIMIT 1")
+    if other:
+        low = db(f"INSERT INTO monitors (user_id, url, name, check_interval, monitor_type, enabled) VALUES ('{other}', 'postgres', '{NAME}-low', 30, 'process', true) RETURNING id").split()[0]
+        end = time.time() + 100
+        while time.time() < end and db(f"SELECT count(*) FROM monitor_checks WHERE monitor_id = '{low}'") == '0': time.sleep(3)
+        ck('普通账号建的进程监控不检查，只说明原因', '只有管理员' in db(f"SELECT COALESCE(error, '') FROM monitor_checks WHERE monitor_id = '{low}' LIMIT 1"), '')
+    db(f"UPDATE monitors SET enabled = false WHERE name LIKE '{NAME}%'")
 
     print('[3] 推送服务：地址只显示一次，面板只存摘要')
     s, j = call('POST', '/api/plus/push/keys', {'name': f'{NAME}-backup'}); token = j.get('token', ''); kid = j.get('id')

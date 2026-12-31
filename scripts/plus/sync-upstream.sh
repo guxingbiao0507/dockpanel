@@ -105,6 +105,8 @@ hooks() {
   check panel/backend/Cargo.toml 'tokio-tungstenite ='
   check panel/backend/Cargo.toml 'tokio-rustls ='
   check panel/backend/src/services/credential_reencrypt.rs '("plus_sso_providers", "id", "secret")'
+  check panel/backend/src/services/credential_reencrypt.rs '("plus_monitor_opts", "monitor_id", "notify_url")'
+  check panel/backend/src/services/credential_reencrypt.rs '("uptime", "plus_monitor_opts.notify_url")'
   check panel/backend/src/routes/auth.rs 'crate::plus::sso::forget_added('
   check panel/backend/src/routes/terminal.rs 'crate::plus::term_direct('
   check panel/backend/src/auth.rs "(SELECT role = 'admin' FROM users WHERE id = \$2)"
@@ -129,6 +131,12 @@ hooks() {
   check panel/frontend/src/data/navItems.ts 'plusNavGroup,'
   check panel/backend/src/services/uptime.rs 'crate::plus::uptime_check('
   check panel/backend/src/services/uptime.rs 'crate::plus::uptime_refine('
+  check panel/backend/src/services/uptime.rs 'crate::plus::uptime_public_cause('
+  check panel/backend/src/services/uptime.rs '.bind(public_cause)'
+  check panel/backend/src/services/uptime.rs 'create_auto_incident(pool, monitor, public_cause)'
+  check panel/backend/src/services/uptime.rs 'is experiencing issues: {public_cause}'
+  check panel/backend/src/services/uptime.rs 'crate::plus::uptime_beat(pool, monitor.id, true)'
+  check panel/backend/src/services/uptime.rs 'crate::plus::uptime_beat(pool, monitor.id, false)'
   check panel/backend/src/routes/monitors.rs 'crate::plus::monitor_type_ok(monitor_type)'
   check panel/backend/src/routes/monitors.rs 'crate::plus::monitor_type_ok(mt)'
   # 面板里的「使用手册」页用的是 docs/plus/manual.md 的一份拷贝，两份必须一样

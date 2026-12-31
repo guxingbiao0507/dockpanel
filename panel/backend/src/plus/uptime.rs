@@ -46,12 +46,52 @@ pub const DDL_OPTS: &str = "CREATE TABLE IF NOT EXISTS plus_monitor_opts (
     dns_expect TEXT NOT NULL DEFAULT ''
 )";
 
+/// More of the same, added later: where a process or script check runs, what
+/// counts as too slow, how often a lasting outage is repeated, one more place to
+/// tell, and a task to start when the monitor goes down.
+pub const DDL_OPTS_MORE: &str = "ALTER TABLE plus_monitor_opts
+    ADD COLUMN IF NOT EXISTS server_id UUID REFERENCES servers(id) ON DELETE SET NULL,
+    ADD COLUMN IF NOT EXISTS script TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS slow_ms INT NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS remind_mins INT NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS reminded_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS notify_url TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS task_cron TEXT NOT NULL DEFAULT ''";
+
+#[derive(sqlx::FromRow, Default, Clone)]
+struct Opts {
+    retries: i32,
+    json_path: String,
+    json_expect: String,
+    dns_expect: String,
+    server_id: Option<Uuid>,
+    script: String,
+    slow_ms: i32,
+    remind_mins: i32,
+    /// Encrypted, as upstream keeps its webhook addresses.
+    notify_url: String,
+    task_cron: String,
+}
+
+const OPT_COLS: &str = "retries, json_path, json_expect, dns_expect, server_id, script, slow_ms, remind_mins, notify_url, task_cron";
+
+/// The agents, for the checks that run on a node. Set once when the background loop starts.
+static AGENTS: std::sync::OnceLock<crate::services::agent::AgentRegistry> = std::sync::OnceLock::new();
+
+pub fn set_agents(agents: crate::services::agent::AgentRegistry) {
+    let _ = AGENTS.set(agents);
+}
+
+/// Said when a check could not be made because the panel was still starting.
+/// It is no news about what is monitored: [`refine`] leaves the status as it was.
+const STARTING: &str = "面板还在启动，这次没有检查";
+
 /// The result of one check, as upstream's checks return it: status code, error, verdict, milliseconds.
 pub type Outcome = (Option<i32>, Option<String>, &'static str, i32);
 
 /// The monitor types this fork adds to upstream's http / tcp / ping / heartbeat.
 pub fn type_ok(kind: &str) -> bool {
-    kind == "dns"
+    matches!(kind, "dns" | "process" | "script")
 }
 
 /// At most this many failed checks in a row may be waited out before a monitor is called down.
@@ -70,8 +110,52 @@ pub fn router() -> Router<AppState> {
     Router::new().route("/api/plus/uptime/overview", get(overview)).route("/api/plus/uptime/{id}/cert", post(cert_now)).route("/api/plus/uptime/{id}/opts", axum::routing::put(opts_put))
 }
 
-async fn opts(db: &sqlx::PgPool, id: Uuid) -> (i32, String, String, String) {
-    sqlx::query_as("SELECT retries, json_path, json_expect, dns_expect FROM plus_monitor_opts WHERE monitor_id = $1").bind(id).fetch_optional(db).await.unwrap_or(None).unwrap_or_default()
+async fn opts(db: &sqlx::PgPool, id: Uuid) -> Opts {
+    sqlx::query_as(&format!("SELECT {OPT_COLS} FROM plus_monitor_opts WHERE monitor_id = $1")).bind(id).fetch_optional(db).await.unwrap_or(None).unwrap_or_default()
+}
+
+/// A process or script check, made by the agent of the node the monitor names
+/// (the panel's own machine when it names none).
+async fn on_node(kind: &str, target: &str, o: &Opts) -> Outcome {
+    // The checks start a moment before the agents are known; one made in between waits.
+    let mut waited = 0;
+    let agents = loop {
+        match AGENTS.get() {
+            Some(a) => break a,
+            None if waited >= 60 => return (None, Some(STARTING.into()), "down", 0),
+            None => tokio::time::sleep(Duration::from_millis(500)).await,
+        }
+        waited += 1;
+    };
+    let agent = match agents.for_server_or_local(o.server_id).await {
+        Ok(a) => a,
+        Err(e) => return (None, Some(format!("连不上节点：{e}")), "down", 0),
+    };
+    let started = std::time::Instant::now();
+    let body = json!({ "kind": kind, "name": target, "script": o.script });
+    let ask = || tokio::time::timeout(Duration::from_secs(45), agent.post("/plus/probe", Some(body.clone())));
+    let mut answer = ask().await;
+    if matches!(answer, Ok(Err(crate::services::agent::AgentError::Connection(_)))) {
+        // An agent being updated is away for a few seconds; that is not an outage of what it looks at.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        answer = ask().await;
+    }
+    let ms = started.elapsed().as_millis() as i32;
+    match answer {
+        Err(_) => (None, Some("节点 45 秒没有答复".into()), "down", ms),
+        Ok(Err(e)) => (None, Some(format!("节点没有完成检查（节点代理太旧时也会这样，升级后再试）：{e}")), "down", ms),
+        Ok(Ok(v)) if v["ok"].as_bool() == Some(true) => (Some(0), None, "up", ms),
+        Ok(Ok(v)) => {
+            let said = v["output"].as_str().unwrap_or("").trim();
+            let why = match (kind, said.is_empty()) {
+                ("script", true) => format!("脚本以 {} 结束，没有输出", v["code"].as_i64().unwrap_or(1)),
+                ("script", false) => format!("脚本以 {} 结束：{said}", v["code"].as_i64().unwrap_or(1)),
+                (_, true) => "检查没有通过".to_string(),
+                (_, false) => said.to_string(),
+            };
+            (None, Some(why.chars().take(1000).collect()), "down", ms)
+        }
+    }
 }
 
 /// Whether the addresses a name resolves to are what was expected: any of them
@@ -97,8 +181,18 @@ fn dns_verdict(found: &[std::net::IpAddr], expect: &str) -> Result<(), String> {
 /// address when one is set — a domain that lapsed, was pointed elsewhere or lost
 /// its record shows here before the site check can say why it fails.
 pub async fn check(kind: &str, target: &str, db: &sqlx::PgPool, id: Uuid) -> Outcome {
-    if kind != "dns" {
-        return (None, Some(format!("不认识的监控类型 {kind}")), "down", 0);
+    let o = opts(db, id).await;
+    match kind {
+        "dns" => {}
+        "process" | "script" => {
+            // Anybody signed in can create a monitor; looking inside a machine is an administrator's.
+            let admin: Option<(bool,)> = sqlx::query_as("SELECT u.role = 'admin' FROM monitors m JOIN users u ON u.id = m.user_id WHERE m.id = $1").bind(id).fetch_optional(db).await.unwrap_or(None);
+            if admin != Some((true,)) {
+                return (None, Some("进程和脚本检测只有管理员的监控可以用".into()), "down", 0);
+            }
+            return on_node(kind, target, &o).await;
+        }
+        _ => return (None, Some(format!("不认识的监控类型 {kind}")), "down", 0),
     }
     let host = target.trim().trim_start_matches("dns://").trim_end_matches('.').to_string();
     let started = std::time::Instant::now();
@@ -109,7 +203,7 @@ pub async fn check(kind: &str, target: &str, db: &sqlx::PgPool, id: Uuid) -> Out
         Ok(Err(e)) => return (None, Some(format!("解析失败：{e}")), "down", ms),
         Ok(Ok(list)) => list.map(|a| a.ip()).collect(),
     };
-    match dns_verdict(&found, &opts(db, id).await.3) {
+    match dns_verdict(&found, &o.dns_expect) {
         // Code 0 with no error is how upstream's port check records a success too.
         Ok(()) => (Some(0), None, "up", ms),
         Err(e) => (None, Some(e), "down", ms),
@@ -150,9 +244,9 @@ async fn json_check(url: &str, path: &str, expect: &str) -> Result<(), String> {
     let (host, port) = crate::helpers::url_authority(url)?;
     // No redirects: the address was checked for this host only.
     let client = crate::helpers::pinned_client(&host, port, reqwest::Client::builder().timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none())).await?;
-    let mut answer = client.get(url).header("Accept", "application/json").send().await.map_err(|e| format!("取 JSON 失败：{e}"))?;
+    let mut answer = client.get(url).header("Accept", "application/json").send().await.map_err(|e| format!("取不到内容：{}", e.without_url()))?;
     let mut body = Vec::new();
-    while let Some(chunk) = answer.chunk().await.map_err(|e| format!("读 JSON 失败：{e}"))? {
+    while let Some(chunk) = answer.chunk().await.map_err(|e| format!("读不完内容：{}", e.without_url()))? {
         body.extend_from_slice(&chunk);
         if body.len() > 1024 * 1024 {
             return Err("返回的内容超过 1 MB，不做 JSON 检查".into());
@@ -168,6 +262,15 @@ fn hold_back(retries: i32, was: &str, failed_before: i64) -> bool {
     retries > 0 && was != "down" && failed_before < retries as i64
 }
 
+/// A stored status as a verdict that changes nothing.
+fn as_it_was(was: &str) -> &'static str {
+    match was {
+        "up" => "up",
+        "down" => "down",
+        _ => "pending",
+    }
+}
+
 /// What this fork adds to a finished check, before upstream acts on it.
 ///
 /// An http monitor with a JSON rule is up only if the rule holds as well. And a
@@ -176,21 +279,158 @@ fn hold_back(retries: i32, was: &str, failed_before: i64) -> bool {
 /// status bar, not a page to whoever is on call. The check itself is recorded
 /// as failed either way.
 pub async fn refine(db: &sqlx::PgPool, id: Uuid, kind: &str, url: &str, was: &str, mut outcome: Outcome) -> Outcome {
-    let (retries, path, expect, _) = opts(db, id).await;
-    if outcome.2 == "up" && kind == "http" && !path.trim().is_empty() {
-        if let Err(e) = json_check(url, &path, &expect).await {
-            outcome = (outcome.0, Some(e), "down", outcome.3);
+    if outcome.1.as_deref() == Some(STARTING) {
+        outcome.2 = as_it_was(was);
+        return outcome;
+    }
+    let o = opts(db, id).await;
+    if outcome.2 == "up" && kind == "http" && !o.json_path.trim().is_empty() {
+        if let Err(e) = json_check(url, &o.json_path, &o.json_expect).await {
+            outcome = (outcome.0, Some(format!("{JSON_MARK}{e}")), "down", outcome.3);
         }
     }
-    if outcome.2 == "down" && retries > 0 && was != "down" {
+    if outcome.2 == "up" && o.slow_ms > 0 && outcome.3 > o.slow_ms {
+        outcome = (outcome.0, Some(format!("响应用了 {} 毫秒，超过设定的 {} 毫秒", outcome.3, o.slow_ms)), "down", outcome.3);
+    }
+    if outcome.2 == "down" && o.retries > 0 && was != "down" {
         // The failures in a row just before this check (which is not recorded yet).
-        let latest: Vec<(bool,)> = sqlx::query_as("SELECT (status_code IS NOT NULL AND error IS NULL) FROM monitor_checks WHERE monitor_id = $1 ORDER BY checked_at DESC LIMIT $2").bind(id).bind(retries as i64).fetch_all(db).await.unwrap_or_default();
+        let latest: Vec<(bool,)> = sqlx::query_as("SELECT (status_code IS NOT NULL AND error IS NULL) FROM monitor_checks WHERE monitor_id = $1 ORDER BY checked_at DESC LIMIT $2").bind(id).bind(o.retries as i64).fetch_all(db).await.unwrap_or_default();
         let failed = latest.iter().take_while(|ok| !ok.0).count() as i64;
-        if hold_back(retries, was, failed) {
+        if hold_back(o.retries, was, failed) {
             outcome.2 = if was == "up" { "up" } else { "pending" };
         }
     }
+    if let Some(change) = turn(was, outcome.2) {
+        if !o.notify_url.is_empty() || (change == Turn::Down && !o.task_cron.is_empty()) {
+            let (db, why) = (db.clone(), outcome.1.clone().unwrap_or_default());
+            tokio::spawn(async move { on_turn(&db, id, &o, change, &why).await });
+        }
+    }
     outcome
+}
+
+/// What a failed JSON rule's explanation starts with.
+const JSON_MARK: &str = "JSON 检查：";
+
+/// What may be said in public about why a monitor is down.
+///
+/// Upstream publishes an incident's cause on the status page, which needs no
+/// login, and mails it to that page's subscribers. What the checks added here
+/// have to say is for the owner only: a script's output, the name of a process,
+/// a value out of an API's answer, the addresses a name resolves to. The owner
+/// gets all of it in the alert and in the monitor's list of checks.
+pub fn public_cause<'a>(kind: &str, cause: &'a str) -> &'a str {
+    match kind {
+        "script" => "检查没有通过",
+        "process" => "服务没有在运行",
+        "dns" => "域名解析异常",
+        _ if cause.starts_with(JSON_MARK) => "接口返回的内容不符合预期",
+        _ => cause,
+    }
+}
+
+/// A heartbeat monitor went quiet, or was heard from again. Upstream handles
+/// those apart from the checks that go through [`refine`].
+pub async fn beat(db: &sqlx::PgPool, id: Uuid, down: bool) {
+    let o = opts(db, id).await;
+    if !o.notify_url.is_empty() || (down && !o.task_cron.is_empty()) {
+        let db = db.clone();
+        tokio::spawn(async move { on_turn(&db, id, &o, if down { Turn::Down } else { Turn::Up }, "超过设定的时间没有收到上报").await });
+    }
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Turn {
+    Down,
+    Up,
+}
+
+/// Whether a check moved the monitor: into an outage, or out of one.
+fn turn(was: &str, now: &str) -> Option<Turn> {
+    match (was == "down", now == "down") {
+        (false, true) => Some(Turn::Down),
+        (true, false) if now == "up" => Some(Turn::Up),
+        _ => None,
+    }
+}
+
+/// Sends `subject` to the monitor's own address, if it has one. Upstream's
+/// sender is used, so a Feishu / DingTalk / WeCom robot gets its own format and
+/// an internal address is refused.
+async fn tell(db: &sqlx::PgPool, o: &Opts, subject: &str, message: &str) {
+    let Some(secret) = AGENTS.get().map(|a| a.jwt_secret().to_string()) else {
+        return;
+    };
+    let Ok(url) = crate::services::secrets_crypto::decrypt_credential(&o.notify_url, &secret) else {
+        return;
+    };
+    let channels = crate::services::notifications::NotifyChannels { email: None, slack_url: None, discord_url: None, pagerduty_key: None, webhook_url: Some(url), muted_types: String::new() };
+    let html = format!("<p>{}</p>", crate::helpers::html_escape(message));
+    crate::services::notifications::send_notification(db, &channels, subject, message, &html, None).await;
+}
+
+/// What this fork does when a monitor goes down or comes back: tell the
+/// monitor's own address, and start the task it was given for an outage.
+async fn on_turn(db: &sqlx::PgPool, id: Uuid, o: &Opts, change: Turn, why: &str) {
+    let name: String = sqlx::query_scalar("SELECT name FROM monitors WHERE id = $1").bind(id).fetch_optional(db).await.unwrap_or(None).unwrap_or_default();
+    if !o.notify_url.is_empty() {
+        match change {
+            Turn::Down => tell(db, o, &format!("[异常] {name}"), if why.is_empty() { "检查没有通过" } else { why }).await,
+            Turn::Up => tell(db, o, &format!("[恢复] {name}"), "检查恢复正常").await,
+        }
+    }
+    if change == Turn::Down && !o.task_cron.is_empty() {
+        let ran = match AGENTS.get() {
+            Some(agents) => match agents.for_server_or_local(o.server_id).await {
+                Ok(agent) => agent.post(&format!("/plus/cron/{}/run", o.task_cron), None).await.map(|_| ()).map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            },
+            None => Err("面板还在启动".into()),
+        };
+        let (level, text) = match &ran {
+            Ok(()) => ("info", format!("监控「{name}」异常，已启动计划任务 {}", o.task_cron)),
+            Err(e) => ("warning", format!("监控「{name}」异常，但计划任务 {} 没能启动：{e}", o.task_cron)),
+        };
+        crate::services::system_log::log_event(db, level, "uptime", &text, None).await;
+    }
+}
+
+/// How long an outage has lasted, in words.
+fn lasted(mins: i64) -> String {
+    match mins {
+        m if m < 60 => format!("{m} 分钟"),
+        m if m < 48 * 60 => format!("{} 小时 {} 分钟", m / 60, m % 60),
+        m => format!("{} 天 {} 小时", m / 1440, m % 1440 / 60),
+    }
+}
+
+/// Upstream says "down" once, when it happens. A monitor told to repeat it says
+/// so again every so many minutes for as long as the outage lasts, through the
+/// account's channels and the monitor's own address.
+pub async fn sweep_reminders(db: &sqlx::PgPool) {
+    let due: Vec<(Uuid, Uuid, String, i64)> = sqlx::query_as(
+        "SELECT m.id, m.user_id, m.name, (EXTRACT(EPOCH FROM NOW() - i.started_at) / 60)::int8 FROM monitors m \
+         JOIN plus_monitor_opts o ON o.monitor_id = m.id \
+         JOIN LATERAL (SELECT started_at FROM incidents WHERE monitor_id = m.id AND resolved_at IS NULL ORDER BY started_at DESC LIMIT 1) i ON TRUE \
+         WHERE m.enabled AND m.status = 'down' AND o.remind_mins > 0 AND NOT EXISTS (SELECT 1 FROM maintenance_windows w WHERE w.user_id = m.user_id AND w.starts_at <= NOW() AND w.ends_at >= NOW()) AND GREATEST(i.started_at, COALESCE(o.reminded_at, i.started_at)) < NOW() - make_interval(mins => o.remind_mins) LIMIT 20",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    for (id, user, name, mins) in due {
+        // Marked first: a slow mail server must not make the same reminder go out twice.
+        let _ = sqlx::query("UPDATE plus_monitor_opts SET reminded_at = NOW() WHERE monitor_id = $1").bind(id).execute(db).await;
+        let (subject, message) = (format!("[仍然异常] {name}"), format!("监控「{name}」已经异常 {}，还没有恢复。", lasted(mins)));
+        if let Some(c) = crate::services::notifications::get_user_channels(db, user, None).await {
+            let html = format!("<p>{}</p>", crate::helpers::html_escape(&message));
+            crate::services::notifications::send_notification(db, &c, &subject, &message, &html, None).await;
+        }
+        crate::services::notifications::notify_panel(db, Some(user), &subject, &message, "warning", "monitor", Some("/notifications")).await;
+        let o = opts(db, id).await;
+        if !o.notify_url.is_empty() {
+            tell(db, &o, &subject, &message).await;
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -203,13 +443,26 @@ struct OptsBody {
     json_expect: String,
     #[serde(default)]
     dns_expect: String,
+    #[serde(default)]
+    server_id: Option<Uuid>,
+    #[serde(default)]
+    script: String,
+    #[serde(default)]
+    slow_ms: i32,
+    #[serde(default)]
+    remind_mins: i32,
+    /// Absent: keep the stored address. Empty: remove it.
+    #[serde(default)]
+    notify_url: Option<String>,
+    #[serde(default)]
+    task_cron: String,
 }
 
 async fn opts_put(State(state): State<AppState>, AdminUser(claims): AdminUser, Path(id): Path<Uuid>, Json(body): Json<OptsBody>) -> R {
     let owned: Option<(String,)> = sqlx::query_as("SELECT name FROM monitors WHERE id = $1 AND user_id = $2").bind(id).bind(claims.sub).fetch_optional(&state.db).await.map_err(|e| internal_error("uptime opts", e))?;
-    if owned.is_none() {
+    let Some((name,)) = owned else {
         return Err(err(StatusCode::NOT_FOUND, "没有这个监控"));
-    }
+    };
     if !(0..=RETRIES_MAX).contains(&body.retries) {
         return Err(err(StatusCode::BAD_REQUEST, "连续失败次数应在 0 到 10 之间"));
     }
@@ -220,8 +473,64 @@ async fn opts_put(State(state): State<AppState>, AdminUser(claims): AdminUser, P
     if !dns.is_empty() && dns.parse::<std::net::IpAddr>().is_err() {
         return Err(err(StatusCode::BAD_REQUEST, "期望的解析地址要填一个 IP"));
     }
-    sqlx::query("INSERT INTO plus_monitor_opts (monitor_id, retries, json_path, json_expect, dns_expect) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (monitor_id) DO UPDATE SET retries = EXCLUDED.retries, json_path = EXCLUDED.json_path, json_expect = EXCLUDED.json_expect, dns_expect = EXCLUDED.dns_expect").bind(id).bind(body.retries).bind(path).bind(expect).bind(dns).execute(&state.db).await.map_err(|e| internal_error("uptime opts", e))?;
-    Ok(Json(json!({ "retries": body.retries, "json_path": path, "json_expect": expect, "dns_expect": dns })))
+    if !(0..=120_000).contains(&body.slow_ms) || !(0..=1440).contains(&body.remind_mins) {
+        return Err(err(StatusCode::BAD_REQUEST, "响应时间线应在 0 到 120000 毫秒之间，重复提醒的间隔应在 0 到 1440 分钟之间"));
+    }
+    if (1..5).contains(&body.remind_mins) {
+        return Err(err(StatusCode::BAD_REQUEST, "重复提醒最短 5 分钟一次"));
+    }
+    if body.script.len() > 4000 {
+        return Err(err(StatusCode::BAD_REQUEST, "检查脚本最多 4000 个字符；更长的请写成文件，在这里调用它"));
+    }
+    let task = body.task_cron.trim();
+    if !task.is_empty() {
+        super::seg(task)?;
+    }
+    if let Some(server) = body.server_id {
+        let known: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM servers WHERE id = $1").bind(server).fetch_optional(&state.db).await.map_err(|e| internal_error("uptime opts", e))?;
+        if known.is_none() {
+            return Err(err(StatusCode::BAD_REQUEST, "没有这个节点"));
+        }
+    }
+    let before = opts(&state.db, id).await;
+    let notify = match body.notify_url.as_deref().map(str::trim) {
+        None => before.notify_url.clone(),
+        Some("") => String::new(),
+        Some(url) => {
+            if !url.starts_with("https://") {
+                return Err(err(StatusCode::BAD_REQUEST, "通知地址要以 https:// 开头"));
+            }
+            crate::helpers::validate_url_not_internal(url).await.map_err(|e| err(StatusCode::BAD_REQUEST, &format!("这个通知地址不能用：{e}")))?;
+            crate::services::secrets_crypto::encrypt_credential(url, &state.config.jwt_secret).map_err(|e| internal_error("uptime opts", e))?
+        }
+    };
+    sqlx::query(
+        "INSERT INTO plus_monitor_opts (monitor_id, retries, json_path, json_expect, dns_expect, server_id, script, slow_ms, remind_mins, notify_url, task_cron) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+         ON CONFLICT (monitor_id) DO UPDATE SET retries = EXCLUDED.retries, json_path = EXCLUDED.json_path, json_expect = EXCLUDED.json_expect, dns_expect = EXCLUDED.dns_expect, server_id = EXCLUDED.server_id, \
+         script = EXCLUDED.script, slow_ms = EXCLUDED.slow_ms, remind_mins = EXCLUDED.remind_mins, notify_url = EXCLUDED.notify_url, task_cron = EXCLUDED.task_cron",
+    )
+    .bind(id)
+    .bind(body.retries)
+    .bind(path)
+    .bind(expect)
+    .bind(dns)
+    .bind(body.server_id)
+    .bind(&body.script)
+    .bind(body.slow_ms)
+    .bind(body.remind_mins)
+    .bind(&notify)
+    .bind(task)
+    .execute(&state.db)
+    .await
+    .map_err(|e| internal_error("uptime opts", e))?;
+    // A script runs as root on a node, and a task is started without anybody pressing a button: both are worth a line.
+    if body.script != before.script && !body.script.trim().is_empty() {
+        super::audit(&state, &claims, body.server_id, "plus.uptime.script", "monitor", &name).await;
+    }
+    if task != before.task_cron && !task.is_empty() {
+        super::audit(&state, &claims, body.server_id, "plus.uptime.task", "monitor", &format!("{name} → {task}")).await;
+    }
+    Ok(Json(json!({ "ok": true, "notify_set": !notify.is_empty() })))
 }
 
 /// The length and content of the DER element at the start of `der`, and what follows it.
@@ -431,9 +740,11 @@ async fn overview(State(state): State<AppState>, AdminUser(claims): AdminUser) -
         let entry = out.entry(id).or_insert_with(|| json!({ "bar": [] }));
         entry["cert"] = json!({ "not_after": until, "days": until.map(|u| (u - now).num_days()), "error": error, "checked_at": checked });
     }
-    let set: Vec<(Uuid, i32, String, String, String)> = sqlx::query_as("SELECT o.monitor_id, o.retries, o.json_path, o.json_expect, o.dns_expect FROM plus_monitor_opts o JOIN monitors m ON m.id = o.monitor_id WHERE m.user_id = $1").bind(claims.sub).fetch_all(&state.db).await.unwrap_or_default();
-    for (id, retries, path, expect, dns) in set {
-        out.entry(id).or_insert_with(|| json!({ "bar": [] }))["opts"] = json!({ "retries": retries, "json_path": path, "json_expect": expect, "dns_expect": dns });
+    let set: Vec<(Uuid,)> = sqlx::query_as("SELECT o.monitor_id FROM plus_monitor_opts o JOIN monitors m ON m.id = o.monitor_id WHERE m.user_id = $1").bind(claims.sub).fetch_all(&state.db).await.unwrap_or_default();
+    for (id,) in set {
+        let o = opts(&state.db, id).await;
+        // The address itself stays in the panel: whether one is set is all the page needs.
+        out.entry(id).or_insert_with(|| json!({ "bar": [] }))["opts"] = json!({ "retries": o.retries, "json_path": o.json_path, "json_expect": o.json_expect, "dns_expect": o.dns_expect, "server_id": o.server_id, "script": o.script, "slow_ms": o.slow_ms, "remind_mins": o.remind_mins, "notify_set": !o.notify_url.is_empty(), "task_cron": o.task_cron });
     }
     Ok(Json(json!({ "monitors": out, "cert_warn_days": CERT_WARN })))
 }
@@ -504,6 +815,39 @@ mod tests {
         assert!(dns_verdict(&found, "192.0.2.99").unwrap_err().contains("没有 192.0.2.99"));
         assert!(dns_verdict(&[], "").is_err());
         assert!(type_ok("dns") && !type_ok("http") && !type_ok("anything"));
+    }
+
+    #[test]
+    fn an_outage_begins_and_ends_once_and_is_described_in_words() {
+        assert_eq!(turn("up", "down"), Some(Turn::Down));
+        assert_eq!(turn("pending", "down"), Some(Turn::Down));
+        assert_eq!(turn("down", "up"), Some(Turn::Up));
+        // Staying where it was is no turn, and neither is a failure that is being waited out.
+        assert_eq!(turn("down", "down"), None);
+        assert_eq!(turn("up", "up"), None);
+        assert_eq!(turn("down", "pending"), None);
+        assert_eq!(lasted(7), "7 分钟");
+        assert_eq!(lasted(135), "2 小时 15 分钟");
+        assert_eq!(lasted(3 * 1440 + 125), "3 天 2 小时");
+        assert!(type_ok("process") && type_ok("script"));
+    }
+
+    #[test]
+    fn the_public_status_page_never_quotes_what_was_found_inside() {
+        for (kind, cause) in [("script", "脚本以 3 结束：db password rejected"), ("process", "没有找到进程 order-service"), ("dns", "解析结果是 192.0.2.10，里面没有 192.0.2.99"), ("http", "JSON 检查：JSON 里的 data.token 是 abc，期望 ok")] {
+            let said = public_cause(kind, cause);
+            assert!(!cause.contains(said) && !said.contains("password") && !said.contains("order-service") && !said.contains("192.0.2") && !said.contains("abc"), "{kind}: {said}");
+        }
+        // What upstream finds from outside is said as before.
+        assert_eq!(public_cause("http", "HTTP 502"), "HTTP 502");
+        assert_eq!(public_cause("tcp", "Connection refused"), "Connection refused");
+    }
+
+    #[test]
+    fn a_check_that_was_not_made_moves_nothing() {
+        for was in ["up", "down", "pending", ""] {
+            assert_eq!(turn(was, as_it_was(was)), None, "{was}");
+        }
     }
 
     #[test]

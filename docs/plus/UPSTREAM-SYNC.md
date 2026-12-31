@@ -64,6 +64,7 @@
 | `panel/agent/src/routes/terminal.rs` | `let (mut session_deadline, mut plus_last_key)`，收发数据的两处各调用一次 `crate::plus::term_alive(...)`，断开时的提示换成 `crate::plus::TERM_ENDED` | 原版终端开满 30 分钟就断，前台跑着的长命令会被一起杀掉。改成 30 分钟没有任何输入输出才断；只有输出没有按键最多 4 小时；最长 8 小时。提示语说的是这套规则 |
 | `panel/frontend/src/pages/Terminal.tsx` | 取票据前先问 `plusTerminalRelay(qs)`（有中转就不取票据），连接地址前加 `data.relay ? data.relay(cols, rows) :` | 原版终端页的服务器（root）终端也走面板中转，和节点终端一样留下会话、命令和录像；网站终端不变 |
 | `panel/backend/src/services/credential_reencrypt.rs` | `SIMPLE_SUBJECTS` 里的 `("plus_sso_providers", "id", "secret")` | 更换主密钥时一起重新加密 |
+| `panel/backend/src/services/credential_reencrypt.rs` | `SIMPLE_SUBJECTS` 里的 `("plus_monitor_opts", "monitor_id", "notify_url")`，`COVERED_MODULES` 里的 `("uptime", "plus_monitor_opts.notify_url")` | 监控单独的通知地址是加密保存的，更换主密钥时一起重新加密（上游有一个测试会查漏） |
 | `panel/backend/src/routes/auth.rs` | `revoke_user_credentials` 里的 `crate::plus::sso::forget_added(…)` | 改密码、重置密码时清掉自己加的单点登录绑定 |
 | `panel/backend/src/routes/oauth.rs` | `crate::plus::sso::panel_url(&state)` 代替 `config.base_url`；`oauth_authorize` 开头的 `crate::plus::sso::reauth(…)` | 没配 `BASE_URL` 时，原版第三方登录用「面板地址」设置；重新登录时去对的地方 |
 | `panel/frontend/src/pages/Login.tsx` | `<SsoLogin … />` | 单点登录按钮；第三方登录后的两步验证 |
@@ -94,6 +95,8 @@
 | `panel/frontend/src/main.tsx` | `import LayoutShell from "./plus/bt/Shell";` | 宝塔风格界面（外壳入口；非宝塔风格时原样交给原版的 `LayoutShell`） |
 | `panel/frontend/src/data/navItems.ts` | `import { plusNavGroup } …`、`plusNavGroup,` | 侧边栏菜单 |
 | `panel/backend/src/services/uptime.rs` | 检查分发里多一个分支 `t if crate::plus::monitor_type_ok(t) => crate::plus::uptime_check(…)`，分发之后一行 `crate::plus::uptime_refine(…)` | 域名解析（dns）类型的监控；http 监控的 JSON 规则；连续失败几次才算异常 |
+| `panel/backend/src/services/uptime.rs` | 变成异常时 `let public_cause = crate::plus::uptime_public_cause(…)`，故障记录、自动事件、订阅者通知三处用 `public_cause` 代替 `cause` | 故障原因会公开在状态页上，脚本输出、进程名、JSON 字段值、解析地址不能公开；**合并上游时如果多了别处用 `cause` 对外，也要换** |
+| `panel/backend/src/services/uptime.rs` | 心跳丢失和恢复各一行 `crate::plus::uptime_beat(…)` | 心跳监控的单独通知和异常时执行任务 |
 | `panel/backend/src/routes/monitors.rs` | 创建和修改两处的类型检查各加 `&& !crate::plus::monitor_type_ok(…)` | 让 dns 类型能保存 |
 | `tests/{site-disabled-stays-offline,docs-claims,published-docs-truth}-pin-e2e.sh` | 枚举源文件时排除 `plus/` 目录 | 原版的三项自检统计路由数与配置写入点；Plus 的代码不计入原版对外公布的数字 |
 | `tests/{migration-analyze-async,site-transfer-visibility}-pin-e2e.sh` | 匹配 `getActiveServer()`、`setActiveServer(null)` | 跟上面标签页那一处的写法一致 |

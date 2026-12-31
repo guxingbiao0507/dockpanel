@@ -20,6 +20,8 @@ export const plusNavGroup: NavGroup = {
     { to: "/plus/offsite", label: "异地备份", iconName: "backups", adminOnly: true },
     { to: "/plus/sso", label: "单点登录", iconName: "users", adminOnly: true },
     { to: "/plus/push", label: "推送服务", iconName: "extensions", adminOnly: true },
+    { to: "/plus/batch", label: "批量执行", iconName: "terminal", adminOnly: true },
+    { to: "/plus/release", label: "应用发布", iconName: "deploy", adminOnly: true },
     { to: "/plus/bt-import", label: "从宝塔导入", iconName: "migration", adminOnly: true },
     { to: "/plus/plugins", label: "插件对照", iconName: "extensions", adminOnly: true },
     { to: "/plus/manual", label: "使用手册", iconName: "extensions" },
